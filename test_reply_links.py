@@ -1,0 +1,235 @@
+"""Files and folders named in a reply open read-only in the app. No provider, no real Finder."""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "macos"))
+
+import core
+import extensions
+import providers
+import serve
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.enterContext(patch.object(providers, "WORKSPACE", self.home / "work"))
+        self.enterContext(patch.object(providers, "codex_models", return_value=[]))
+        project = self.home / "project"
+        (project / "docs").mkdir(parents=True)
+        (self.home / "work").mkdir()
+        (project / "core.py").write_text("print('hello')\n", encoding="utf-8")
+        (project / "docs/café plan.md").write_text("# Plan\n[code](../core.py)\n", encoding="utf-8")
+        (project / ".env").write_text("X=1")
+        (self.home / "work/report.md").write_text("ok")
+        self.project = project
+
+
+@unittest.skipIf(os.name == "nt", "macOS bridge")
+class Bridge(Base):
+    def setUp(self):
+        super().setUp()
+        self.chat = core.Chat(self.home / "db", lambda *a, **k: "ok")
+        self.addCleanup(self.chat.close)
+
+    def ask(self, **command):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            serve.handle_selection(self.chat, json.dumps(command) + "\n")
+        action, _, data = out.getvalue().partition(" ")
+        return action, json.loads(data)
+
+    def view(self, target, workspace_id="default"):
+        action, item = self.ask(view=str(target), workspace_id=workspace_id)
+        self.assertEqual(action, "view")
+        return item
+
+    def test_file_folder_line_number_home_and_relative(self):
+        item = self.view(self.project / "core.py")
+        self.assertEqual((item["name"], item["root"], item["path"]), ("project", str(self.project), "core.py"))
+        self.assertEqual(self.view(f"{self.project}/core.py:42")["path"], "core.py")
+        self.assertEqual(self.view("~/project/docs")["path"], "")
+        self.assertEqual(self.view("~/project/docs/café plan.md")["path"], "café plan.md")
+        self.assertEqual(self.view("./report.md")["root"], str(self.home / "work"))
+
+    def test_hidden_missing_and_outside_paths_are_refused(self):
+        outside = self.enterContext(tempfile.TemporaryDirectory())
+        (self.project / "link").symlink_to(outside)
+        for target in (self.project / ".env", self.project / "nope.md", "/etc/passwd", outside, self.project / "link",
+                       self.home, "a\nb", "x" * 5000):
+            with self.subTest(target=str(target)[:40]):
+                self.assertIsNone(self.view(target))
+
+    def test_view_is_read_only_scope_and_never_a_run_folder(self):
+        item = self.view(self.project)
+        self.assertNotIn(item["workspace_id"], [w["id"] for w in self.chat.workspaces()["workspaces"]])
+        with self.assertRaises(core.Problem):
+            self.chat.submit(dict(request_id="r", text="x", provider="codex", workspace_id=item["workspace_id"]))
+        server = type("S", (), {"chat": self.chat})()
+        listing = extensions.route(server, "POST", "/api/workspace",
+                                   {"workspace_id": item["workspace_id"], "action": "list", "path": ""})
+        self.assertEqual({e["name"] for e in listing["entries"]}, {"docs", "core.py"})
+        with self.assertRaises(core.Problem):
+            extensions.route(server, "POST", "/api/workspace",
+                             {"workspace_id": item["workspace_id"], "action": "preview", "path": "../work/report.md"})
+        for i in range(80):
+            (self.home / f"d{i}").mkdir()
+            self.view(self.home / f"d{i}")
+        self.assertEqual(len(self.chat.views), 64)
+
+    def test_default_app_takes_documents_and_finder_takes_anything_visible(self):
+        item = self.view(self.project)
+        key = item["workspace_id"]
+        self.assertEqual(self.ask(workspace_id=key, path="docs/café plan.md")[1]["path"], "docs/café plan.md")
+        self.assertIsNone(self.ask(workspace_id=key, path="core.py")[1])  # A script is never launched.
+        for path in ("core.py", "docs", "."):
+            self.assertEqual(self.ask(workspace_id=key, path=path, action="reveal"),
+                             ("document", {"root": str(self.project), "path": path, "reveal": "1"}))
+        for path in (".env", "../work", "nope"):
+            self.assertIsNone(self.ask(workspace_id=key, path=path, action="reveal")[1])
+
+
+class Panel(Base):
+    """The page with a stand-in for the native side, which answers like macOS would."""
+    def setUp(self):
+        from playwright.sync_api import sync_playwright
+        self.browser = self.enterContext(sync_playwright()).webkit.launch()  # Before HOME moves away from its cache.
+        self.addCleanup(self.browser.close)
+        super().setUp()
+
+    def test_click_opens_files_with_finder_and_default_app(self):
+        from playwright.sync_api import expect
+        plan = self.project / "docs/café plan.md"
+        reply = (f"Done: [plan](<{plan}>), folder `{self.project}` and code {self.project}/core.py:1.\n\n"
+                 "Web: https://example.com/a")
+        server = core.make_server(state_dir=self.home / "db", port=0, provider=lambda *a, **k: reply,
+                                  extension_route=extensions.route)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(.02,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        chat = server.chat
+        cid = chat.submit(dict(provider="codex", text="Prepare the files", request_id="r"))["chat_id"]
+        with chat.lock:
+            self.assertTrue(chat.lock.wait_for(lambda: chat.receipt("r")["status"] == "done", 3))
+        page = self.browser.new_page(viewport={"width": 1240, "height": 820})
+        sent = []
+
+        def native(name, body):
+            sent.append((name, body))
+            if name == "openLink" and not body["target"].startswith("http"):
+                with contextlib.suppress(Exception):  # As in serve.handle_selection.
+                    return serve.view(chat, {"view": body["target"], "workspace_id": body["workspace_id"]})
+            return None
+        page.expose_function("nativeCall", native)
+        page.add_init_script("""
+            const makeURL = URL.createObjectURL;
+            URL.createObjectURL = blob => {window.previewBlob = blob; return makeURL.call(URL, blob)};
+            const post = name => ({postMessage: async body => {
+              const item = await nativeCall(name, body);
+              if (name==='openLink' && !body.target.startsWith('http')) kestirView(item, body.target);
+              if (name==='openDocument') kestirDocumentOpened(true);
+            }});
+            Object.defineProperty(window, 'webkit', {value:{messageHandlers:{openLink:post('openLink'),openDocument:post('openDocument')}}});
+        """)
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.evaluate("id => kestir.openChat(id)", cid)
+        link = page.locator(".reply a")
+        expect(link).to_have_count(4)
+        link.nth(0).click()
+        panel = page.locator("#extra-panel")
+        expect(panel.locator(".x-markdown h2")).to_have_text("Plan")  # Markdown is rendered, not shown raw.
+        expect(panel.locator(".file-heading strong")).to_have_text(plan.name)
+        panel.get_by_role("button", name="Open in default app").click()
+        panel.get_by_role("button", name="Show in Finder").click()
+        view = sent[1][1]["workspace_id"]
+        self.assertTrue(view.startswith("view_"))
+        self.assertEqual(sent[1:], [("openDocument", {"workspace_id": view, "path": plan.name}),
+                                    ("openDocument", {"workspace_id": view, "path": plan.name, "action": "reveal"})])
+        panel.locator(".x-markdown a").click()  # A relative link belongs to the folder of the open file.
+        expect(panel.locator(".file-heading strong")).to_have_text("core.py")
+        del sent[1:]
+        link.nth(1).click()  # A folder opens as a listing. It can be shown in Finder, not "opened".
+        expect(panel.locator("[data-entry]")).to_have_count(2)
+        expect(panel.get_by_role("button", name="Open in default app")).to_have_count(0)
+        panel.locator("[data-entry=docs]").click()
+        expect(panel.locator(".file-heading strong")).to_have_text("docs")
+        panel.get_by_role("button", name="Back to folder").click()
+        expect(panel.locator(".file-heading strong")).to_have_text("project")
+        panel.get_by_role("button", name="Back to chat folder").click()
+        expect(panel.locator("[data-entry='report.md']")).to_be_visible()
+        page_file = self.project / "page.html"
+        page_file.write_text('<html data-theme="dark" onload="x()"><title>Tab title</title><script>x()</script>'
+                             '<body class="a&quot;b"><p>Content</p>', encoding="utf-8")
+        item = serve.view(chat, {"view": str(page_file), "workspace_id": "default"})
+        page.evaluate("item => kestirView(item, '')", item)
+        expect(panel.locator("iframe.x-frame")).to_be_visible()
+        html = page.evaluate("() => previewBlob.text()")
+        self.assertIn('<html data-theme="dark">', html)  # The page keeps its own theme, but no title text or script.
+        self.assertIn('<body class="a&quot;b">', html)
+        self.assertNotIn("Tab title", html)
+        self.assertNotIn("x()", html)
+        link.nth(2).click()  # Code with a line number shows its text, but is never launched.
+        expect(panel.locator("pre.x-code")).to_contain_text("hello")
+        expect(panel.get_by_role("button", name="Open in default app")).to_have_count(0)
+        before = len(sent)
+        link.nth(3).click()
+        page.wait_for_function("() => true")
+        self.assertEqual(sent[before:], [("openLink", {"target": "https://example.com/a", "workspace_id": "default"})])
+        # A file that cannot be previewed keeps navigation and file actions.
+        large = self.project / "large.txt"
+        large.write_bytes(b"x" * (1024 * 1024 + 1))
+        item = serve.view(chat, {"view": str(large), "workspace_id": "default"})
+        page.evaluate("item => kestirView(item, '')", item)
+        expect(panel.locator(".file-fallback")).to_be_visible()
+        expect(panel.locator("[data-entry='large.txt']")).to_have_attribute("aria-current", "true")
+        expect(panel.locator(".file-actions button")).to_have_count(3)
+        for action in ("Open in default app", "Show in Finder", "Back to chat folder"):
+            control = panel.get_by_role("button", name=action)
+            expect(control).to_have_attribute("title", action)
+            expect(control).to_have_text("")
+            expect(control.locator("svg")).to_be_visible()
+        panel.locator("[data-entry='core.py']").click()
+        expect(panel.locator("pre.x-code")).to_have_text("print('hello')")
+        expect(panel.locator(".file-fallback")).to_have_count(0)
+        # A document received from outside Outputs can contain tracked revisions.
+        from zipfile import ZipFile
+        document = self.project / "Contract.DOCX"
+        with ZipFile(document, "w") as archive:
+            archive.writestr("word/document.xml", """<w:document
+                xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:body><w:p><w:pPr><w:pStyle w:val="Nadpis1"/></w:pPr>
+                <w:r><w:t>Draft contract</w:t></w:r></w:p><w:p>
+                <w:del><w:r><w:delText>Original</w:delText></w:r></w:del>
+                <w:ins><w:r><w:t>Revised</w:t></w:r></w:ins></w:p></w:body></w:document>""")
+        item = serve.view(chat, {"view": str(document), "workspace_id": "default"})
+        page.evaluate("item => kestirView(item, '')", item)
+        frame = page.frame_locator("iframe.x-frame")
+        expect(frame.locator("h1")).to_have_text("Draft contract")
+        expect(frame.locator("p del")).to_have_text("Original")
+        expect(frame.locator("p ins")).to_have_text("Revised")
+        expect(panel.locator("iframe.x-frame")).to_have_attribute("sandbox", "")
+        self.assertEqual(page.evaluate("kestir.workspace"), "default")
+        panel.get_by_role("button", name="Back to folder").click()
+        expect(panel.locator("[data-entry='Contract.DOCX']")).to_be_visible()
+        plan.unlink()
+        link.nth(0).click()
+        expect(panel.get_by_text("cannot be shown here")).to_be_visible()
+        panel.get_by_role("button", name="Open the chat folder").click()
+        expect(panel.get_by_role("button", name="Back to chat folder")).to_have_count(0)
+        expect(panel.locator("[data-entry='report.md']")).to_be_visible()
+        self.assertEqual(page.evaluate("kestir.workspace"), "default")
+
+
+if __name__ == "__main__":
+    unittest.main()

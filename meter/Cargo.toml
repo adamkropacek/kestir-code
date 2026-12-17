@@ -1,0 +1,10 @@
+[package]
+name = "usage-meter"
+version = "0.1.0"
+edition = "2021"
+publish = false
+[[bin]]
+name = "usage-meter"
+path = "../usage-meter.rs"
+[dependencies]
+serde_json = "1.0"

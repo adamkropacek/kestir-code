@@ -1,0 +1,668 @@
+import AppKit
+import Carbon.HIToolbox
+import WebKit
+import UniformTypeIdentifiers
+
+@main @MainActor
+final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private let title = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "KESTIR CODE"
+    private let server = Process()
+    private let commands = Pipe()
+    private let events = Pipe()
+    private var window: NSWindow!
+    private let fullScreen = FullScreenSession()
+    private var browser: WKWebView!
+    private let forwardedEscapes = NSHashTable<NSEvent>(options: [.weakMemory, .objectPointerPersonality])
+    private var origin: URL?
+    private var quitting = false
+    private var applyingUpdate = false
+    private lazy var updateButton = NSButton(title: "Update", target: self, action: #selector(prepareUpdate))
+
+    @objc private func prepareUpdate() {
+        guard !quitting, server.isRunning else { return }
+        updateButton.isEnabled = false
+        updateButton.title = "Preparing…"
+        try? commands.fileHandleForWriting.write(contentsOf: Data("prepare-update\n".utf8))
+    }
+
+    private func waitForIdle() {
+        guard !quitting, server.isRunning else { return }
+        updateButton.title = "Saving drafts"
+        browser.callAsyncJavaScript("return await window.kestir?.readyForUpdate?.()",
+                                    arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self, !self.quitting else { return }
+            if case .success(let ready) = result, ready as? Bool == true,
+               self.window.attachedSheet == nil, !self.choosing, !self.opening {
+                self.applyingUpdate = true
+                NSApp.terminate(self)
+            } else {
+                self.retryUpdate()
+            }
+        }
+    }
+
+    private func retryUpdate() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.waitForIdle() }
+    }
+
+    private var choosing = false
+    private var opening = false
+    private var viewing: String?
+    private var awaitingFlush: UUID?
+    private lazy var dictation = Dictation(mayRecord: { [weak self] in
+        guard let self, let origin = self.origin else { return false }
+        return self.browser.url == origin && self.server.isRunning && !self.quitting
+            && self.window.isKeyWindow && self.window.attachedSheet == nil
+    }, report: { [weak self] payload in
+        guard let self, let origin = self.origin, self.browser.url == origin,
+              self.server.isRunning, !self.quitting else { return }
+        self.browser.callAsyncJavaScript("window.kestirDictation?.(payload)",
+                                         arguments: ["payload": payload], in: nil, in: .page,
+                                         completionHandler: nil)
+    })
+
+    static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        let app = NSApplication.shared
+        let delegate = KestirLocal()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        withExtendedLifetime(delegate) { app.run() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        makeMenu()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(Self.clicks)
+        config.userContentController.addUserScript(Self.microphoneClicks)
+        config.userContentController.addUserScript(Self.linkClicks)
+        config.userContentController.add(self, name: "openLink")
+        config.userContentController.add(self, name: "dictate")
+        config.userContentController.add(self, name: "chooseFolder")
+        config.userContentController.add(self, name: "openDocument")
+        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+        config.preferences.isElementFullscreenEnabled = true
+        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 860)
+        let size = NSSize(width: min(1280, screen.width), height: min(820, screen.height - 40))
+        let frame = NSRect(origin: .zero, size: size)
+        browser = WKWebView(frame: frame, configuration: config)
+        browser.navigationDelegate = self
+        browser.uiDelegate = self
+        window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                          backing: .buffered, defer: false)
+        fullScreen.configure(window)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        window.title = title + (version.map { " " + $0 } ?? "")
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 460, height: 520)
+        window.contentView = browser
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        updateButton.bezelStyle = .rounded
+        updateButton.controlSize = .small
+        updateButton.frame = NSRect(x: 0, y: 0, width: 134, height: 22)
+        updateButton.isHidden = true
+        updateButton.toolTip = "Build from the linked checkout and restart once the queue finishes and drafts are saved"
+        accessory.view = updateButton
+        window.addTitlebarAccessoryViewController(accessory)
+        installEscapeHandler()
+        window.center()
+        window.setFrameAutosaveName("KestirLocal")
+        window.makeKeyAndOrderFront(nil)
+        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        launch()
+    }
+
+    private func installEscapeHandler() {
+        // Consume Escape before NSWindow can treat it as cancelOperation or leave full screen.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.keyCode == kVK_Escape || event.charactersIgnoringModifiers == "\u{1b}"
+            else { return event }
+            // WebKit sends unhandled key downs back through NSApplication.
+            if self.forwardedEscapes.contains(event) { return nil }
+            guard (event.window ?? NSApp.keyWindow) === self.window,
+                  self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
+            guard !event.isARepeat, let origin = self.origin, self.browser.url == origin,
+                  self.server.isRunning, !self.quitting else { return nil }
+            if self.window.firstResponder === self.browser, self.browser.inputContext != nil {
+                // In editable content WebKit must let the input method cancel composition first.
+                self.forwardedEscapes.add(event)
+                self.browser.keyDown(with: event)
+            } else {
+                // The main frame owns the panels even if focus is in a sandboxed preview.
+                self.browser.callAsyncJavaScript("window.kestir?.escape?.()", arguments: [:],
+                                                 in: nil, in: .page, completionHandler: nil)
+            }
+            return nil
+        }
+    }
+
+    private func makeMenu() {
+        let bar = NSMenu()
+        func menu(_ name: String) -> NSMenu {
+            let item = bar.addItem(withTitle: name, action: nil, keyEquivalent: "")
+            let sub = NSMenu(title: name)
+            item.submenu = sub
+            return sub
+        }
+        let app = menu(title)
+        app.addItem(withTitle: "About \(title)", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide \(title)", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit \(title)", action: #selector(NSApp.terminate(_:)), keyEquivalent: "q")
+        let edit = menu("Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        fullScreen.install(in: menu("View"))
+        let windows = menu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windows.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = bar
+    }
+
+    // AppKit runs a modal event loop while a quit decision is pending. A regular
+    // main-queue callback can be starved there, including the final exit notification.
+    private nonisolated static func deliver(_ action: @MainActor @Sendable @escaping () -> Void) {
+        RunLoop.main.perform(inModes: [.default, .modalPanel]) { MainActor.assumeIsolated(action) }
+    }
+
+    private func launch() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        guard let runtime = Bundle.main.url(forResource: "python", withExtension: "sh"),
+              let script = Bundle.main.url(forResource: "serve", withExtension: "py") else {
+            fail("App resources are missing. Rebuild and reinstall KESTIR CODE.")
+            return
+        }
+        server.executableURL = URL(fileURLWithPath: "/bin/bash")
+        server.arguments = [runtime.path, script.path]
+        server.currentDirectoryURL = home
+        server.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"]
+        server.standardInput = commands
+        server.standardOutput = events
+        server.standardError = FileHandle.nullDevice
+        server.terminationHandler = { [weak self] child in
+            Self.deliver { [weak self] in self?.serverExited(child.terminationStatus) }
+        }
+        do { try server.run() } catch {
+            fail("Could not start the local chat service.")
+            return
+        }
+        Task.detached { [weak self, reader = events.fileHandleForReading] in
+            do {
+                for try await line in reader.bytes.lines {
+                    Self.deliver { [weak self] in self?.receive(line) }
+                }
+            } catch {
+                Self.deliver { [weak self] in
+                    guard let self, self.server.isRunning, !self.quitting else { return }
+                    self.fail("Lost the connection to the local chat service.")
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, self.origin == nil, !self.quitting, self.server.isRunning else { return }
+            self.fail("The local chat service did not start in time.")
+        }
+    }
+
+    private func receive(_ line: String) {
+        switch line {
+        case "update available", "update hidden", "update failed":
+            updateButton.isHidden = line == "update hidden"
+            updateButton.isEnabled = true
+            updateButton.title = line == "update failed" ? "Retry" : "Update"
+            return
+        case "update waiting":
+            updateButton.title = "Waiting for queue"
+            return
+        case "update ready":
+            waitForIdle()
+            return
+        case "update busy":
+            applyingUpdate = false
+            quitting = false
+            NSApp.reply(toApplicationShouldTerminate: false)
+            retryUpdate()
+            return
+        default: break
+        }
+        if line.hasPrefix("view "), let target = viewing {
+            viewing = nil
+            let bytes = Data(line.dropFirst("view ".count).utf8)
+            let item = try? JSONSerialization.jsonObject(with: bytes) as? [String: String]
+            guard origin != nil, browser.url == origin, !quitting else { return }
+            browser.callAsyncJavaScript("window.kestirView?.(item, target)",
+                                        arguments: ["item": item.map { $0 as Any } ?? NSNull(), "target": target],
+                                        in: nil, in: .page, completionHandler: nil)
+            return
+        }
+        if opening && line.hasPrefix("document ") {
+            let bytes = Data(line.dropFirst("document ".count).utf8)
+            let result = try? JSONSerialization.jsonObject(with: bytes) as? [String: String]
+            finishOpening(openChecked(result))
+            return
+        }
+        if choosing && line.hasPrefix("workspace ") {
+            let bytes = Data(line.dropFirst("workspace ".count).utf8)
+            let result = try? JSONSerialization.jsonObject(with: bytes) as? [String: String]
+            finishChoosing(result)
+            return
+        }
+        if line == "busy", quitting {
+            let alert = NSAlert()
+            alert.messageText = "Stop work and quit?"
+            alert.informativeText = "Some messages are running or queued. Quitting will interrupt them."
+            alert.addButton(withTitle: "Keep Working")
+            alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
+            if alert.runModal() == .alertFirstButtonReturn {
+                quitting = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+            } else {
+                try? commands.fileHandleForWriting.close()
+            }
+            return
+        }
+        let fields = line.split(separator: " ")
+        guard origin == nil, fields.count == 3, fields[0] == "ready",
+              let port = UInt16(fields[1]), port > 0, server.isRunning,
+              fields[2].count == 64, fields[2].allSatisfy({ $0.isHexDigit && $0.isASCII }),
+              let url = URL(string: "http://127.0.0.1:\(port)/") else { return }
+        let header = "kestir=\(fields[2])"
+        let attributes = ["Set-Cookie": "\(header); Path=/; HttpOnly; SameSite=Strict"]
+        guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: attributes, for: url).first,
+              cookie.isHTTPOnly else {
+            fail("Unable to initialize the private chat session.")
+            return
+        }
+        origin = url
+        browser.configuration.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak self] in
+            guard let self, self.server.isRunning, !self.quitting else { return }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+            request.setValue(header, forHTTPHeaderField: "Cookie")
+            self.browser.load(request)
+        }
+    }
+
+    private func localBlob(_ url: URL?) -> Bool {
+        guard let origin, let url, browser.url == origin, server.isRunning else { return false }
+        return url.scheme == "blob" && url.absoluteString.hasPrefix("blob:" + origin.absoluteString)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard server.isRunning, let origin, action.request.httpMethod == "GET",
+              let frame = action.targetFrame, let url = action.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if frame.isMainFrame {
+            decisionHandler(action.sourceFrame.isMainFrame && url == origin ? .allow : .cancel)
+        } else if localBlob(url) {
+            // A file preview gets a sandbox with no permissions, including no scripts.
+            webView.callAsyncJavaScript("""
+                const locked = () => Array.from(document.querySelectorAll('iframe[sandbox]')).some(
+                  frame => frame.sandbox.length === 0 && frame.src === src
+                );
+                if (!locked()) return false;
+                const response = await fetch(src);
+                const type = (response.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+                response.body?.cancel();
+                return locked() && (type === 'text/html' || type === 'application/pdf');
+                """, arguments: ["src": url.absoluteString], in: nil, in: .defaultClient) { result in
+                let allowed = (try? result.get()) as? Bool == true
+                decisionHandler(allowed ? .allow : .cancel)
+            }
+        } else {
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if !response.isForMainFrame {
+            let allow = localBlob(response.response.url)
+                && ["text/html", "application/pdf"].contains(response.response.mimeType ?? "")
+            decisionHandler(allow ? .allow : .cancel)
+            return
+        }
+        let allow = server.isRunning && response.response.url == origin
+            && (response.response as? HTTPURLResponse)?.statusCode == 200 && response.response.mimeType == "text/html"
+        decisionHandler(allow ? .allow : .cancel)
+        if !allow && !quitting && server.isRunning { fail("Could not load the private chat session.") }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if server.isRunning && !quitting && (error as NSError).code != NSURLErrorCancelled {
+            fail("Could not connect to the local chat service.")
+        }
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        dictation.reset()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        dictation.reset()
+        if server.isRunning && !quitting { webView.reload() }
+    }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        guard trustedFrame(frame), window.attachedSheet == nil else {
+            completionHandler(nil)
+            return
+        }
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = parameters.allowsMultipleSelection ? [.png, .jpeg] : [.json]
+        picker.canChooseDirectories = false
+        picker.allowsMultipleSelection = parameters.allowsMultipleSelection
+        picker.beginSheetModal(for: window) { answer in completionHandler(answer == .OK ? picker.urls : nil) }
+    }
+
+    private func trustedFrame(_ frame: WKFrameInfo) -> Bool {
+        guard let origin, frame.isMainFrame, browser.url == origin, frame.request.url == origin,
+              server.isRunning, !quitting else { return false }
+        let source = frame.securityOrigin
+        return source.protocol == origin.scheme && source.host == origin.host && source.port == origin.port
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        guard trustedFrame(frame), window.attachedSheet == nil else { completionHandler(false); return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = String(message.prefix(1500))
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Confirm")
+        alert.beginSheetModal(for: window) { answer in completionHandler(answer == .alertSecondButtonReturn) }
+    }
+
+    // Isolated-world state is not writable by the page. A real click authorizes
+    // only the document named by the clicked control, for a single request.
+    private static let clicks = WKUserScript(source: """
+        (() => {
+          let pending;
+          addEventListener('click', event => {
+            pending = null;
+            const item = event.target?.closest?.('[data-workspace-id][data-path]');
+            if (!item || !event.isTrusted || event.button !== 0) return;
+            pending = { id: item.dataset.workspaceId, path: item.dataset.path, at: performance.now() };
+          }, true);
+          globalThis.consumeDocumentClick = (id, path) => {
+            const click = pending;
+            pending = null;
+            return !!click && click.id === id && click.path === path && performance.now() - click.at < 1500;
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+
+    // Reply text is untrusted. A link opens only after a real click on that exact target.
+    private static let linkClicks = WKUserScript(source: """
+        (() => {
+          let click = null;
+          addEventListener('click', event => {
+            click = null;
+            const item = event.target?.closest?.('a[data-open]');
+            if (item && event.isTrusted && event.button === 0) click = {target:item.dataset.open, at:performance.now()};
+          }, true);
+          globalThis.consumeLinkClick = target => {
+            const last = click;
+            click = null;
+            return !!last && last.target === target && performance.now() - last.at < 1500;
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+
+    private static let microphoneClicks = WKUserScript(source: """
+        (() => {
+          let click = null;
+          addEventListener('click', event => {
+            click = null;
+            const button = event.target?.closest?.('button#dictate');
+            if (event.isTrusted && event.button === 0 && button && !button.disabled &&
+                button.type === 'button' && button === document.getElementById('dictate')) {
+              click = performance.now();
+            }
+          }, true);
+          globalThis.consumeDictationClick = () => {
+            const at = click;
+            click = null;
+            return at !== null && performance.now() - at < 1500;
+          };
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.webView === browser, trustedFrame(message.frameInfo),
+              window.isKeyWindow, window.attachedSheet == nil, !choosing, !opening else { return }
+        if message.name == "dictate" {
+            guard (message.body as? [String: Any])?.isEmpty == true else { return }
+            browser.callAsyncJavaScript("return globalThis.consumeDictationClick()",
+                                        arguments: [:], in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, case .success(let granted) = result, granted as? Bool == true,
+                      self.trustedFrame(message.frameInfo), self.window.isKeyWindow,
+                      self.window.attachedSheet == nil else { return }
+                self.dictation.toggle()
+            }
+            return
+        }
+        if message.name == "openLink" {
+            guard let body = message.body as? [String: String], body.count == 2, let id = body["workspace_id"],
+                  let target = body["target"], !target.isEmpty, target.utf8.count <= 4096 else { return }
+            browser.callAsyncJavaScript("return globalThis.consumeLinkClick(target)",
+                                        arguments: body, in: nil, in: .defaultClient) { [weak self] result in
+                guard let self, case .success(let granted) = result, granted as? Bool == true,
+                      self.trustedFrame(message.frameInfo), self.window.isKeyWindow else { return }
+                if target.lowercased().hasPrefix("http") {
+                    if !self.openWeb(target) { NSSound.beep() }
+                } else if self.viewing == nil {
+                    self.viewing = target
+                    do { try self.send(["view": target, "workspace_id": id]) } catch { self.viewing = nil }
+                }
+            }
+            return
+        }
+        if message.name == "openDocument" {
+            guard let body = message.body as? [String: String],
+                  body.count == 2 || (body.count == 3 && body["action"] == "reveal"),
+                  let id = body["workspace_id"], !id.isEmpty, id.utf8.count <= 100,
+                  let path = body["path"], !path.isEmpty, path.utf8.count <= 4096 else { return }
+            opening = true
+            browser.callAsyncJavaScript("return globalThis.consumeDocumentClick(workspace_id, path)",
+                                        arguments: body, in: nil, in: .defaultClient) { [weak self] result in
+                guard let self else { return }
+                guard case .success(let granted) = result, granted as? Bool == true,
+                      self.trustedFrame(message.frameInfo), self.window.isKeyWindow else {
+                    self.finishOpening(false)
+                    return
+                }
+                do { try self.send(body) } catch { self.finishOpening(false) }
+            }
+            return
+        }
+        guard message.name == "chooseFolder", (message.body as? [String: Any])?.isEmpty == true else { return }
+        choosing = true
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.prompt = "Choose Folder"
+        picker.beginSheetModal(for: window) { [weak self] answer in
+            guard let self else { return }
+            guard answer == .OK, let url = picker.url, url.isFileURL, self.server.isRunning, !self.quitting else {
+                self.finishChoosing(nil)
+                return
+            }
+            do {
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                try self.send(["folder": path])
+            } catch { self.finishChoosing(nil) }
+        }
+    }
+
+    private func send(_ body: [String: String]) throws {
+        var command = try JSONSerialization.data(withJSONObject: body)
+        command.append(10)
+        try commands.fileHandleForWriting.write(contentsOf: command)
+    }
+
+    private func openChecked(_ result: [String: String]?) -> Bool {
+        guard let result, let root = result["root"], root.hasPrefix("/"),
+              let path = result["path"], !path.hasPrefix("/"), !path.contains(":"), !path.contains("\\"),
+              server.isRunning, !quitting, window.isKeyWindow, browser.url == origin else { return false }
+        let reveal = result["reveal"] == "1"
+        var url = URL(fileURLWithPath: root, isDirectory: true)
+        for part in reveal && path == "." ? [] : path.components(separatedBy: "/") {
+            guard !part.isEmpty, !part.hasPrefix(".") else { return false }
+            url.appendPathComponent(part)
+            guard let meta = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isHiddenKey, .isAliasFileKey]),
+                  meta.isSymbolicLink == false, meta.isHidden == false, meta.isAliasFile == false else { return false }
+        }
+        if reveal {
+            var folder: ObjCBool = false
+            guard url.resolvingSymlinksInPath().path == url.path,
+                  FileManager.default.fileExists(atPath: url.path, isDirectory: &folder) else { return false }
+            // A package such as an app is a folder too. Select it instead of launching it.
+            if folder.boolValue, !NSWorkspace.shared.isFilePackage(atPath: url.path) { return NSWorkspace.shared.open(url) }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return true
+        }
+        let types = ["csv", "doc", "docx", "gif", "heic", "html", "ics", "jpeg", "jpg", "json", "key", "log", "m4a",
+                     "m4v", "md", "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "pages", "pdf", "png", "ppt",
+                     "pptx", "rtf", "sql", "tsv", "txt", "wav", "webp", "xls", "xlsx", "xml", "yaml", "yml"]
+        guard types.contains(url.pathExtension.lowercased()), url.resolvingSymlinksInPath().path == url.path,
+              let info = try? FileManager.default.attributesOfItem(atPath: url.path),
+              info[.type] as? FileAttributeType == .typeRegular,
+              let mode = info[.posixPermissions] as? NSNumber, mode.intValue & 0o111 == 0,
+              (info[.systemNumber] as? NSNumber)?.stringValue == result["dev"],
+              (info[.systemFileNumber] as? NSNumber)?.stringValue == result["inode"] else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+
+    private func openWeb(_ target: String) -> Bool {
+        guard let parts = URLComponents(string: target), ["https", "http"].contains(parts.scheme?.lowercased()),
+              parts.host?.isEmpty == false, parts.user == nil, parts.password == nil, let url = parts.url else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+
+    private func finishOpening(_ success: Bool) {
+        opening = false
+        guard !quitting, server.isRunning, browser.url == origin else { return }
+        browser.callAsyncJavaScript("window.kestirDocumentOpened?.(ok)",
+                                    arguments: ["ok": success], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func finishChoosing(_ workspace: [String: String]?) {
+        choosing = false
+        guard server.isRunning, origin != nil, browser.url == origin, !quitting else { return }
+        let result: Any = workspace.map { $0 as Any } ?? NSNull()
+        browser.callAsyncJavaScript("window.kestirFolderChosen?.(workspace)",
+                                    arguments: ["workspace": result], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        dictation.reset(notify: true)
+        // Closing the window keeps the queue, paired phone and maintenance alive.
+        browser.callAsyncJavaScript("await window.kestir?.flushDrafts?.()", arguments: [:], in: nil, in: .page, completionHandler: nil)
+        fullScreen.willHide()
+        sender.orderOut(nil)
+        return false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !quitting else { return false }
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    // Activation can precede ordering the window front or follow it. Waiting one
+    // run-loop turn lets AppKit finish both before creating a full-screen Space.
+    private func restoreFullScreenIfNeeded() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.quitting, let window = self.window else { return }
+            self.fullScreen.restore(on: window, active: NSApp.isActive)
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { restoreFullScreenIfNeeded() }
+    func windowDidBecomeKey(_ notification: Notification) { restoreFullScreenIfNeeded() }
+    func windowWillEnterFullScreen(_ notification: Notification) { fullScreen.willTransition() }
+    func windowWillExitFullScreen(_ notification: Notification) { fullScreen.willTransition() }
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        fullScreen.didTransition(to: true, quitting: quitting)
+    }
+    func windowDidExitFullScreen(_ notification: Notification) {
+        fullScreen.didTransition(to: false, quitting: quitting)
+        restoreFullScreenIfNeeded()
+    }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+        fullScreen.didTransition(to: window.styleMask.contains(.fullScreen), quitting: quitting)
+    }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) {
+        fullScreen.didTransition(to: window.styleMask.contains(.fullScreen), quitting: quitting)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        dictation.finishIfRecording()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        dictation.reset(notify: true)
+        guard server.isRunning else { return .terminateNow }
+        if !quitting {
+            quitting = true
+            let request = UUID()
+            awaitingFlush = request
+            if origin != nil && browser.url == origin {
+                browser.callAsyncJavaScript("await window.kestir?.flushDrafts?.()", arguments: [:],
+                                            in: nil, in: .page) { [weak self] _ in self?.requestStop(request) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+                    Self.deliver { [weak self] in self?.requestStop(request) }
+                }
+            } else {
+                requestStop(request)
+            }
+        }
+        return .terminateLater
+    }
+
+    private func requestStop(_ request: UUID) {
+        guard awaitingFlush == request, quitting, server.isRunning else { return }
+        awaitingFlush = nil
+        do { try commands.fileHandleForWriting.write(contentsOf: Data((applyingUpdate ? "apply-update\n" : "quit\n").utf8)) }
+        catch { try? commands.fileHandleForWriting.close() }
+    }
+
+    private func serverExited(_ code: Int32) {
+        dictation.reset()
+        origin = nil
+        browser.stopLoading()
+        window.orderOut(nil)
+        if quitting {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        } else {
+            if code == 69 {
+                fail("Install Python 3.11 or later from python.org or Homebrew, then reopen KESTIR CODE.")
+                return
+            }
+            fail(code == 73 ? "The local chat database is already in use." : "The local chat service stopped unexpectedly.")
+        }
+    }
+
+    private func fail(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        NSApp.terminate(self)
+    }
+}

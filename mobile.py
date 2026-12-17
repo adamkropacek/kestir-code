@@ -1,0 +1,816 @@
+"""Opt-in phone view. No Tailscale configuration changes or HTTP proxy to the desktop."""
+import gzip
+import hashlib
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import threading
+import time
+
+import core
+import events
+import phone_parakeet
+import providers
+
+TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+PORT = 19091
+CODE_SECONDS, SESSION_SECONDS, MAX_ATTEMPTS = 300, 12 * 3600, 5
+STATIC = {"/favicon.ico", "/brand.png", "/brand@2x.png", "/controls.js", "/markdown.js",
+          "/queue.js", "/extras.js", "/THIRD_PARTY_NOTICES.txt"}
+ID = r"([a-zA-Z0-9_-]{1,100})"
+DENIED = "Access denied."
+DICTATION = threading.Lock()
+
+
+def transcribe(pcm):
+    """Run Parakeet separately and keep the recording out of the chat database."""
+    try:
+        worker = Path(__file__).with_name("phone_parakeet.py")
+        result = subprocess.run([sys.executable, "-I", "-B", str(worker)], input=pcm,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=90, check=True)
+        text = json.loads(result.stdout)["text"]
+        if not isinstance(text, str) or len(text) > 32000:
+            raise ValueError()
+    except subprocess.TimeoutExpired:
+        raise core.Problem(504, "Dictation timed out. Try a shorter recording.")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        raise core.Problem(503, "Parakeet is unavailable. Check its local model and Python environment on your Mac.")
+    if not text.strip():
+        raise core.Problem(422, "No speech detected. Try speaking closer to the microphone.")
+    return {"text": text.strip()}
+
+
+def identity():
+    """Only invoked by the local enable action. Do not retain the raw user record."""
+    try:
+        data = json.loads(subprocess.check_output(
+            [TS, "status", "--json"], timeout=8, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env={"HOME": str(Path.home()), "TAILSCALE_BE_CLI": "1", "PATH": "/usr/bin:/bin"}))
+        machine = data["Self"]
+        user = data["User"][str(machine["UserID"])]["LoginName"]
+        dns = machine["DNSName"].lower().rstrip(".")
+        if (data["BackendState"] == "Running" and machine.get("Online", True) and user.strip()
+                and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net", dns) and len(dns) < 244):
+            return hashlib.sha256(user.encode()).digest(), "https://" + dns + ":9443"
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
+        pass
+    raise RuntimeError("Connect this Mac to Tailscale first.")
+
+
+class Access:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.enabled = True
+        self.code = None
+        self.renew()
+
+    def renew(self):
+        # Only the Mac can start a new pairing. Revoke the old session under the same lock.
+        with self.lock:
+            if not self.enabled:
+                raise core.Problem(409, "Enable private access first.")
+            previous = int(self.code) if self.code is not None else None
+            number = secrets.randbelow(100_000_000 if previous is None else 99_999_999)
+            if previous is not None and number >= previous:
+                number += 1
+            self.code = f"{number:08d}"
+            self.attempts = 0
+            self.digest = None
+            self.set_deadline(CODE_SECONDS)
+
+    def set_deadline(self, seconds):
+        self.until = time.monotonic() + seconds
+        self.expires_at = core.now() + seconds * 1000
+
+    def expire(self):
+        if time.monotonic() >= self.until or core.now() >= self.expires_at:
+            self.digest = self.code = None
+
+    def status(self, origin):
+        with self.lock:
+            self.expire()
+            result = {"enabled": self.enabled, "paired": self.digest is not None, "url": origin + "/"}
+            if self.code:
+                result["code"] = self.code
+            if self.code or self.digest:
+                result["expires_at"] = self.expires_at
+            return result
+
+    def pair(self, body):
+        with self.lock:
+            self.expire()
+            if self.attempts >= MAX_ATTEMPTS:
+                raise core.Problem(429, "Too many attempts. Choose New code on your Mac in Phone access.")
+            if not self.enabled or self.code is None:
+                raise core.Problem(403, "Choose New code on your Mac in Phone access.")
+            value = body.get("code")
+            if (set(body) != {"code"} or not isinstance(value, str) or not re.fullmatch("[0-9]{8}", value)
+                    or not hmac.compare_digest(self.code, value)):
+                self.attempts += 1
+                if self.attempts >= MAX_ATTEMPTS:
+                    self.code = None
+                    raise core.Problem(429, "Too many attempts. Choose New code on your Mac in Phone access.")
+                raise core.Problem(403, "Check the code on the Mac.")
+            self.code = None
+            key = secrets.token_urlsafe(32)
+            self.digest = hashlib.sha256(key.encode()).digest()
+            self.set_deadline(SESSION_SECONDS)
+            return {"key": key, "expires_at": self.expires_at}
+
+    def check(self, headers):
+        with self.lock:
+            self.expire()
+            keys = headers.get_all("X-Kestir-Phone", [])
+            if (not self.enabled or not self.digest or len(keys) != 1
+                    or not hmac.compare_digest(self.digest, hashlib.sha256(keys[0].encode()).digest())):
+                raise core.Problem(401, "Pair this phone again on the Mac.")
+
+
+def mobile_chat(record, grant=None):
+    # Allowlist fields so new desktop features cannot silently expand mobile access.
+    public = ("id", "archived", "pinned", "pin_rank", "source_seen", "last_sent_at", "earlier_count", "title", "provider", "updated_at", "group", "color", "effort", "parent_id",
+              "parent_request_id", "status", "active_request_id", "active_effort", "active_provider", "queued_count",
+              "active_created_at", "active_started_at")
+    item = {key: record[key] for key in public if key in record}
+    for key in ("machine", "active_machine", "source_machine"):
+        if record.get(key) in ("mac", "pc", "server", "cloud"):
+            item[key] = record[key]
+    allowed = writable(record) or bool(grant)
+    if allowed and providers.valid_model_id(record.get("model")):
+        item["model"] = record["model"]
+        item["speed"] = record.get("speed", "standard")
+    item.update(permission="read-only", workspace_id="default", phone_locked=not allowed)
+    if grant:
+        item.update(phone_grant=grant, permission=record["permission"])
+    if "messages" in record:
+        fields = ("request_id", "text", "reply", "status", "error", "created_at", "started_at", "finished_at", "has_image", "image_count", "provider")
+        if allowed:
+            fields += ("model", "effort", "speed")
+        item["messages"] = [{k: msg[k] for k in fields if k in msg} for msg in record["messages"]]
+    return item
+
+
+def writable(record):
+    return (record.get("machine", "mac") == "mac" and record.get("workspace_id") == "default"
+            and record.get("permission") == "read-only")
+
+
+def eligible_turn(chat, request_id, remote=None):
+    # Match the saved settings for this exact turn as well as today's chat settings.
+    row = chat.db.execute("SELECT chat_id,options,status,turn_provider FROM turns WHERE request_id=?",
+                          (core.identifier(request_id),)).fetchone()
+    if row:
+        current, saved = chat._chat(row["chat_id"]), json.loads(row["options"])
+        if not current["remote_enabled"]:
+            return None
+        if writable(current) and writable(saved):
+            return row["status"]
+        if (remote and remote.grant_for(chat, current)
+                and row["turn_provider"] in (None, current["provider"])
+                and all(saved.get(k) == current[k] for k in ("machine", "permission",
+                    core.REMOTE_FOLDERS.get(current["machine"], "workspace_id")))):
+            return row["status"]
+
+
+def refresh_target(chat, remote, headers, body):
+    # Never hold the access or database lock while asking another computer for status.
+    # chat_route checks the token, visibility and folder again after this call.
+    if not body.get("chat_id") or not body.get("phone_grant"):
+        return
+    with remote.lock, chat.lock:
+        remote.check(headers)
+        record = chat._chat(core.identifier(body["chat_id"]))
+        if remote.grant_for(chat, record) != body["phone_grant"]:
+            return
+        target = record["machine"]
+    if target == "pc":
+        chat.pc_status()
+    elif target == "server":
+        chat.server_status()
+
+
+def chat_route(chat, path, body, remote=None):
+    """No generic extension forwarding. Validate and enqueue under the same reentrant lock."""
+    def visible(record):
+        if not record["remote_enabled"]:
+            raise core.Problem(404, "Conversation not found.")
+        return record
+
+    def view(record, visible_ids=None):
+        visible(record)
+        item = mobile_chat(record, remote.grant_for(chat, record) if remote else None)
+        parent = item.get("parent_id")
+        if parent:
+            shared = parent in visible_ids if visible_ids is not None else chat.db.execute(
+                "SELECT 1 FROM chats WHERE id=? AND remote_enabled=1", (parent,)).fetchone()
+            if not shared:
+                item.pop("parent_id", None)
+                item.pop("parent_request_id", None)
+        return item
+
+    def detail(cid, *page):
+        with chat.lock:
+            visible(chat._chat(cid))  # Refuse before loading history or looking up page markers.
+            return view(chat.detail(cid, *page))
+
+    if body is None:
+        if path == "/api/usage":
+            return {}
+        if path == "/api/phone-options":
+            # Keep the desktop catalog and any future metadata private.
+            # Only the Mac picker fields are part of the paired phone protocol.
+            def choices(rows):
+                return [{key: row[key] for key in ("id", "name", "efforts", "speeds") if key in row} for row in rows]
+            return {"models": choices(chat.models), "claude": choices(chat.claude_models)}
+        if path == "/api/workspaces":
+            return {"workspaces": [{"id": "default", "name": "Mac"}]}
+        if match := core.PAGE_ROUTE.fullmatch(path):
+            return detail(match[1], int(match[2]), match[3])
+        if match := re.fullmatch(r"/api/changes/([0-9]{1,10}-[0-9]{1,24})", path):
+            return chat.list_changed(match[1], phone=True)
+        if path == "/api/chats":
+            with chat.lock:
+                rows = chat.list_chats(phone=True)["chats"]
+                ids = {c["id"] for c in rows}
+                return {"chats": [view(c, ids) for c in rows]}
+        if match := re.fullmatch("/api/chats/" + ID, path):
+            return detail(match[1])
+        if path == "/api/drafts":
+            return {"drafts": []}
+        if match := re.fullmatch("/api/receipt/" + ID, path):
+            with chat.lock:
+                receipt = chat.receipt("phone_" + hashlib.sha256(match[1].encode()).hexdigest())
+                if receipt["accepted"] and not chat._chat(receipt["chat_id"])["remote_enabled"]:
+                    return {"accepted": False}
+                return receipt
+        if match := re.fullmatch("/api/progress/" + ID + r"(?:/since/([0-9]{1,6}))?", path):
+            with chat.lock:
+                status = eligible_turn(chat, match[1], remote)
+                if status:
+                    state = events.read(match[1]) if status == "running" else {}
+                    part = events.slice_text(state, match[2])
+                    return {"status": status, "text": part.get("text", ""),
+                            **{k: part[k] for k in ("append", "offset") if k in part}}
+            return {}
+    elif path in ("/api/messages", "/api/drafts", "/api/stop"):
+        with chat.lock:
+            if path == "/api/stop":
+                if not eligible_turn(chat, body.get("request_id"), remote):
+                    raise core.Problem(403, "Stop this message on the Mac.")
+                return chat.stop(body)
+            cid = body.get("chat_id")
+            record = visible(chat._chat(cid)) if cid is not None else None
+            grant = remote.grant_for(chat, record) if remote and record else None
+            if record and not writable(record) and not grant:
+                raise core.Problem(403, "This conversation is view-only on your phone. Start a new chat to write.")
+            if path == "/api/drafts":
+                return {"ok": True}
+            # Never infer elevated permission from a stale read-only composer.
+            # A grant is scoped to the paired phone and an exact chat configuration.
+            if grant:
+                if body.get("phone_grant") != grant or body.get("provider") != record["provider"]:
+                    raise core.Problem(403, "Reload this conversation before sending.")
+                body = dict(body)
+                body.pop("phone_grant")
+            permission = record["permission"] if grant else "read-only"
+            if (body.keys() - {"request_id", "chat_id", "text", "image", "images", "provider", "permission", "effort", "workspace_id", "model", "speed"}
+                    or body.get("permission", "read-only") != permission
+                    or body.get("workspace_id", "default") != "default"
+                    or (cid is not None and "workspace_id" in body)):
+                raise core.Problem(403, "Use read-only mode in the default workspace.")
+            if grant and record["machine"] in core.REMOTE_FOLDERS:
+                # The destination, folder and model stay exactly as selected on desktop.
+                if body.keys() & {"model", "speed", "effort"}:
+                    raise core.Problem(403, "Use the settings saved on the Mac.")
+            catalog = chat.claude_models if body.get("provider") == "claude" else chat.models
+            if "model" in body and not any(row["id"] == body["model"] for row in catalog):
+                raise core.Problem(400, "Choose a model available on the Mac.")
+            # A Mac draft is cleared on matching request ID. Use a distinct,
+            # deterministic namespace so retries survive reloads without touching it.
+            rid = "phone_" + hashlib.sha256(core.identifier(body.get("request_id")).encode()).hexdigest()
+            if chat.db.execute("SELECT 1 FROM drafts WHERE request_id=?", (rid,)).fetchone():
+                raise core.Problem(409, "Choose a new request ID.")
+            ack = chat.submit(dict(body, permission=permission, request_id=rid))
+            if cid is None:  # A retry may resolve to a previously created, now hidden chat.
+                visible(chat._chat(ack["chat_id"]))
+            return ack
+    raise core.Problem(404, "Not available on this phone.")
+
+
+# The install page and chat share an origin and start URL. Only the Mac sees the code.
+MANIFEST = {"id": "/", "name": "KESTIR CODE", "short_name": "KESTIR CODE",
+            "start_url": "/", "scope": "/", "display": "standalone", "orientation": "portrait",
+            "background_color": "#0d0d0d", "theme_color": "#0d0d0d",
+            "icons": [{"src": "/brand@2x.png", "sizes": "256x256", "type": "image/png"}]}
+META = """<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="KESTIR CODE">
+<meta name="mobile-web-app-capable" content="yes"><link rel="manifest" href="/manifest.webmanifest">
+<style>
+html[data-rotate] {overflow:hidden;background:var(--bg,#111)}
+html[data-rotate] body {visibility:hidden!important;pointer-events:none}
+html[data-rotate]::after {
+  content:"Turn your phone upright";position:fixed;inset:0;display:grid;place-items:center;
+  color:var(--ink,#fff);background:var(--bg,#111);font:500 17px/1.5 system-ui;z-index:2147483647;
+}
+</style>
+<script>
+(() => {
+  const orientation=screen.orientation;
+  try { orientation?.lock?.('portrait')?.catch(()=>{}); } catch {}
+  function fitPortrait(){
+    // The soft keyboard can make a portrait viewport wider than it is tall.
+    const sideways=typeof window.orientation==='number' ? Math.abs(window.orientation)===90 :
+      orientation?.type ? orientation.type.startsWith('landscape') :
+      screen.width>screen.height;
+    document.documentElement.toggleAttribute('data-rotate',sideways);
+    if(document.body)document.body.inert=sideways;
+  }
+  fitPortrait();
+  for(const event of ['orientationchange','resize','pageshow','DOMContentLoaded'])
+    window.addEventListener(event,fitPortrait);
+  orientation?.addEventListener?.('change',fitPortrait);
+})();
+</script>"""
+
+LOGIN = ("""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+""" + META + """<title>KESTIR CODE</title>
+<link rel="icon" href="/favicon.ico" type="image/x-icon"><link rel="apple-touch-icon" href="/brand@2x.png">
+<style>
+:root{color-scheme:light dark;font:16px -apple-system,BlinkMacSystemFont,Arial,sans-serif;
+--bg:#fff;--ink:#151515;--dim:#606060;--line:#d5d5d5;--focus:#275440;--error:#a5372b}
+@media(prefers-color-scheme:dark){:root{--bg:#0d0d0d;--ink:#fafafa;--dim:#aaa;--line:#383838;--focus:#a0cdb3;--error:#f6998e}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--ink);
+padding:max(20px,env(safe-area-inset-top)) max(22px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(22px,env(safe-area-inset-left))}
+main{width:min(100%,348px);min-width:0}
+.brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;letter-spacing:-.3px}
+h1{font-size:clamp(24px,7vw,29px);line-height:1.15;letter-spacing:-.8px;margin:32px 0 10px}
+p{font-size:15px;line-height:1.48;color:var(--dim);margin:0}
+#code,button{width:100%;height:50px;border-radius:12px;border:1px solid var(--line);font:inherit}
+#code{background:var(--bg);color:var(--ink);font-size:24px;letter-spacing:.28em;padding-left:.28em;
+font-variant-numeric:tabular-nums;text-align:center;margin:20px 0 0;caret-color:var(--focus)}
+#code::placeholder{opacity:.55;color:var(--dim)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+button{color:var(--bg);background:var(--ink);border:0;font-weight:600}
+button:disabled{opacity:.5}
+label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;line-height:1.35}
+#remember{accent-color:var(--focus);width:18px;height:18px;margin:0;flex:none}
+#result{font-size:14px;min-height:2.9em;margin:10px 0 0;color:var(--error)}
+#install{padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+#install strong{font-weight:550;color:var(--ink)}
+#match{display:block;color:var(--ink);font:600 30px/1.5 ui-monospace,Menlo,monospace;letter-spacing:.13em;margin:16px 0}
+#result:has(#match){color:var(--dim);font-size:16px}
+@media(display-mode:standalone){#install{display:none}}
+@media(max-height:500px){h1{margin-top:16px}#code{margin-top:12px}#install{display:none}}
+</style></head><body><main>
+<div class="brand"><img src="/brand@2x.png" width="32" height="32" alt="">KESTIR CODE</div>
+<h1>Connect to your Mac</h1>
+<p id="install">To hide browser bars, choose <strong>Share &gt; Add to Home Screen</strong> in Chrome. Open KESTIR CODE from the icon first.</p>
+<p id="pair-help">Enter the 8-digit code from <strong>More &gt; Phone access</strong> on your Mac.</p>
+<form id="pair">
+<input id="code" aria-label="8-digit code" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
+       pattern="[0-9]{8}" maxlength="8" placeholder="00000000" required>
+<label><input type="checkbox" id="remember">Remember this phone for up to 12 hours</label>
+<button id="connect" type="submit">Connect</button></form>
+<p id="result" role="status"></p>
+</main><script>
+(() => {
+  const field=document.querySelector('#code'), note=document.querySelector('#result');
+  const button=document.querySelector('#connect'), key='kestir.phone.v1', savedKey='kestir.remember.v1';
+  const remember=document.querySelector('#remember');
+  if (navigator.standalone) document.querySelector('#install').hidden=true;
+  const options={credentials:'omit',cache:'no-store',redirect:'error'};
+  function clearSaved(token) {
+    try {
+      if (!token || JSON.parse(localStorage.getItem(savedKey))?.key===token) localStorage.removeItem(savedKey);
+    } catch {}
+  }
+  async function enter(token) {
+    button.disabled=true;
+    try {
+      const response=await fetch('/app',{...options,headers:{'X-Kestir-Phone':token}});
+      if(response.status===401){
+        sessionStorage.removeItem(key); clearSaved(token);
+        note.textContent='On your Mac, choose New code in Phone access.'; return;
+      }
+      if(!response.ok) throw Error();
+      const html=await response.text();
+      sessionStorage.setItem(key,token);
+      document.open(); document.write(html); document.close();
+    } finally {button.disabled=false}
+  }
+  function failed(){note.textContent='Cannot reach your Mac. Check Tailscale, then reload this page.'}
+  field.oninput=()=>{field.value=field.value.replace(/[^0-9]/g,''); note.textContent=''};
+  document.querySelector('#pair').onsubmit=async event=>{
+    event.preventDefault();
+    if(button.disabled)return;
+    button.disabled=true; note.textContent='';
+    const persistent=remember.checked && remember.hasAttribute('data-remote');
+    if(persistent){
+      try {localStorage.setItem(savedKey+'.test','1'); localStorage.removeItem(savedKey+'.test')}
+      catch {note.textContent='Allow website storage or uncheck Remember this phone.'; button.disabled=false; return}
+    }
+    try {
+      const sent=field.value; field.value='';
+      const response=await fetch('/api/pair',{...options,method:'POST',
+        headers:{'X-Kestir':'1','Content-Type':'application/json'},body:JSON.stringify({code:sent,...(persistent && {remember:true})})});
+      const data=await response.json();
+      if(!response.ok){note.textContent=data.error; return}
+      if(data.verify){
+        const form=document.querySelector('#pair');
+        form.hidden=true;
+        document.querySelector('#install').hidden=true;
+        document.querySelector('h1').textContent='Confirm on your Mac';
+        document.querySelector('#pair-help').textContent='Only approve if both devices show the same number.';
+        const match=document.createElement('strong');
+        match.id='match'; match.textContent=data.verify;
+        note.replaceChildren(match,'Waiting for approval in Remote Sessions…');
+        const deadline=Date.now()+125000;
+        for(;;){
+          if(Date.now()>deadline)throw Error();
+          await new Promise(resolve=>setTimeout(resolve,1100));
+          const check=await fetch('/api/pair-status',{...options,headers:{'X-Kestir-Phone':data.key}});
+          if(!check.ok) throw Error();
+          const status=await check.json();
+          if(status.paired){data.expires_at=status.expires_at; break}
+        }
+      }
+      sessionStorage.setItem(key,data.key);
+      clearSaved();
+      if(remember.checked && (!data.verify || persistent)) {
+        try {localStorage.setItem(savedKey, JSON.stringify({key:data.key,expires_at:data.expires_at}))} catch {}
+      }
+      await enter(data.key);
+    } catch {failed()} finally {button.disabled=false}
+  };
+  let saved;
+  try {
+    saved=JSON.parse(localStorage.getItem(savedKey));
+    if(!saved || !(saved.expires_at>Date.now() || (saved.expires_at===null && remember.hasAttribute('data-remote')))) {clearSaved(); saved=null}
+  } catch {remember.checked=false;remember.disabled=true}
+  const existing=saved?.key || sessionStorage.getItem(key);
+  if(existing){
+    document.querySelector('#pair').hidden=true;
+    document.querySelector('#install').hidden=true;
+    const hint=document.querySelector('#pair-help'), previous=hint.textContent;
+    hint.textContent='Opening your chats…';
+    enter(existing).catch(failed).finally(()=>{
+      if(hint.isConnected){
+        hint.textContent=previous;
+        document.querySelector('#pair').hidden=false;
+        document.querySelector('#install').hidden=!!navigator.standalone;
+      }
+    });
+  }
+})();
+</script></body></html>""").encode()
+
+
+REMOTE_LOGIN = (LOGIN.replace(b"Connect to your Mac", b"Remote Sessions")
+                .replace(b'id="remember">Remember this phone for up to 12 hours',
+                         b'id="remember" data-remote checked>Remember this phone until disconnected')
+                .replace(b"More &gt; Phone access", b"More &gt; Remote Sessions")
+                .replace(b"Check Tailscale, then reload this page.",
+                         b"Check Remote Sessions on your Mac, then reload this page.")
+                .replace(b"New code in Phone access", b"New code in Remote Sessions"))
+
+
+PHONE = META + """<style>
+#panel-entry,#extra-panel,#footer-settings,#footer-machine,#footer-analytics,
+#header-activity,#header-more,#header-agents,#usage,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
+#dock .meta,#dock:has(#composer[hidden]) #queued,main:has(#composer[hidden]) :is(.cancel-turn,.recover-prompt),
+#main:has(#status.working) .turn[data-status=running] .queue-state,
+#dock:has(#composer:not([hidden])) #mobile-note{display:none!important}
+#disconnect-phone{font-size:13px;font-weight:500;min-height:42px;padding:0 10px;margin-left:auto}
+#sidebar{padding-top:max(8px,env(safe-area-inset-top))}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
+body.typing{height:var(--visible-height);position:absolute;inset:var(--visible-top) 0 auto;padding-top:0}
+body.typing #main #dock{padding-bottom:6px}
+body.typing #main.home #dock{padding-top:48px}
+body.typing #main #message{max-height:min(110px,calc(var(--visible-height) * .22))}
+body.typing #main header{height:44px;min-height:44px}
+#main .choices{min-width:0;width:100%;order:-1;gap:0 6px;flex-wrap:wrap}
+#main .choices select{font-size:13px;min-height:38px;max-width:100%;text-overflow:ellipsis}
+#main #model{flex:1 1 calc(100% - 115px);min-width:0}
+#main #effort,#main #speed{flex:0 1 auto;max-width:48%}
+#main .choices .picker{flex:none;padding-inline:0}
+#main .actions{gap:14px}
+#main #dictate{width:44px;height:44px;touch-action:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+#main #dictate[aria-pressed=true]{color:var(--bg);background:var(--error)}
+#dictate[aria-pressed=true] svg{display:none}
+#dictate[aria-pressed=true]::after{content:"";width:14px;height:14px;border-radius:3px;background:currentColor}
+#main #dictate[aria-disabled=true]{color:var(--dim);cursor:default}
+#dictate[aria-disabled=true] svg{display:none}
+#dictate[aria-disabled=true]::after{content:"";width:4px;height:4px;border-radius:50%;background:currentColor;box-shadow:-7px 0,7px 0}
+#voice-bar{display:flex;align-items:center;gap:8px;min-height:44px;font-size:14px;color:var(--dim);padding-left:3px}
+#voice-bar time{font-variant-numeric:tabular-nums;color:var(--ink)}
+#voice-bar[data-recording] span{color:var(--error);font-weight:550}
+#voice-bar button{margin-left:auto;min-height:44px;padding:0 6px;color:var(--ink);font-weight:500}
+#main .tools{flex-wrap:wrap}
+#dock #mobile-note{padding:12px 0 4px;line-height:1.5;text-align:center}
+@media(max-width:355px){#main .choices select{font-size:12px}#main .choices{gap:2px}}
+</style>
+<script>
+(() => {
+  const request = window.fetch.bind(window);
+  const key='kestir.phone.v1', savedKey='kestir.remember.v1';
+  function forget(token) {
+    if(sessionStorage.getItem(key)!==token)return;
+    sessionStorage.removeItem(key);
+    try {if(JSON.parse(localStorage.getItem(savedKey))?.key===token)localStorage.removeItem(savedKey)} catch {}
+    if(document.querySelector('meta[name="kestir-remote"]')){
+      // Disconnect also tears down the public address. Clear the chat without
+      // asking a now-unreachable server for the login screen.
+      const closed='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+        '<title>KESTIR CODE</title><body style="color-scheme:light dark;font:16px/1.5 system-ui;margin:12vh 8vw">'+
+        '<h2>Phone disconnected</h2>To pair again, open More &gt; Remote Sessions on your Mac.</body>';
+      // Navigate away so the old document's timers and observers stop together.
+      location.replace(URL.createObjectURL(new Blob([closed],{type:'text/html'})));
+    }else location.replace('/');
+  }
+  window.fetch = async (path,options={})=>{
+    if(typeof path!=='string' || !path.startsWith('/api/')) return request(path,options);
+    if(path==='/api/usage')return new Response('{}');
+    if(path==='/api/drafts')return new Response(JSON.stringify(options.method==='POST'?{ok:true}:{drafts:[]}));
+    const target=new URL(path,location.origin);
+    if(target.origin!==location.origin)throw Error('Local requests only.');
+    const headers=new Headers(options.headers), token=sessionStorage.getItem(key);
+    headers.set('X-Kestir-Phone',token||'');
+    const response=await request(target,{...options,headers,credentials:'omit',redirect:'error'});
+    if(response.status===401 && token)forget(token);
+    return response;
+  };
+  document.addEventListener('DOMContentLoaded',()=>{
+    const viewport=window.visualViewport;
+    if(viewport){
+      // iOS can move the visual viewport without resizing the page layout.
+      const fit=()=>{
+        const typing=viewport.scale===1 && innerHeight-viewport.height>110;
+        document.body.classList.toggle('typing',typing);
+        if(typing){
+          document.body.style.setProperty('--visible-top',viewport.offsetTop+'px');
+          document.body.style.setProperty('--visible-height',viewport.height+'px');
+        }
+      };
+      viewport.addEventListener('resize',fit);
+      viewport.addEventListener('scroll',fit);
+      fit();
+    }
+    const button=document.createElement('button');
+    button.id='disconnect-phone';button.textContent='Disconnect';button.type='button';
+    button.onclick=async()=>{
+      button.disabled=true;
+      const token=sessionStorage.getItem(key);
+      try {
+        await window.kestir.api('disconnect',{});
+        forget(token);
+      } catch {
+        button.textContent='Retry disconnect';
+        button.disabled=false;
+      }
+    };
+    document.querySelector('#sidebar .foot').append(button);
+  },{once:true});
+})();
+</script>"""
+
+
+def app_html(*, remote=False):
+    page = core.INDEX.read_text(encoding="utf-8")
+    for script in ("schedules.js", "permission.js", "insights.js", "overview.js", "viewer.js"):
+        page = page.replace(f'<script src="/{script}"></script>', '')
+    if remote:
+        # Keep the application scripts behind the pairing check. Script tags
+        # cannot attach our token, so return them with the authenticated HTML.
+        page = page.replace("</head>", '<meta name="kestir-remote" content="1"></head>', 1)
+        # extras.js only hides desktop panels on HTTPS. Keep its desktop code off the wire.
+        page = page.replace('<script src="/extras.js"></script>', '')
+        for name in ("controls.js", "markdown.js", "queue.js"):
+            source = core.STATIC["/" + name][0]
+            if source.is_symlink() or not source.is_file():
+                raise core.Problem(503, "App unavailable.")
+            script = source.read_text(encoding="utf-8").replace("</script", r"<\/script")
+            page = page.replace(f'<script src="/{name}"></script>', "<script>" + script + "</script>")
+    page = page.replace("</head>", PHONE + "</head>", 1)
+    if 'id="mobile-note"' not in page:
+        page = page.replace('<form id="composer">', '<p id="mobile-note" role="status">View only on this phone. '
+                            'Use New chat to write.</p><form id="composer">', 1)
+    # Never serve recording code as a public script, even through Funnel.
+    mic = Path(__file__).with_name("phone_mic.js")
+    if mic.is_file() and not mic.is_symlink():
+        script = mic.read_text(encoding="utf-8").replace("</script", r"<\/script")
+        before, closing, after = page.rpartition("</body>")
+        page = before + "<script>" + script + "</script>" + closing + after
+    return page.encode()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(8)
+
+    def send_error(self, code, message=None, explain=None):
+        self.send_data(code, {"error": "Invalid request."})
+
+    def send_data(self, status, data, mime="application/json"):
+        raw = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+        self.send_response(status)
+        if status == 200 and len(raw) >= 1024 and mime in ("text/html", "application/json"):
+            self.send_header("Vary", "Accept-Encoding")
+            if "gzip" in (part.strip().lower() for part in self.headers.get("Accept-Encoding", "").split(",")):
+                raw = gzip.compress(raw, compresslevel=5)
+                self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow, noarchive")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        # /app is written into the original login document, whose policy remains in force.
+        document = status == 200 and mime == "text/html" and self.path in ("/", "/app")
+        mic = "self" if document else ""
+        worklet = " blob:" if document else ""
+        self.send_header("Permissions-Policy", f"microphone=({mic}), geolocation=(), camera=()")
+        self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'self' 'unsafe-inline'{worklet}; "
+                         "style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; "
+                         "base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(raw)
+
+    def read_bytes(self, limit, content_type):
+        if len(self.headers.get_all("Content-Type", [])) != 1 or self.headers.get_content_type() != content_type:
+            raise core.Problem(415, "Unsupported request format.")
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch("[0-9]{1,10}", lengths[0]):
+            raise core.Problem(400, "Invalid request size.")
+        size = int(lengths[0])
+        if size > limit:
+            raise core.Problem(413, "Request too large.")
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            raise core.Problem(400, "Incomplete request.")
+        return raw
+
+    def body(self, limit):
+        raw = self.read_bytes(limit, "application/json")
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise core.Problem(400, "Invalid request.")
+        return data
+
+    def route(self):
+        server = self.server
+        logins = self.headers.get_all("Tailscale-User-Login", [])
+        origin = self.headers.get_all("Origin", [])
+        post = self.command == "POST"
+        # Public requests never trust an identity header. Private Serve still requires it.
+        remote = server.access if server.remote else None
+        if (self.headers.get_all("Host") != [server.origin[8:]]
+                or (not remote and (len(logins) != 1 or not hmac.compare_digest(
+                    hashlib.sha256(logins[0].encode()).digest(), server.owner)))
+                or ((post or origin) and origin != [server.origin])
+                or (post and self.headers.get_all("X-Kestir") != ["1"])
+                or "?" in self.path or "#" in self.path):
+            raise core.Problem(403, DENIED)
+        if not post:
+            if self.path == "/":
+                return REMOTE_LOGIN if remote else LOGIN, "text/html"
+            if remote and self.path == "/api/pair-status":
+                return remote.poll(self.headers), "application/json"
+            if self.path == "/manifest.webmanifest":
+                return MANIFEST, "application/manifest+json"
+            if self.path in STATIC and (not remote or self.path in ("/brand.png", "/brand@2x.png", "/favicon.ico")):
+                source, mime = core.STATIC[self.path]
+                if not source.is_file() or source.is_symlink():
+                    raise core.Problem(404, "Not found.")
+                return source.read_bytes(), mime
+        elif self.path == "/api/pair":
+            return server.access.pair(self.body(256)), "application/json"
+        server.access.check(self.headers)
+        if not post and self.path == "/app":
+            return app_html(remote=bool(remote)), "text/html"
+        if post and self.path == "/api/dictate":
+            # Only fixed-format mono PCM, no codecs, filenames or model selection from the phone.
+            if not DICTATION.acquire(blocking=False):
+                raise core.Problem(429, "Another recording is being transcribed. Try again shortly.")
+            try:
+                pcm = self.read_bytes(phone_parakeet.MAX_BYTES, "application/octet-stream")
+                if len(pcm) < phone_parakeet.MIN_BYTES or len(pcm) % 2:
+                    raise core.Problem(400, "Record at least a second of speech.")
+                server.access.check(self.headers)
+                result = transcribe(pcm)  # Don't block revocation or chat polling while Parakeet runs.
+                server.access.check(self.headers)
+                return result, "application/json"
+            finally:
+                DICTATION.release()
+        body = self.body(core.MAX_MESSAGE_BODY if self.path == "/api/messages" else core.MAX_BODY) if post else None
+        if remote and post and self.path == "/api/messages":
+            refresh_target(server.chat, remote, self.headers, body)
+        with server.access.lock:
+            server.access.check(self.headers)  # Revocation during a slow upload must win.
+            if post and self.path == "/api/disconnect" and not body:
+                if remote:
+                    remote.revoke()
+                else:
+                    server.access.digest = None
+                return {"ok": True}, "application/json"
+            return chat_route(server.chat, self.path, body, remote), "application/json"
+
+    def do_GET(self):
+        try:
+            result, mime = self.route()
+            status = 200
+        except core.Problem as exc:
+            status, result, mime = exc.status, {"error": str(exc)}, "application/json"
+        except (ValueError, RecursionError):
+            status, result, mime = 400, {"error": "Invalid request."}, "application/json"
+        except Exception:
+            status, result, mime = 500, {"error": "Unable to process this request."}, "application/json"
+        try:
+            self.send_data(status, result, mime)
+        except OSError:
+            pass
+
+    do_POST = do_GET
+
+
+class PhoneServer(ThreadingHTTPServer):
+    # Bound simultaneous requests, including pre-authentication uploads.
+    def __init__(self, *args):
+        self.slots = threading.BoundedSemaphore(24)
+        super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, client_address):
+        pass  # No request or connection details in application logs.
+
+
+class Controller:
+    def __init__(self, server, owner, origin, *, remote_access=None):
+        self.http = http = PhoneServer(("127.0.0.1", 0 if remote_access else PORT), Handler)
+        http.chat = server.chat
+        http.remote = remote_access is not None
+        http.access = remote_access or Access()
+        http.owner = owner
+        http.origin = origin
+        self.thread = threading.Thread(target=http.serve_forever, args=(.2,), daemon=True)
+        try:
+            self.thread.start()
+        except BaseException:
+            http.server_close()
+            raise
+
+    def status(self):
+        return self.http.access.status(self.http.origin)
+
+    def close(self):
+        access = self.http.access
+        with access.lock:
+            access.enabled = False
+            access.digest = access.code = None
+        self.http.shutdown()
+        self.thread.join()
+        self.http.server_close()
+
+
+def enable(server):
+    return Controller(server, *identity())
+
+
+def enable_remote(server, *, resume=False):
+    from remote_sessions import RemoteAccess
+    if not server.capability:
+        raise RuntimeError("Enable Remote Sessions in the Mac app.")
+    owner, private_origin = identity()
+    origin = private_origin.rsplit(":", 1)[0] + ":10000"
+    access = RemoteAccess(server.chat.root / "remote-phone.json", owner.hex() + "@" + origin, resume=resume)
+    return Controller(server, None, origin, remote_access=access)

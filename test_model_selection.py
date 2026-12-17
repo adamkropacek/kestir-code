@@ -1,0 +1,203 @@
+"""Model and speed controls with synthetic catalogs, temporary stores and no live inference."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from playwright.sync_api import expect
+
+import core
+import extensions
+import providers
+import test_browser as browser
+
+GPT = [
+    dict(id="gpt-example", name="GPT Example", efforts=["medium", "high", "ultra"], speeds=["standard", "fast"]),
+    dict(id="gpt-sol", name="GPT Sol", efforts=["low", "medium", "ultra"], speeds=["standard", "fast", "ultrafast"]),
+    dict(id="gpt-base", name="GPT Basic", efforts=["medium"]),
+]
+CLAUDE = [
+    dict(id="claude-opus-5-5", name="Opus 5.5", efforts=["medium", "high", "max"]),
+    dict(id="claude-sonnet-5-5", name="Sonnet 5.5", efforts=["low", "medium", "high"]),
+    dict(id="claude-haiku-4-5", name="Haiku 4.5", efforts=[]),
+]
+
+
+class Catalog(unittest.TestCase):
+    def test_tiers_and_cli_arguments(self):
+        for row in ({"service_tiers":[{"id":"priority"}, {"id":"ultrafast"}, {"id":"unknown"}]},
+                    {"additional_speed_tiers":["ultrafast","fast"]}):
+            self.assertEqual(providers.speed_options(row), {"speeds":["standard","fast","ultrafast"]})
+        self.assertEqual(providers.speed_options({"service_tiers":[None, {"id":"unknown"}]}), {})
+        for speed, tier in (("fast","priority"), ("ultrafast","ultrafast"), ("standard",None)):
+            opts = dict(model="gpt-sol", speed=speed, effort="ultra")
+            args, payload = providers.provider_request("codex","Hello",[],None,opts)
+            self.assertEqual([x for x in args if x.startswith("service_tier=")],
+                             [f'service_tier="{tier}"'] if tier else [])
+            self.assertIn('model_reasoning_effort="ultra"', args)
+        opts = dict(model="claude-opus-5-5", effort="max")
+        args, data = providers.provider_request("claude","Next",[("Q","A")],None,opts)
+        self.assertEqual(args[args.index("--model")+1], opts["model"])
+        self.assertEqual(args[args.index("--effort")+1], "max")
+        self.assertIn('"assistant": "A"', json.loads(data)["message"]["content"][0]["text"])
+        for invalid in (dict(model="gpt-sol"),dict(model="--danger"),dict(speed="fast"),dict(effort="ultra")):
+            with self.assertRaises(ValueError):
+                providers.provider_request("claude","hey",[],None,opts | invalid)
+        args, _ = providers.provider_request("claude","Hi",[],None,dict(model="claude-haiku-4-5", effort="auto"))
+        self.assertNotIn("--effort", args)
+
+    def test_active_catalog_is_scoped_and_filtered(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        folder = home / ".claude/cache/model-catalog"
+        folder.mkdir(parents=True)
+        org = "00000000-0000-0000-0000-000000000001"
+        (home/".claude.json").write_text(json.dumps({"oauthAccount":{"organizationUuid":org}}))
+        item = dict(id="claude-sample", name="Sample", section="main", private="unused",
+                    runtime=dict(effort_levels=["low","ultra","max"]))
+        def document(items):
+            return json.dumps(dict(catalog=dict(surface="cc",config=dict(models=items))))
+        active = folder/(org+"-test-cc.json")
+        active.write_text(document([item, dict(item,section="hidden"),dict(item,id="--oops")]))
+        (folder/("1"*36+"-other-cc.json")).write_text(document([dict(item, name="Wrong")]))
+        self.assertEqual(providers.claude_models(),[dict(id="claude-sample",name="Sample",efforts=["low","max"])])
+        active.write_text("invalid")
+        self.assertEqual(providers.claude_models(), providers.claude_aliases())
+
+    def test_pre_switch_history_keeps_its_identity_and_counts(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        chat = core.Chat(root, lambda *args: "test")
+        self.addCleanup(chat.close)
+        chat.claude_models = CLAUDE
+        with chat.lock, chat.db as db:
+            db.execute("INSERT INTO chats(id,title,provider,updated_at) VALUES ('old','Old','codex',1)")
+            db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply)
+                          VALUES ('past','old',randomblob(32),'Hello',0,1,'done','OK')""")
+        chat.edit("old", dict(provider="claude",model="claude-sonnet-5-5"))
+        self.assertEqual(chat.detail("old")["messages"][0]["provider"], "codex")
+        self.assertEqual(extensions.activity(chat)["stats"]["codex"],1)
+        chat.submit(dict(request_id="next",chat_id="old",text="Next",provider="claude"))
+        with chat.lock:
+            self.assertTrue(chat.lock.wait_for(lambda:not chat.busy(),timeout=3))
+        chat.edit("old", dict(provider="codex"))
+        self.assertEqual(chat.detail("old",1)["messages"][0]["provider"], "claude")
+        self.assertEqual(chat.detail("old",1,"next")["messages"][0]["provider"], "codex")
+        stats = extensions.activity(chat)["stats"]
+        self.assertEqual((stats["codex"],stats["claude"]), (1,1))
+
+
+class SwitchUI(unittest.TestCase):
+    setUpClass = classmethod(browser.BrowserTest.setUpClass.__func__)
+    provider = browser.BrowserTest.provider
+    site = browser.BrowserTest.site
+    guard_view = browser.BrowserTest.guard_view
+
+    def setUp(self):
+        browser.BrowserTest.setUp(self)
+        self.enterContext(patch.object(providers, "codex_models", return_value=GPT))
+        self.enterContext(patch.object(providers, "claude_models", return_value=CLAUDE))
+
+    def test_switch_existing_chat_and_restore(self):
+        with self.site(self.playwright.webkit,1380,860) as (p,server):
+            q=p.locator
+            expect(q("#speed-face")).to_have_text("Standard")
+            q("#speed").click()
+            expect(q("#speed-menu button")).to_have_count(2)
+            q("#speed-menu [aria-label=Fast]").click()
+            q("#effort").select_option("ultra")
+            q("#message").fill("First")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(1)
+            cid=p.evaluate("kestir.active")
+            q("#message").fill("Continue with this")
+            q("#file").set_input_files(dict(name="test.png",mimeType="image/png",buffer=browser.PNG))
+            expect(q(".shot")).to_have_count(1)
+            q("#provider").click()
+            expect(q("#provider-menu")).to_contain_text("ChatGPT")
+            q("#provider-menu [aria-label=Claude]").click()
+            expect(q("#model-face")).to_have_text("Opus 5.5")
+            expect(q("#speed-trigger")).to_be_hidden()
+            q("#model").click()
+            q("#model-menu [aria-label='Sonnet 5.5']").click()
+            q("#effort").select_option("high")
+            expect(q("#message")).to_have_value("Continue with this")
+            expect(q(".shot")).to_have_count(1)
+            q("#send").click()
+            expect(q(".reply")).to_have_count(2)
+            self.assertEqual(p.evaluate("kestir.active"),cid)
+            self.assertEqual(len(server.chat.list_chats()["chats"]),1)
+            self.assertEqual(self.calls[1][0],"claude")
+            self.assertEqual(self.calls[1][2],[("First",browser.REPLY)])
+            self.assertEqual(self.calls[1][3],browser.PNG)
+            self.assertEqual(self.calls[1][4]["model"],"claude-sonnet-5-5")
+            q("#provider").select_option("codex")
+            expect(q("#speed-face")).to_have_text("Fast")
+            expect(q("#effort-face")).to_have_text("Ultra")
+            q("#model").select_option("gpt-sol")
+            q("#speed").select_option("ultrafast")
+            p.evaluate("kestir.flushDrafts()")
+            p.reload()
+            p.evaluate("cid=>kestir.openChat(cid)",cid)
+            expect(q("#speed-face")).to_have_text("Ultrafast")
+            expect(q("#model-face")).to_have_text("GPT Sol")
+            expect(q(".turn-model")).to_have_text(["GPT Example · Ultra · Fast", "Sonnet 5.5 · High"])
+            expect(q(".turn").first).to_have_attribute("data-provider","codex")
+            expect(q(".turn").last).to_have_attribute("data-provider","claude")
+            q("#model").select_option("gpt-base")
+            expect(q("#effort-face")).to_have_text("Medium")
+            expect(q("#speed")).to_be_disabled()
+            expect(q("#speed-face")).to_have_text("Standard")
+            q("#provider").select_option("claude")
+            q("#model").select_option("claude-haiku-4-5")
+            expect(q("#effort-trigger")).to_be_hidden()
+            q("#message").fill("Last")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(3)
+            self.assertEqual(self.calls[-1][4]["effort"],"auto")
+            self.guard_view(p)
+
+    def test_running_and_queued_keep_original_model(self):
+        with self.site(self.playwright.chromium,1250,830) as (p,server):
+            q=p.locator
+            q("#speed").select_option("fast")
+            q("#message").fill(browser.PROMPT)
+            q("#send").click()
+            expect(q("#status")).to_contain_text("GPT Example · Fast")
+            q("#provider").select_option("claude")
+            q("#model").select_option("claude-sonnet-5-5")
+            q("#message").fill("Second")
+            q("#send").click()
+            expect(q(".queue-model")).to_contain_text("Sonnet 5.5")
+            q("#provider").select_option("codex")
+            q("#model").select_option("gpt-sol")
+            q("#speed").select_option("ultrafast")
+            expect(q("#status")).to_contain_text("GPT Example · Fast")
+            p.evaluate("kestir.flushDrafts()")
+            q("#stop").click()
+            expect(q(".reply")).to_have_count(1)
+            self.assertEqual([c[0] for c in self.calls],["codex","claude"])
+            self.assertEqual(self.calls[-1][4]["model"],"claude-sonnet-5-5")
+            self.assertEqual(self.calls[-1][4]["speed"],"standard")
+            self.assertEqual(self.calls[-1][2],[(browser.PROMPT,core.UNFINISHED)])
+            self.assertEqual(server.chat.list_chats()["chats"][0]["speed"],"ultrafast")
+
+    def test_draft_and_narrow_composer(self):
+        with self.site(self.playwright.webkit,390,780) as (p,server):
+            q=p.locator
+            q("#model").select_option("gpt-sol")
+            q("#speed").select_option("ultrafast")
+            q("#message").fill("Unsent")
+            p.evaluate("kestir.flushDrafts()")
+            p.evaluate("sessionStorage.clear()")
+            p.reload()
+            expect(q("#message")).to_have_value("Unsent")
+            expect(q("#speed")).to_have_value("ultrafast")
+            for width in (320,390,530,600,770,980,1100,1440):
+                p.set_viewport_size(dict(width=width,height=760))
+                self.guard_view(p)
+                for name in ("provider","speed","model","effort"):
+                    label=q("#"+name+"-face span")
+                    self.assertTrue(label.evaluate("el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1"),
+                                    (name,width))
+            self.assertFalse(self.calls)
