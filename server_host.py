@@ -40,24 +40,28 @@ def _load_remotes(path):
                     or meta.st_mode & 0o077 or meta.st_size > 8192):
                 return {}
             config = json.loads(stream.read(8193), object_pairs_hook=_unique)
-        if not isinstance(config, dict) or set(config) - {"pc", "server", "loops_host"}:
-            return {}
-        for key, entry in config.items():
-            if key == "loops_host":
-                if not _hostname(entry):
-                    return {}
-                continue
-            if not isinstance(entry, dict) or set(entry) - {"host", "user", "port"}:
-                return {}
-            user, port = entry.get("user"), entry.get("port", 22)
-            if (not _hostname(entry.get("host")) or not isinstance(user, str)
-                    or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", user)
-                    or user.lower() in {"root", "administrator"}
-                    or type(port) is not int or not 1 <= port <= 65535):
-                return {}
-        return config
+        return config if valid_config(config) else {}
     except (OSError, ValueError, RecursionError):
         return {}
+
+
+def valid_config(config):
+    if not isinstance(config, dict) or set(config) - {"pc", "server", "loops_host"}:
+        return False
+    for key, entry in config.items():
+        if key == "loops_host":
+            if not _hostname(entry):
+                return False
+            continue
+        if not isinstance(entry, dict) or set(entry) - {"host", "user", "port"}:
+            return False
+        user, port = entry.get("user"), entry.get("port", 22)
+        if (not _hostname(entry.get("host")) or not isinstance(user, str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}", user)
+                or user.lower() in {"root", "administrator"}
+                or type(port) is not int or not 1 <= port <= 65535):
+            return False
+    return True
 
 
 REMOTES = _load_remotes(Path.home() / ".config/kestir-code/remotes.json")
@@ -68,6 +72,10 @@ def ssh_command(target, error):
     entry = REMOTES.get(target)
     if not entry:
         raise error("Remote access is not configured. See REMOTES.md.")
+    return ssh_for(entry)
+
+
+def ssh_for(entry):
     # Do not let SSH aliases, proxies, or an existing multiplexed connection
     # redirect a request. Require a previously verified host key.
     return ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-a", "-x", "-S", "none",

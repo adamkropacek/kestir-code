@@ -1,6 +1,11 @@
 #!/bin/bash
 # Finder and the builder use the same interpreter search, independent of shell startup files.
 set -eu
+runtime="$(cd "$(/usr/bin/dirname "$0")" && pwd -P)/python-runtime"
+if [[ -d "$runtime" ]]; then
+    export SSL_CERT_FILE="$runtime/cacert.pem"
+    exec "$runtime/bin/python3.13" -I -B -u "$@"
+fi
 for python in /opt/homebrew/bin/python3 /usr/local/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
     /opt/homebrew/opt/python@3.*/libexec/bin/python3 /usr/local/opt/python@3.*/libexec/bin/python3 \

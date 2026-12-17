@@ -70,6 +70,26 @@ class PhoneTest(unittest.TestCase):
     def pair(self):
         self.key = self.send("/api/pair", {"code":self.code})["key"]
 
+    def test_open_only_installed_tailscale(self):
+        with patch.object(mobile.subprocess, "run") as run:
+            mobile.open_tailscale()
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/open", "/Applications/Tailscale.app"])
+            self.assertNotIn("shell", run.call_args.kwargs)
+
+    def test_local_setup_status(self):
+        with patch.object(mobile.subprocess, "check_output") as command:
+            for backend, expected in (("NeedsLogin", "login"), ("Stopped", "offline"),
+                                      ("NeedsMachineAuth", "approval"), ("Starting", "offline")):
+                command.return_value = json.dumps({"BackendState": backend})
+                with self.assertRaises(mobile.TailscaleIssue) as issue:
+                    mobile.identity()
+                self.assertEqual(issue.exception.state, expected)
+                self.assertEqual(command.call_args.args[0], [mobile.TS, "status", "--json"])
+            command.side_effect = FileNotFoundError()
+            with self.assertRaises(mobile.TailscaleIssue) as issue:
+                mobile.identity()
+            self.assertEqual(issue.exception.state, "missing")
+
     def test_identity_local_only(self):
         state = {"Self": {"UserID": 3, "DNSName":"machine.private-qa.ts.net."},
                  "User":{"3":{"LoginName":USER}}, "BackendState":"Running"}

@@ -1,12 +1,53 @@
-# Optional remote connections
+# Connect another computer
 
-The Mac app uses local tools by default. It has no built-in PC, Linux server or timer service. Each connection is independent. The Windows app runs chats locally.
+The Mac app can run chats on one Windows PC and one Linux server over SSH. Skip this setup to work on your Mac or [connect a phone](MOBILE.md). The Windows app runs chats locally.
 
-## Connect a machine
+## Before you connect
 
-1. Use a standard account on a computer you trust. Install and sign in to each provider CLI on that computer.
-2. Set up OpenSSH public-key authentication. Verify the host key fingerprint with the computer owner and save it in your Mac account's OpenSSH known-hosts file. Check that the connection works without prompts using the same account, host and port. The app uses the default identity files, ignores SSH configuration aliases and proxies, and disables agent forwarding and connection sharing.
-3. Create a private directory at `~/.config/kestir-code`. Save only the entries you need in `remotes.json` inside it. Replace the reserved example names with your own fully qualified DNS names or IPv4 addresses.
+Use a computer you trust and a standard account with access to the project. The other computer needs an SSH server and an assistant signed in under that same account. Your Mac needs a working SSH key and a verified host key for that computer. If someone else manages it, ask them for the full hostname, username, port and host key fingerprint.
+
+| Destination | What the other computer needs |
+| --- | --- |
+| Windows PC | OpenSSH Server, Windows PowerShell and `codex.exe` or `claude.exe` in `%USERPROFILE%\.local\bin`. |
+| Linux server | `/usr/bin/python3` and `codex` or `claude` in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. For Codex, open the CLI once after signing in to populate the model list. |
+
+Installing an assistant on your Mac only sets it up on that Mac. A Windows assistant installed in the desktop app's private `Providers` folder is also separate from the tools the Mac can reach over SSH.
+
+## Add a computer on your Mac
+
+1. Open **More > Getting started > Quick guide**. Expand **Advanced connections** and choose **Add computer**. You can also select **PC** or **Server** below the message box and click **Set up**.
+2. Select **Windows PC** or **Linux server**. Enter the full hostname or IPv4 address, SSH username and port. The default port is 22.
+3. Choose **Test and save**. The app checks SSH access before saving the connection. This check does not send a prompt or sign in to a provider.
+4. Quit and reopen KESTIR CODE. Choose **PC** or **Server** below the message box, check the destination, then select your assistant and folder. For Codex on Linux, select an available model.
+
+Start in **Read-only**. The Linux Claude connection also supports **Workspace write**. When you send a message, the app transfers the prompt, relevant history, attachments and folder selection over SSH. The provider runs on that computer with the remote account's access. Its changes stay on that computer. A failed connection stops the request without sending it elsewhere.
+
+## If the connection fails
+
+- **Test and save fails.** Verify that the host is reachable and that SSH works without a password prompt. Check the [SSH settings](#check-ssh-in-terminal) below. The app cannot accept a new host key on your behalf.
+- **Offline.** Check the network and SSH service, then click the status below the message box to retry.
+- **Signed out or Unavailable.** Check the provider installation and sign-in on the destination. For a missing Linux model list, open Codex there, then retry from the Mac.
+- **Folder rejected.** Choose an existing absolute path on the destination. Avoid symbolic links, Windows junctions and network drives.
+
+## Check SSH in Terminal
+
+For an unfamiliar machine, compare its host key fingerprint with one obtained from the owner through a trusted channel before accepting it. If an existing key changes unexpectedly, stop and check with the owner.
+
+The Mac uses standard OpenSSH identity files and known hosts. It ignores SSH configuration aliases and proxies, disables forwarding and connection sharing, and requires noninteractive authentication. To check a previously verified connection, replace the example values below with the same host, username and port used in the app.
+
+```sh
+/usr/bin/ssh -F /dev/null -T -a -x -S none \
+  -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes \
+  -p 22 -l developer linux.example.invalid 'exit 0'
+```
+
+A successful check exits with status 0 and may print nothing. The app rejects the usernames `root` and `Administrator`. The Linux worker also refuses to run as UID 0.
+
+## Change or remove a saved destination
+
+Finish queued work, review schedules and quit the app first. Existing chats refer to **PC** or **Server** by type. Replacing a host changes where those chats run on the next launch.
+
+The app saves connections in `~/.config/kestir-code/remotes.json`. The form adds a missing destination. To replace or remove one, back up this file and edit the relevant entry. Use `{}` to disable all connections. Reopen the app to load the new settings.
 
 ```json
 {
@@ -15,18 +56,8 @@ The Mac app uses local tools by default. It has no built-in PC, Linux server or 
 }
 ```
 
-4. Run `chmod 600 ~/.config/kestir-code/remotes.json` and restart the app. Select **PC** or **Server** and check its identity before sending.
-
-The file must belong to you and be a regular file with no group or public access. Keep passwords and private keys out of it. An invalid entry, unknown field or duplicate key disables all connections. The default SSH port is 22. The app rejects the account names `root` and `Administrator`. The Linux worker also refuses to run as UID 0.
-
-The PC needs Windows OpenSSH and Windows PowerShell. Install `codex.exe` or `claude.exe` in the account's `.local\bin` directory. The Linux server needs `/usr/bin/python3` and the CLI in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. Run Codex once to populate its model cache. Claude on the server supports Read-only and Workspace write.
-
-Selecting a remote chat can trigger status checks. Sending a turn transfers the prompt, relevant chat history, attachments and selected folder over SSH. The CLI runs with the remote account's access and the selected permission mode. Files stay on the selected machine. A failed connection does not reroute the turn.
+Use a regular file owned by your account with permissions `600`. If creating the file yourself, use a private directory with permissions `700`. Keep passwords and private keys out of this file. Unknown fields, duplicate keys, invalid entries or unsafe file permissions disable the configuration.
 
 ## Optional read-only timers
 
-The packaged Mac app can display timers from an existing service on your Tailscale network. Add a top-level `"loops_host": "timers.example.invalid"` field with your service's DNS name. The app checks the HTTPS certificate and requests `/server-loops/status` on port 443 without credentials or redirects. Only Tailscale addresses are accepted. The JSON response must contain a millisecond `generatedAt` timestamp and a `loops` array matching `parse_server_loops` in `loops.py`. This repository does not install a timer service.
-
-## Disable or change a connection
-
-Finish outstanding turns and review scheduled work before changing destinations. Saved chats reference a machine type, so changing its host affects existing chats after restart. Remove the corresponding entry or replace the file contents with `{}` to disable all connections. Restart the app to apply the change.
+If your Tailscale network already has a compatible timer service, add a top-level `"loops_host": "timers.example.invalid"` entry to the same file. The Mac app requests `/server-loops/status` over HTTPS on port 443, checks the certificate and accepts only Tailscale addresses. It sends no credentials and follows no redirects. The service must return JSON with a millisecond `generatedAt` timestamp and a `loops` array matching `parse_server_loops` in [loops.py](loops.py). The app does not install a timer service.

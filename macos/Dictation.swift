@@ -7,6 +7,7 @@ final class Dictation {
     private let mayRecord: () -> Bool
     private let report: ([String: String]) -> Void
     private var session: UUID?
+    var isActive: Bool { session != nil }
     private var recognizer: SFSpeechRecognizer?
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?

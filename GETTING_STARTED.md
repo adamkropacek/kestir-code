@@ -1,0 +1,71 @@
+# Your first chat in KESTIR CODE
+
+Start with one computer and one account. KESTIR CODE starts its own local service when you open the app. You can connect a phone or another computer later.
+
+[Get the app](#1-open-the-app) · [Sign in](#2-choose-an-assistant) · [Try a prompt](#3-send-your-first-message) · [Work with files](#4-ask-about-a-folder) · [Find a chat](#5-come-back-to-your-work) · [Pair a phone](#6-connect-a-phone-to-your-mac)
+
+## 1. Open the app
+
+- **[Download for Mac](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** on Apple silicon with macOS 13 or later. Open the ZIP, drag **KESTIR CODE** to Applications and open it there.
+- **[Download for Windows x64](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)**. Right-click the ZIP, choose **Extract All** and open **KESTIR CODE.exe** inside the extracted folder. Keep the files together.
+
+The Mac download has no Apple notarization. The Windows executable is unsigned and needs Microsoft Edge WebView2. If your system blocks the app, see [installation help and checksums](INSTALL.md). That guide also covers Intel Macs and upgrades.
+
+## 2. Choose an assistant
+
+![First launch with the Install buttons for Codex and Claude Code](docs/launch.png)
+
+1. Choose **Codex** if you use ChatGPT, or **Claude Code** if you use Claude. Only one is needed. Your account needs access to that assistant.
+2. Select **Install** beside your choice. Keep the app open while it downloads and verifies the assistant. Already signed in? Skip to step 4.
+3. Choose **Sign in**. Follow the instructions in the window that opens, including any browser confirmation. Return to KESTIR CODE. If the button still says **Sign in**, choose **Check again**.
+4. Choose **Use Codex** or **Use Claude**. This opens a short guide. You can reopen it from **More > Getting started** in the left sidebar.
+
+You sign in with your provider. Its usage limits and pricing apply. KESTIR CODE saves chats on this computer. When you send a request, your provider may receive messages, attachments and project content.
+
+## 3. Send your first message
+
+![The first chat guide with an editable example and the Try this prompt button](docs/first-chat.png)
+
+Select **Try this prompt**. A new draft opens in **Read-only** mode with this example.
+
+> Make a checklist for this week. Draft on Monday, review on Wednesday, publish on Friday. Reply in chat only.
+
+Edit the draft if you like. Press **Enter** or click the up arrow to send. **Shift+Enter** adds a line. You should see a checklist in the conversation. Try a follow-up like “Move the review to Thursday.” Select **New chat** for an unrelated task.
+
+## 4. Ask about a folder
+
+1. Open a new chat. Click **Workspace** below the message box and choose a project folder you trust. Check the computer name next to it.
+2. Keep **Read-only** selected and ask “What’s in this folder? Summarize the main files and suggest where to start.” Review the answer before allowing changes.
+3. For an edit, choose **Workspace write** and describe the exact change. For example, ask “Create a draft checklist in checklist.md.” Review the file in **Files**. **Bypass permission** can run commands and change files without asking.
+
+Use **+** to attach a screenshot or create a document from a reply. Select an image to zoom, drag or view it full screen. Click outside the image to close it. **Escape** closes the current view one layer at a time and leaves in-app dictation running.
+
+## 5. Come back to your work
+
+| I want to… | What to do |
+| --- | --- |
+| Find a conversation | Look under **Today** or use search in the sidebar. Work that runs past midnight stays in Today even after it finishes. |
+| Change a title | Click the title at the top, type a name and press Enter. **Auto-name** suggests a short title from your messages. A manual title stays in place. |
+| Organize chats | Hover over a chat to pin it or open the three-dot menu. Use **New group** beside **Latest chats** and drag chats into it. Drop one chat on another to nest it. |
+| Follow a task | Open **Agents** or select an agent under its parent chat to see status, elapsed time and any available result. **Stop** interrupts work in the active chat. |
+| Check usage | Open **More > Analytics** to compare models, prompts and reported token counts. |
+
+## 6. Connect a phone to your Mac
+
+This step is optional. Leave KESTIR CODE open on the Mac and keep it awake.
+
+![The phone icon opens Connect phone. Share this chat appears below the draft.](docs/connect-phone.png)
+
+1. Click the **phone icon** near the top right of the chat. If asked, install or open **Tailscale** on the Mac, sign in, connect and select **Check again**.
+2. Review sharing first. Chats are shared by default. Clear **Share this chat** below any conversation you want to keep off the phone. The approved phone can use each shared chat’s current permissions.
+3. Choose **Start Remote Sessions** if you want to reach the Mac from a phone browser. This makes the pairing page public through Tailscale Funnel. Confirm on the Mac. Complete any Tailscale permission step shown.
+4. Scan the QR code with the phone camera. The browser fills in the one-time code. If the field is empty, type the eight digits shown on the Mac. Tap **Connect**.
+5. Check that the same six digits appear on both devices. Only then select **Approve phone** on the Mac. When **Phone connected** appears, open a chat on your phone.
+
+Choose **Disable access** on the Mac to disconnect. For a private connection, a replacement phone, an expired code or a Home Screen shortcut, see the [phone guide](MOBILE.md).
+
+## Already have a Windows PC or Linux server?
+
+On a Mac, open **More > Getting started > Quick guide > Advanced connections > Add computer**. Enter the computer name, username and port, then select **Test and save**. The app checks an existing SSH connection. Quit and reopen the app after the check succeeds. [Prepare an SSH connection](REMOTES.md) if this is your first time using that computer.
+
+The screenshots use an empty profile and a sample draft. Sign-in and phone availability are simulated for the walkthrough.

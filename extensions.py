@@ -219,7 +219,21 @@ def phone_settings(server, method, body):
     if server.phone and not server.phone.status()["enabled"]:
         server.phone.close()
         server.phone = None
-    if method == "POST":
+    if method == "POST" and body in ({"action": "check"}, {"action": "open-tailscale"}):
+        if not server.capability or server.chat.closed:
+            raise Problem(403, "Use Connect phone in the Mac app.")
+        import mobile
+        if body["action"] == "open-tailscale":
+            mobile.open_tailscale()
+            return {"opened": True}
+        if not server.phone and not server.phone_saved.is_file():
+            try:
+                mobile.identity()
+                state = "ready"
+            except mobile.TailscaleIssue as issue:
+                state = issue.state
+            return dict(enabled=False, paired=False, setup=state)
+    elif method == "POST":
         action = body.get("action")
         if not server.phone and server.phone_saved.is_file() and body != {"enabled": False}:
             raise Problem(409, "Reconnecting to your phone. Disable access first to pair again.")
@@ -247,9 +261,11 @@ def phone_settings(server, method, body):
                 raise Problem(403, "Use Remote Sessions in the Mac app.")
             if server.phone:
                 raise Problem(409, "Disable phone access before changing modes.")
-            from funnel import RemotePhone
+            from funnel import FunnelPermission, RemotePhone
             try:
                 server.phone = RemotePhone(server)
+            except FunnelPermission as issue:
+                return dict(enabled=False, paired=False, setup="permission", permission_url=issue.url)
             except Exception:
                 raise Problem(503, "Cannot start Remote Sessions. Check Tailscale on this Mac, Funnel access and port 10000.") from None
         elif action == "approve" and set(body) == {"action", "verify"}:
@@ -343,7 +359,9 @@ def route(server, method, path, body):
             preferences = json.loads(row[0]) if row else {}
             if method == "POST":
                 for key, value in body.items():
-                    allowed = ((key == "theme" and value in ("light","dark")) or
+                    allowed = ((key == "welcomeSeen" and value is True) or
+                               (key == "newChatProvider" and value in ("codex", "claude")) or
+                               (key == "theme" and value in ("light","dark")) or
                                (key == "font" and value in ("14","15","17","20")) or
                                (key == "width" and type(value) is int and 240 <= value <= 480) or
                                (key in ("agentsWidth","toolWidth") and type(value) is int and

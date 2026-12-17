@@ -11,6 +11,30 @@ import mobile
 
 
 class Transport(unittest.TestCase):
+    def test_permission_prompt_is_strictly_filtered(self):
+        import io
+        child = Mock(permission_url=None)
+        child.stdout = io.BytesIO(b"https://login.tailscale.com.invalid/f/funnel?node=abc\n"
+                                  b"https://login.tailscale.com/f/funnel?node=abc&redirect=other\n"
+                                  b"https://login.tailscale.com/f/funnel?node=abc/other\n"
+                                  b"private details\n")
+        funnel._read_permission(child)
+        self.assertIsNone(child.permission_url)
+        link = "https://login.tailscale.com/f/funnel?node=abc12"
+        child.stdout = io.BytesIO(b"Please visit:\n  " + link.encode() + b"\n")
+        funnel._read_permission(child)
+        self.assertEqual(child.permission_url, link)
+        local = Mock()
+        local.status.return_value = {"url":"https://qa.example.ts.net:10000/"}
+        with patch.object(funnel.bridge, "mapping", return_value={}), \
+                patch.object(mobile, "enable_remote", return_value=local), \
+                patch.object(funnel, "launch", return_value=child):
+            child.poll.return_value = None
+            with self.assertRaises(funnel.FunnelPermission):
+                funnel.RemotePhone(Mock(capability="local"))
+        child.stdin.close.assert_called_once()
+        local.close.assert_called_once()
+
     def test_exact_mapping(self):
         target = "http://127.0.0.1:49123"
         host = "machine.example.ts.net:10000"

@@ -1,72 +1,91 @@
-# Install KESTIR CODE
+# Install KESTIR CODE 1.0.30
 
-For Apple silicon, you can use the [packaged Mac build](#macos-13-or-later). For other platforms, build on the computer where you plan to use the app. Download and extract the source from [the community repository](https://github.com/adamkropacek/kestir-code-community), or clone it with Git. Run the commands below from the extracted folder or the root of your clone.
+Choose the ZIP for your computer. Both downloads include Python. You need one account for Codex or Claude Code. You can install the assistant and sign in from the app. A server and a phone are optional.
+
+| Your computer | Download |
+| --- | --- |
+| Mac with Apple silicon, macOS 13 or later | [KESTIR-CODE-mac-arm64-1.0.30.zip](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip) |
+| Windows x64 | [KESTIR-CODE-windows-x64-1.0.30.zip](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip) |
+| Intel Mac, macOS 13 or later | [Build from source](#build-from-source-on-macos) |
+
+**Already using KESTIR CODE or KESTIR CODE Local?** Finish queued work, quit the app and [back up your data](#upgrade-restore-or-uninstall) first. Check saved schedules and phone pairings before switching versions.
+
+## Check the download
+
+Open [release 1.0.30](https://github.com/adamkropacek/kestir-code-community/releases/tag/v1.0.30) and find `SHA256SUMS.txt`. Run the command for your ZIP from the folder where you saved it. Compare the full result with the line for that filename. Uppercase and lowercase letters are equivalent. If the values differ, stop and download the file again.
+
+**Mac Terminal**
 
 ```sh
-git clone https://github.com/adamkropacek/kestir-code-community.git
-cd kestir-code-community
+shasum -a 256 KESTIR-CODE-mac-arm64-1.0.30.zip
 ```
 
-Install and sign in to at least one provider, [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/setup), under the same user account as the app. Run `codex` or `claude` in a terminal to complete sign-in. Provider usage is billed under your own account. The desktop builds do not include provider credentials.
+**Windows PowerShell**
 
-**Upgrading an existing installation?** Back up the [data folder](#upgrade-restore-or-uninstall) first. KESTIR CODE and earlier Local builds share storage. Chats, permission choices, scheduled work and a remembered phone pairing can carry over. Disable any unwanted access in the old app before switching.
+```powershell
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\KESTIR-CODE-windows-x64-1.0.30.zip).Hash
+```
+
+A matching checksum confirms that the file matches the release. Review the [security notes](SECURITY.md) before opening it.
 
 ## macOS 13 or later
 
-The [Apple silicon ZIP](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.29/KESTIR-CODE-mac-arm64-1.0.29.zip) includes the native app and usage meter. Install Python 3.11 or later with SQLite and SSL from [python.org](https://www.python.org/downloads/macos/) or Homebrew and at least one signed-in provider CLI. Keep Python installed.
+1. On an Apple silicon Mac, double-click the verified ZIP in Finder.
+2. Drag **KESTIR CODE.app** to **Applications**. If your account cannot write there, use the Applications folder in your home directory.
+3. Open **KESTIR CODE** and [choose an assistant](#choose-an-assistant).
 
-1. Save the ZIP and the accompanying checksum file from [the release](https://github.com/adamkropacek/kestir-code-community/releases/tag/v1.0.29) to the same folder. From that folder run `shasum -a 256 -c SHA256SUMS.txt`. Continue only if it reports OK.
-2. Extract the archive and move **KESTIR CODE.app** to Applications. Quit any earlier copy first.
-3. Open the app. The build is ad hoc signed and has no Apple notarization. If your Mac requires notarized software, use the local source build or an approved installation method.
-
-## Build from source on macOS
-
-Install Apple's Command Line Tools with `xcode-select --install` if you do not already have a Swift toolchain. Wait for installation to finish. You also need Python 3.11 or later with SQLite and SSL, and Rust with Cargo for the usage meter. With Homebrew, run the following commands.
-
-```sh
-brew install python rust
-bash macos/build.sh --install
-```
-
-You can also use Python from python.org and Rust from rustup. The first build may download locked Rust dependencies. Keep Python installed. The app searches standard Homebrew, python.org, user-local, uv and Command Line Tools locations each time it starts.
-
-Open **KESTIR CODE** from Applications. The build uses a local ad hoc signature and has no Apple notarization. The installer needs write access to `/Applications` and a checkout on the same volume. If you lack access, run `bash macos/build.sh`, extract `.build/release/KESTIR-CODE-mac-<version>.zip` and move the app to your own Applications folder. This ZIP targets the Mac architecture that built it. Avoid keeping two copies open.
+This build has an ad hoc signature and no Apple notarization. If macOS blocks it, review [Apple's guidance on opening apps](https://support.apple.com/en-us/102445) or use a local source build. Follow your organization's security policy.
 
 ## Windows x64
 
-Use a local NTFS folder and 64-bit Windows PowerShell. Install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if missing. The build uses the .NET Framework 4.x C# compiler and Windows `tar.exe`. It downloads embedded Python and the WebView2 SDK, checks their SHA-256 hashes, and runs an offline desktop self-test with a temporary chat database.
+1. Right-click the verified ZIP, choose **Extract All** and select a permanent local folder.
+2. Open the extracted **KESTIR CODE** folder and double-click **KESTIR CODE.exe**. Keep the executable, `app`, `python` and the other files together. Running from inside the ZIP or moving only the executable can prevent startup.
+3. If Windows reports a missing web runtime, install the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) and reopen the app.
 
-```powershell
-powershell.exe -NoProfile -File .\windows\build.ps1 -Verify
-if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-$zip = Get-ChildItem .\.build\release\KESTIR-CODE-windows-x64-*.zip |
-    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-powershell.exe -NoProfile -File .\windows\install.ps1 -Archive $zip.FullName
-```
+The executable is unsigned. If your security policy blocks unsigned programs, use an approved installation method. The portable ZIP does not add a Start menu entry. You can create a shortcut to the extracted executable.
 
-Open **KESTIR CODE** from Start. The installer stores each build in a separate folder under `%LOCALAPPDATA%\Programs\KESTIR CODE`. No separate Python installation is needed. The executable is unsigned. This release was built and tested on macOS. The Windows build still needs native verification. If local policy blocks a downloaded script, review its contents and use an approved local build process.
+## Choose an assistant
 
-## First launch and troubleshooting
+1. In **Choose your assistant**, pick **Codex** for your ChatGPT account or **Claude Code** for your Claude account. If the guide is closed, open **More > Getting started**.
+2. Click **Install** if offered. Keep the app open while it downloads and verifies the provider's command-line tool. If the tool is already installed, you can skip this step.
+3. Click **Sign in** if prompted. Follow the provider's instructions in the new window and browser, then return to the app. Choose **Check again** if the status has not refreshed.
+4. Choose **Use Codex** or **Use Claude**. **Try this prompt** opens a read-only draft. Review it before pressing Enter. Your provider's usage limits and pricing apply.
 
-- Choose the provider you signed in to and a project folder you trust. Start in read-only mode. Sending a prompt can share selected files and conversation context with the provider.
-- If the provider is missing, verify that it runs in your terminal. On macOS use a standard Homebrew or user-local installation. On Windows the launcher checks `%USERPROFILE%\.local\bin` for native executables and the default global npm directory with Node.js in Program Files or `%LOCALAPPDATA%\Programs\node`. Restart the app after installing a CLI.
-- On macOS, run `bash macos/python.sh --version` to check the interpreter used by the app. If dictation fails, check on-device US English speech support and allow microphone and speech recognition access in System Settings.
-- On Windows, a failed dependency hash check stops the build. Move the affected ZIP out of `.build\windows-cache` and retry. If verification fails again, stop and check the source and download. For a failed desktop test, inspect `.build\win-*/desktop-smoke.log`.
+The [first chat guide](GETTING_STARTED.md) covers folders, permissions and the optional phone connection.
+
+### If setup stalls
+
+- **Install fails.** Check free space and internet access, then try again. A failed verification stops installation. You can also follow the official [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/setup) instructions and choose **Check again**.
+- **Sign-in not confirmed.** Finish signing in under the same operating system account. If you installed the tool separately, check its status with `codex login status` or `claude auth status`. Keep the output private.
+- **An existing installation is missing.** On macOS the app checks `~/.local/node/bin`, `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`. On Windows it looks for native tools in `%USERPROFILE%\.local\bin` and standard global npm packages with Node.js in Program Files or `%LOCALAPPDATA%\Programs\node`. Both platforms also check the app's own `Providers` folder.
 
 ## Upgrade, restore or uninstall
 
-Finish queued work, save drafts and quit the app. Back up the entire data folder before upgrading. It can contain chats, files, scheduled tasks and private settings.
+Back up the whole folder below while the app is closed. Earlier Local builds share storage with KESTIR CODE.
 
-| Platform | Data folder |
+| Platform | Folder to back up |
 | --- | --- |
-| macOS | `~/Library/Application Support/KESTIR Core` |
-| Windows | `%LOCALAPPDATA%\KESTIR Core\Local` |
+| Mac | `~/Library/Application Support/KESTIR Core` |
+| Windows | `%LOCALAPPDATA%\KESTIR Core` |
 
-For a manual upgrade, obtain the newer source and repeat the install commands. Keep the previous ZIP or backup. The following options restore the application only. If an older version needs an older database, quit first and preserve a separate copy of the newer data before restoring your backup.
+On Windows, `Local` holds the conversation database. The default `Workspace` and app-installed `Providers` folders sit alongside it. Back up any project folders elsewhere separately.
 
-- **macOS**. The installer prints a saved path under `release/.rollback.noindex` when replacing an app. From that same checkout run `bash macos/build.sh --restore "path-to-backup.saved"` with the printed path. For a manually extracted app, replace it with your previous copy.
-- **Windows**. Run `powershell.exe -NoProfile -File .\windows\install.ps1 -Restore` to restore the previous Start shortcut. If there is no backup this disables the shortcut.
+- **Upgrade** by checking the new ZIP and repeating the steps above. On Windows, extract each version into a fresh folder and update your shortcut. Keep the previous ZIP.
+- **Restore** by quitting the app and reopening the previous build. Replacing the app leaves your data in place. If an older build needs an earlier database, preserve a copy of the newer data before restoring your backup.
+- **Uninstall** by quitting and removing the app on Mac or the extracted program folder and shortcuts on Windows. The data folder, provider accounts and project files remain. Review the contents before removing anything else.
 
-In-app updates are off by default. To opt in, use a dedicated, trusted Git clone and install with `bash macos/build.sh --install --updates` or append `-Source (Get-Location).Path` to the Windows install command. Keep the checkout and build tools available. Windows needs Git for Windows. The app checks the community repository every 15 minutes on a clean `main` branch tracking `origin/main`. Clicking **Update** builds code from that branch. Keep local edits elsewhere. Reinstall without the extra option to disable checks.
+## Build from source on macOS
 
-To uninstall, quit and remove the app from Applications on macOS, or remove the Start shortcut and the program folder on Windows. The data folder stays in place. Review its Workspace and any other saved files before deciding whether to remove it. Provider installations and sign-ins are separate.
+Use the [community source](https://github.com/adamkropacek/kestir-code-community) and run commands from the repository root. Install Apple's Command Line Tools with `xcode-select --install` if needed. You also need Python 3.11 or later with SQLite and SSL, plus Rust and Cargo. With Homebrew, run the following commands.
+
+```sh
+brew install python rust
+bash macos/python.sh --version
+bash macos/build.sh
+```
+
+Extract `.build/release/KESTIR-CODE-mac-1.0.30.zip` and move the app to Applications. This build targets your Mac's architecture and uses your installed Python. Keep Python available. On Apple silicon, use `bash macos/build.sh --standalone` for the [self-contained runtime](RUNTIME.md).
+
+For a direct source install, `bash macos/build.sh --install` requires write access to `/Applications` and a checkout on the same volume. When replacing a build, the installer prints a saved path under `release/.rollback.noindex`. Restore it from the same checkout with `bash macos/build.sh --restore "path-to-backup.saved"`.
+
+See [Development](DEVELOPMENT.md) for Windows builds, optional Start menu installation, tests and opt-in updates from Git.

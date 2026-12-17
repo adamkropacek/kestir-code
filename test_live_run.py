@@ -156,6 +156,11 @@ class Protocol(unittest.TestCase):
     def event(self,session,method,**params):
         return session.event({"method":method, "params":dict(threadId="a", turnId="b", **params)})
 
+    def test_new_agents_get_short_topic_names(self):
+        self.codex()
+        frame = next(row for row in self.sent if row["method"] == "thread/start")
+        self.assertIn("one or two words", frame["params"]["developerInstructions"])
+
     def test_codex_command_actions_are_used_without_queries_or_raw_paths(self):
         c=self.codex()
         cases = [

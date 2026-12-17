@@ -1,40 +1,81 @@
-# Development
+# Develop and build KESTIR CODE
 
-Start with the [installation guide](INSTALL.md). Run build commands from the checkout root. The application uses local provider processes and the Python standard library. The test tools and optional phone transcription dependencies are separate.
+To use the app, [install a release ZIP](INSTALL.md). To change it, clone the repository and run the commands below from the checkout root. Keep production conversations, provider credentials and private account details out of test fixtures and logs.
 
-## Where to make changes
+## Find the relevant code
 
 | Area | Source |
 | --- | --- |
-| Conversations, queue, permissions and SQLite | `core.py`, `providers.py`, `live_run.py`, `sources.py` |
-| Provider events, public agent results and analytics | `events.py`, `extensions.py`, `insights.js` |
+| First launch, assistant installation and sign-in | `starter.js`, `provider_setup.py`, `providers.py`, `win_provider.py` |
+| Conversations, queue, permissions and SQLite | `core.py`, `live_run.py`, `sources.py` |
+| Provider events, agent results and analytics | `events.py`, `extensions.py`, `insights.js` |
 | Desktop interface and file previews | `index.html`, `extras.js`, `overview.js`, `markdown.js`, `viewer.js` |
-| Local file creation | `outputs.py`, `output_formats.py`, `output_preview.py` |
-| SSH and the Linux worker | `server_host.py`, `pc.py`, `server_worker.py` |
+| File creation and output previews | `outputs.py`, `output_formats.py`, `output_preview.py` |
+| SSH setup and remote execution | `connections.py`, `server_host.py`, `pc.py`, `server_worker.py` |
 | Phone pairing and access | `mobile.py`, `remote_sessions.py`, `bridge.py`, `funnel.py` |
-| Native shells and packaging | `macos/`, `windows/` |
+| Native shells and packaging | `macos/`, `windows/`, [Windows workflow](.github/workflows/windows.yml) |
 | Account usage | `usage-meter.rs`, `meter/`, `windows/usage.py` |
 
-## Run checks on macOS
+If you add a runtime file, check the package lists in [macos/assemble.sh](macos/assemble.sh) and [windows/build.ps1](windows/build.ps1). Platform-specific modules may belong in only one package. Keep provider downloads and their SHA-256 values together in [provider_setup.py](provider_setup.py).
 
-Use a disposable checkout for browser tests. Tests use synthetic conversations, temporary databases and provider substitutes. Platform-specific and optional integration checks may skip. Keep credentials and production conversations out of fixtures.
+## Test on macOS
+
+Use a disposable checkout and the [Mac build prerequisites](INSTALL.md#build-from-source-on-macos). The desktop backend uses the Python standard library. The test tools and [optional phone transcription dependencies](MOBILE.md) are separate.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install playwright python-docx python-pptx openpyxl
 .venv/bin/python -m playwright install chromium webkit
-.venv/bin/python -B -m unittest -v test_project_titles test_automatic_naming test_saved_reports test_usage_ui
+.venv/bin/python -B -m unittest -v test_starter test_provider_setup test_connections test_macos_runtime
 .venv/bin/python -B -m unittest discover
 cargo test --locked --manifest-path meter/Cargo.toml
-bash macos/build.sh
 ```
 
-On Windows use the PowerShell build with `-Verify` in [INSTALL.md](INSTALL.md#windows-x64). This performs a desktop smoke test without using a real provider.
+The first-launch tests use synthetic conversations, temporary databases and provider substitutes. Platform-specific or optional integration checks may skip. Review the skipped cases before claiming coverage for a platform.
 
-To regenerate the community app's K icon on macOS, run `swift tools/Brand.swift`. The app uses generic terminal and sparkle symbols to distinguish providers.
+## Package the Mac app
+
+- Run `bash macos/build.sh` to package for the build Mac's architecture using an installed Python interpreter.
+- On Apple silicon, run `bash macos/build.sh --standalone` for the release ZIP with a bundled interpreter. See [RUNTIME.md](RUNTIME.md) for the pinned runtime, notices and verification steps.
+- The builder writes to `.build/release/`, extracts the archive and checks the app signature and file hashes. The standalone build also checks the relocated interpreter, SQLite and HTTPS trust settings. Both builds use ad hoc signing without Apple notarization.
+- To regenerate the community icon, run `swift tools/Brand.swift`.
+
+## Build and test Windows x64
+
+Use a local NTFS checkout, 64-bit Windows PowerShell, the .NET Framework 4.x C# compiler, Windows `tar.exe` and the [WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/).
+
+```powershell
+powershell.exe -NoProfile -File .\windows\build.ps1 -Verify
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+```
+
+The build downloads embedded Python and the WebView2 SDK, checks their SHA-256 values and runs an offline desktop self-test with a temporary database. Look in `.build\win-*\desktop-smoke.log` if verification fails. A dependency hash mismatch stops the build. Check the source and cached archive in `.build\windows-cache` before retrying.
+
+The unsigned ZIP in `.build\release` is portable. [Extract the complete folder](INSTALL.md#windows-x64) before starting the executable. To install the verified build in a versioned directory with a Start menu shortcut instead, run these commands from the same checkout.
+
+```powershell
+$zip = Get-ChildItem .\.build\release\KESTIR-CODE-windows-x64-*.zip |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+powershell.exe -NoProfile -File .\windows\install.ps1 -Archive $zip.FullName
+```
+
+The installer keeps builds under `%LOCALAPPDATA%\Programs\KESTIR CODE`. Run `powershell.exe -NoProfile -File .\windows\install.ps1 -Restore` to restore the previous shortcut. If there is no backup, the installer disables the current shortcut. It leaves application data in place.
+
+### Run the Windows workflow
+
+In GitHub Actions, choose **Build and verify Windows > Run workflow** and select the revision to test. The [manual workflow](.github/workflows/windows.yml) builds on `windows-2025` with `-Verify`, extracts the ZIP into a clean folder and runs the packaged executable with `--self-test`. It checks the exit code and the `ui-message-ok` and `clean-exit` log entries. The `windows-x64` artifact is retained for two days. Publishing a release is a separate step.
+
+## Optional updates from Git
+
+Source updates are off by default. To opt in, use a dedicated, trusted Git clone on a clean `main` branch tracking the community repository's `origin/main`.
+
+- On macOS, install with `bash macos/build.sh --install --updates`.
+- On Windows, add `-Source (Get-Location).Path` to the `install.ps1 -Archive` command above. Keep Git for Windows installed.
+
+Keep the checkout and build tools available. The app checks for updates every 15 minutes. Choosing **Update** builds code from that checkout. Review upstream changes first and keep unrelated work in a separate clone. Reinstall without the source-link option to turn these checks off.
 
 ## Source notices
 
 - [Happier](https://github.com/happier-dev/happier/tree/8b2df2ce7f9ba571dea6c2797a99d7530f258490) contributed patterns for short conversation titles and transient error detection.
 - [Cloudroom](https://github.com/davidondrej/cloudroom/tree/5ba1c8ec300a972a90f68ebb7de1d2a04e68477f) contributed patterns for titles, retries and the context indicator.
-- The Rust meter dependencies are pinned in [Cargo.lock](meter/Cargo.lock). Their notices are included with the [third-party license texts](THIRD_PARTY_NOTICES.txt). Both packaging scripts include the notices. The desktop app makes them available in **More > About KESTIR CODE**.
+- The Rust meter dependencies are pinned in [Cargo.lock](meter/Cargo.lock). Their notices are included in [the third-party license texts](THIRD_PARTY_NOTICES.txt). Both packaging scripts include those notices. Open **More > About KESTIR CODE** to read them in the app.

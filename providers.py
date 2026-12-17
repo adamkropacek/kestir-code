@@ -25,6 +25,7 @@ else:
     CLI_DIRS = (BIN, Path.home() / ".local/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
     WORKSPACE = Path.home() / "Library/Application Support/KESTIR Core/Workspace"
     _HOST = "this Mac"
+PROVIDER_ROOT = WORKSPACE.parent / "Providers"
 LOCAL_IDLE_TIMEOUT = 30 * 60
 LOCAL_TIMEOUT = 2 * 60 * 60
 INITIAL_EFFORT = "medium"
@@ -182,18 +183,45 @@ def _terminate(process):
                 continue
 
 
-def _command(name):
-    """Absolute argv prefix of the local CLI. Never a shell, PATH lookup or the project folder."""
-    if not WINDOWS:
+def cli_command(name):
+    """Use the same absolute argv for setup and chat. Prefer existing user installs."""
+    if name not in ("codex", "claude"):
+        return None
+    private = PROVIDER_ROOT / name / "bin" / (name + (".exe" if WINDOWS else ""))
+    if WINDOWS:
+        command = win_provider.resolve(name)
+        if command:
+            return command
+        if private.is_file() and win_provider.trusted_file(private):
+            return [str(private)]
+    else:
         for directory in CLI_DIRS:
             executable = directory / name
             if executable.is_file() and os.access(executable, os.X_OK):
                 return [str(executable)]
+        if private.is_file() and private.resolve() == private and os.access(private, os.X_OK):
+            return [str(private)]
+    return None
+
+
+def _command(name):
+    command = cli_command(name)
+    if command:
+        return command
+    if not WINDOWS:
+        # Keep launch errors (including missing interpreters) in the normal provider boundary.
         return [str(BIN / name)]
-    command = win_provider.resolve(name)
-    if not command:
-        raise ProviderError("missing")
-    return command
+    raise ProviderError("missing")
+
+
+def cli_environment(name, command):
+    """The sign-in flow and chat must use the same local account and CLI settings."""
+    if WINDOWS:
+        return win_provider.environment(name, command)
+    user = pwd.getpwuid(os.getuid()).pw_name
+    return {"HOME": str(Path.home()), "USER": user, "LOGNAME": user,
+            "PATH": os.pathsep.join(map(str, CLI_DIRS)) + ":/usr/bin:/bin:/usr/sbin:/sbin",
+            "LANG": "en_US.UTF-8", "TERM": "dumb", "DO_NOT_TRACK": "1"}
 
 
 def _invoke(args, payload, cancel, cwd, options, *, provider=None):
@@ -201,13 +229,10 @@ def _invoke(args, payload, cancel, cwd, options, *, provider=None):
         raise InterruptedError()
     # Do not forward API keys, launch context, inherited proxy settings or other sessions.
     try:
+        env = cli_environment(provider, args)
         if WINDOWS:
-            child = win_provider.spawn(args, cwd, win_provider.environment(provider, args))
+            child = win_provider.spawn(args, cwd, env)
         else:
-            user = pwd.getpwuid(os.getuid()).pw_name
-            env = {"HOME": str(Path.home()), "USER": user, "LOGNAME": user,
-                   "PATH": os.pathsep.join(map(str, CLI_DIRS)) + ":/usr/bin:/bin:/usr/sbin:/sbin",
-                   "LANG": "en_US.UTF-8", "TERM": "dumb", "DO_NOT_TRACK": "1"}
             child = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
@@ -455,7 +480,8 @@ def native_provider(name, text, history, image, cancel, *, options=None):
             payload = (payload.decode(), image)
         else:
             args.extend(["--replay-user-messages", "--append-system-prompt",
-                         "For multi-step work, keep a short task list updated with the available task tools."])
+                         "For multi-step work, keep a short task list updated with the available task tools. "
+                         "When delegating, name each subagent after its topic in one or two words."])
         return _invoke([*_command(name), *args], payload, cancel, cwd, options, provider=name)
     args[:0] = _command(name)
     if name == "codex":

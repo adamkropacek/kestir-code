@@ -103,10 +103,20 @@ style.textContent = `
 #extra-panel .file-fallback {margin:6px 7px 14px; color:var(--dim); line-height:1.5}
 #extra-panel .x-markdown {padding:6px 8px 20px; font-size:14px; white-space:normal; overflow-wrap:anywhere}
 #extra-panel .file-heading .x-cluster {padding-inline:8px}
-#phone-qr {display:block;width:min(174px,100%);height:auto;image-rendering:pixelated;margin:12px auto;border-radius:8px}
-#phone-code,#phone-verify {display:block;font:600 24px/1.3 ui-monospace,Menlo,monospace;letter-spacing:.14em;padding:3px 5px 0}
-#phone .phone-url {font-size:12px;color:var(--ink);margin:7px 5px 13px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
-#phone .x-cluster {padding:0;gap:3px}
+#phone.phone-guide {padding:5px 3px}
+#phone .phone-title {margin:9px 5px 12px;font-size:18px;line-height:1.26;letter-spacing:-.4px;font-weight:600}
+#phone.phone-guide .x-note {font-size:13px;margin-block:10px}
+#phone.phone-guide .x-section {margin-top:22px}
+#phone .phone-primary {display:flex;justify-content:center;color:var(--bg);background:var(--ink);width:calc(100% - 10px);min-height:37px;margin:17px 5px 11px;border-radius:10px;font-weight:600}
+#phone .phone-primary:enabled:hover {opacity:.85}
+#phone a.phone-primary {color:var(--bg); text-decoration:none; align-items:center; display:flex; margin:16px 5px 10px}
+#phone a.phone-primary:hover {opacity:.85}
+#phone .phone-link {display:inline-block;margin:5px;color:var(--ink);text-underline-offset:3px}
+#phone-qr {display:block;width:min(204px,100%);height:auto;image-rendering:pixelated;margin:17px auto 10px;border-radius:8px}
+#phone-code,#phone-verify {display:block;font:600 26px/1.3 ui-monospace,Menlo,monospace;letter-spacing:.14em;padding:3px 5px 0}
+#phone .phone-url {font-size:12px;color:var(--ink);margin:7px 5px 17px;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
+#phone:has(#phone-qr) .phone-url {text-align:center;color:var(--dim)}
+#phone .x-cluster {padding:6px 0;gap:3px}
 #phone #phone-paired {color:var(--accent)}
 #extra-panel .x-section+dl {display:grid; grid-template-columns:1fr auto; margin:4px 5px; gap:9px}
 #extra-panel dt {color:var(--dim)}
@@ -300,7 +310,7 @@ const shortStamp = t=>{
     date.toLocaleDateString([], {day:'numeric',month:'short'});
 };
 const labels={files:'Files',git:'Git',agents:'Agents',activity:'Activity',outline:'Outline',review:'Review',terminal:'Terminal',
-  loops:'Loops',more:'More',settings:'Settings',machine:localHost,analytics:'Analytics'};
+  loops:'Loops',more:'More',phone:'Connect phone',settings:'Settings',machine:localHost,analytics:'Analytics'};
 // Controls per panel. Settings, machine and analytics open only from the optional header and footer buttons.
 const triggers=Object.fromEntries(Object.keys(labels).map(name=>[name,[]]));
 const compact=matchMedia('(max-width:1060px)'), shown=item=>!!item?.getClientRects().length;
@@ -330,6 +340,12 @@ for (const [id,name] of Object.entries({'footer-settings':'settings','footer-mac
   'header-activity':'activity','header-more':'more','header-agents':'agents'})) {
   const item=get(id);
   if (item) bind(name,item);
+}
+if(!window.kestirWindows) {
+  const connect=get('header-phone');
+  connect.hidden=false;
+  bind('phone',connect);
+  app.openPhone=()=>{if(tab!=='phone')open('phone',connect)};
 }
 const loopCount=el('small'), moreArrow=svg('right');
 loopCount.id='loops-count'; loopCount.hidden=true;
@@ -1228,21 +1244,57 @@ function showImportState() {
     get('choose-history').disabled=importing;
   }
 }
-function phoneSettings(target) {
+function phoneSettings(target, guided=false) {
   const area=el('div'), heading=section('Remote Sessions');
   area.id='phone';
-  target.append(heading,area);
-  area.append(note('Checking…'));
-  let timer, revision=0, last, snapshot;
+  area.classList.toggle('phone-guide',guided);
+  if(!guided)target.append(heading);
+  target.append(area);
+  const title=text=>el('h3','phone-title',text);
   const action=(label,fn)=>button(label,fn,null,'x-link x-action');
+  const primary=(label,fn)=>button(label,fn,null,'x-link phone-primary');
+  const external=(label,url)=>{
+    const link=el('a','phone-link',label);
+    link.href=link.dataset.open=url;
+    link.target='_blank'; link.rel='noopener noreferrer';
+    return link;
+  };
+  const check=()=>refresh({action:'check'});
+  const disable=()=>refresh({enabled:false});
+  const setup={
+    missing:['Install Tailscale on this Mac','Download Tailscale, move it to Applications and open it. Sign in, then connect from the menu bar.'],
+    login:['Sign in to Tailscale','Open Tailscale from the Mac menu bar, sign in and connect. Then come back here.'],
+    approval:['Approve this Mac','Ask your Tailscale administrator to approve this Mac. Then connect from the menu bar.'],
+    offline:['Connect this Mac to Tailscale','Open Tailscale from Applications, sign in and choose Connect from the menu bar.']
+  };
+  let timer, revision=0, last, snapshot;
+  function launchTailscale() {
+    const launch=action('Open Tailscale',async()=>{
+      launch.disabled=true;
+      try {await app.api('phone',{action:'open-tailscale'})}
+      catch {launch.replaceWith(error('Open Tailscale from Applications, then check again.'))}
+      finally {launch.disabled=false}
+    });
+    return launch;
+  }
+  function showSetup(state) {
+    const [label,hint]=setup[state] || setup.offline;
+    area.append(title(label),note(hint));
+    const next=state==='missing'?external('Download Tailscale for Mac','https://tailscale.com/download/mac'):launchTailscale();
+    const retry=action('Check again',check);
+    next.classList.add('phone-primary');
+    next.addEventListener('click',()=>{next.classList.remove('phone-primary');retry.classList.add('phone-primary')});
+    area.append(next,retry,note('Only this Mac needs Tailscale for Remote Sessions. Nothing is public yet.'));
+  }
   async function refresh(command) {
     if(!area.isConnected)return;
     if(command?.enabled && !confirm('Connect over your private Tailscale network? The paired phone can read shared conversations and send read-only messages on this Mac.'))return;
-    if(command?.action==='start-remote' && !confirm('Make the pairing page public through Tailscale Funnel? Once approved, your phone can control all shared chats on this Mac, PC and server, including Bypass. Use the phone icon below a chat to hide it before pairing.'))return;
+    if(command?.action==='start-remote' && !confirm('Make the pairing page public through Tailscale Funnel? Your phone needs a code and your approval to control shared chats on this Mac, PC and server. Bypass can run commands and change files without asking.'))return;
     if(command?.action==='renew' && last?.paired && !confirm('Disconnect the paired phone and issue a new code?'))return;
     const run=++revision;
     clearTimeout(timer);
-    if(command) area.querySelectorAll('button').forEach(b=>b.disabled=true);
+    if(command)area.querySelectorAll('button').forEach(b=>b.disabled=true);
+    if(command?.action==='check')area.replaceChildren(note('Checking Tailscale on this Mac…'));
     if(command?.action==='start-remote')area.replaceChildren(note('Starting Remote Sessions…'));
     try {
       const current=await app.api('phone',command);
@@ -1250,70 +1302,87 @@ function phoneSettings(target) {
       app.remoteEnabled(current.enabled);
       if(!area.isConnected)return;
       const remote=current.mode==='remote';
-      if(current.enabled) timer=setTimeout(()=>refresh(),remote?1500:current.paired?7000:3000);
+      if(current.enabled)timer=setTimeout(()=>refresh(),remote?1500:current.paired?7000:3000);
       const next=JSON.stringify([current.enabled,current.paired,current.mode,current.code,current.verify,current.expires_at,current.reconnecting,current.remember]);
       if(!command && snapshot===next)return;
       snapshot=next;
+      const ended=last?.enabled && !current.enabled && !command;
       last=current;
       area.replaceChildren();
       heading.textContent=remote || !current.enabled?'Remote Sessions':'Phone access';
       if(!current.enabled) {
-        area.append(note('No VPN needed on your phone. Keep this Mac awake and connected to Tailscale.'),
-          action('Start Remote Sessions',()=>refresh({action:'start-remote'})),
-          section('Phone access'),note('For a private connection, use the same Tailscale account on both devices.'),
+        if(current.setup==='permission') {
+          area.append(title('Allow Funnel in Tailscale'),
+            note('Open the Tailscale permission page and review the network changes. If you agree, enable Funnel there and come back here.'),
+            external('Review Funnel permissions',current.permission_url),
+            primary('Start Remote Sessions',()=>refresh({action:'start-remote'})),
+            button('Back to connection options',check));
+          return;
+        }
+        if(current.setup && current.setup!=='ready'){showSetup(current.setup);return}
+        if(ended)area.append(note('Phone access ended. Start again for a new code.'));
+        if(guided)area.append(title('Use your phone anywhere'));
+        area.append(note('Keep this Mac awake and connected to Tailscale. Your phone only needs a browser.'),
+          note('Tailscale Funnel makes the pairing page public. Scan the QR code, tap Connect and approve your phone here.'),
+          primary('Start Remote Sessions',()=>refresh({action:'start-remote'})),
+          note('Chats are shared by default. To hide a chat, clear the Share this chat checkbox below the message box.'),
+          section('Private network'),note('For read-only access, connect both devices to the same Tailscale account.'),
           action('Enable private access',()=>refresh({enabled:true})));
+        if(!guided)area.append(button('Check Tailscale',check));
         return;
       }
       const actions=el('div','x-cluster');
       if(current.paired) {
-        const paired=note(current.reconnecting ? 'Phone remembered. Reconnecting to Tailscale…' :
-          current.remember ? 'Phone paired until disconnected. Access resumes when KESTIR CODE reopens.' :
-          'Phone paired until '+stamp(current.expires_at)+'. Quitting KESTIR CODE ends access.');
+        area.append(title(current.reconnecting?'Reconnecting to your phone':'Phone connected'));
+        const paired=note(current.reconnecting ? 'Open Tailscale and connect this Mac. Your phone is remembered and will reconnect automatically.' :
+          current.remember ? 'Paired until disconnected. Public access resumes when KESTIR CODE reopens.' :
+          'Paired until '+stamp(current.expires_at)+'. Quitting KESTIR CODE ends access.');
         paired.id='phone-paired';
         area.append(paired);
+        if(current.reconnecting)area.append(launchTailscale());
+        if(remote && !current.reconnecting)area.append(note('Clear Share this chat below the message box to hide a conversation from your phone.'));
       } else if(current.verify) {
-        area.append(note('Approve only if this number matches your phone.'),
-          note(current.remember ? 'Remember this phone until disconnected. Public access resumes when KESTIR CODE reopens.' :
-            'This pairing lasts up to 12 hours.'),
-          note('Shared chats use their current permissions. Bypass can run commands and change files without asking.'));
+        area.append(title('Compare the numbers'),note('Approve only if your phone shows the same six digits.'));
         const verify=el('strong','',current.verify);
         verify.id='phone-verify';
-        area.append(verify);
-        actions.append(action('Approve phone',()=>refresh({action:'approve',verify:current.verify})),
-          button('Deny and turn off',()=>refresh({enabled:false})));
-        area.append(actions);
+        area.append(verify,note(current.remember ? 'Remember this phone until disconnected. Public access resumes when KESTIR CODE reopens.' :
+          'This pairing lasts up to 12 hours.'),note('Shared chats keep their permissions. Bypass can run commands and change files without asking.'),
+          primary('Approve phone',()=>refresh({action:'approve',verify:current.verify})),button('Deny and turn off',disable));
         return;
       } else if(current.code && current.expires_at>Date.now()) {
-        area.append(note(current.qr?'Scan to open KESTIR CODE on your phone.':'Open this address on your phone.'));
+        area.append(title(current.qr?'Scan with your phone camera':'Open this address on your phone'));
         if(current.qr) {
           const image=el('img');
           image.id='phone-qr'; image.alt='Scan to open KESTIR CODE'; image.src=current.qr;
           area.append(image);
         }
-        area.append(el('div','phone-url',current.url),
-          note('In Chrome, choose Share > Add to Home Screen. Open the icon before entering the code.'));
+        area.append(el('div','phone-url',current.url),note(remote && current.qr ?
+          'Tap Connect on your phone. If the code is blank, enter these digits.' : 'Enter this code on your phone.'));
         const code=el('strong','',current.code);
         code.id='phone-code';
-        const expires=new Date(current.expires_at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-        area.append(code,note('Valid until '+expires+'. Keep this code private.'));
-        if(remote)area.append(note('Then confirm the matching number here. The first connection may take a few minutes.'));
+        const expires=new Date(current.expires_at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+        area.append(code,note('Valid until '+expires+(current.qr ? '. Keep both codes private.' : '. Keep this code private.')));
+        if(remote)area.append(note('Then compare the numbers and approve here. The first connection may take a few minutes.'));
       } else area.append(note('No active code. Choose New code to pair your phone.'));
       if(!current.reconnecting)actions.append(action('New code',()=>refresh({action:'renew'})));
-      actions.append(button('Disable access',()=>refresh({enabled:false})));
+      actions.append(button('Disable access',disable));
       area.append(actions);
-      if(remote && current.paired) {
-        area.append(note('The green dot allows control. Click the phone beside the computer name to hide a chat. PC and server chats use their saved settings.'));
-      }
     } catch (issue) {
       if(run!==revision || !area.isConnected)return;
-      last=snapshot=null;
-      area.replaceChildren(error(issue.status ? issue.message : 'Phone access unavailable. Check Tailscale on the Mac.'),
-        action('Check status',()=>refresh()),button('Disable access',()=>refresh({enabled:false})));
+      snapshot=null;
+      area.replaceChildren(error(issue.status ? issue.message : 'Could not check phone access. Check this Mac and try again.'));
+      if(command?.action==='start-remote')area.append(note('If Tailscale asks for permission, review the request in your browser and try again.'),
+        external('Check Funnel requirements','https://tailscale.com/kb/1223/funnel'));
+      area.append(action('Check status',check),button('Disable access',disable));
     }
   }
-  refresh();
+  if(guided)check();
+  else {area.append(note('Checking…'));refresh()}
 }
 function settings() {
+  const guide=button('Getting started',()=>{close();app.openGuide()},'outline','x-row');
+  guide.id='getting-started';
+  body.append(guide);
   if (tab==='more') body.append(button('Analytics',()=>open('analytics',lastFocus),'analytics','x-row'));
   const archive=get('archive-filter');
   if (tab==='more' && !archive.hidden) {
@@ -1388,6 +1457,7 @@ async function render(loopAction) {
     const header=fileHeading(id);
     if (header.childElementCount) body.append(header);
   }
+  if (current==='phone') {phoneSettings(body,true);return}
   if (current==='more' || current==='settings') {settings();return}
   const loading=note('Loading…');
   body.append(loading);

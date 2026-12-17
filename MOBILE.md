@@ -1,33 +1,51 @@
 # Phone access from a Mac
 
-The Mac runs the session. Keep it awake, connected and signed in to Tailscale. Install the Tailscale macOS app in Applications. Its command-line program must be available at `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Open **More** in KESTIR CODE.
+Click the **Connect phone** icon in the top-right corner of KESTIR CODE on your Mac. If the window is too narrow to show the icon, open **Settings** or **More** and look for **Remote Sessions**. Keep KESTIR CODE open and the Mac awake and online. You do not need a separate server.
 
-## Choose a connection
+**Check which chats you want to share before pairing.** Chats are shared by default. Clear **Share this chat** below the message box to hide a conversation and its history. A checkmark controls visibility even when no phone is connected.
 
-- **Enable private access** uses [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on port 9443. Connect the phone to the same private network and follow the displayed link.
-- **Start Remote Sessions** uses [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) on port 10000. It puts a pairing page on the public internet. The phone needs no Tailscale client. Review the Funnel prerequisites and your network policy before enabling it.
+## Prepare the Mac
 
-Leave the service disabled if the selected port or network policy is unfamiliar. Do not expose the desktop server through a proxy.
+1. If prompted, select [Download Tailscale for Mac](https://tailscale.com/download/mac) and install the app in Applications. If it is already installed, select **Open Tailscale**.
+2. Sign in to Tailscale and connect from the Mac menu bar. If you see **Approve this Mac**, ask your Tailscale administrator to approve the device. Return to KESTIR CODE and select **Check again**.
+3. Choose one connection below. To change modes later, select **Disable access** first. To send messages, also make sure your chosen assistant is signed in on the computer that runs the chat. On the Mac, open **Settings > Getting started** to check.
 
-## Pair and revoke
+## Connect over the internet
 
-1. Review the phone control beside each chat's computer name. Existing and new chats can be shared by default. Hide any chat that must stay on the desktop **before** pairing. Check its provider, permissions and remote destination.
-2. Scan the QR code or open the displayed address on your phone. Enter the short-lived pairing code. Keep the link and code private.
-3. For Remote Sessions, compare the number displayed on both devices. Approve only a match you initiated. A remembered pairing can reconnect and resume public access when the app reopens. Leave that option off on shared devices.
-4. Use **Disable access** to revoke access. **New code** disconnects the previous phone. Check your Tailscale settings if a different service already uses the selected port.
+**Start Remote Sessions** uses [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel) on port 10000. Anyone with the address can reach the pairing page. Opening chats still requires a valid code and your approval on the Mac. The phone needs only a browser.
 
-A paired phone can see shared history and control shared chats under their current settings. Bypass can run commands and modify files without prompting. A shared remote conversation can carry the same authority on its configured host.
+1. Select **Start Remote Sessions** and confirm only if you want to make the pairing page public. If you see **Review Funnel permissions**, open it and review the network changes. If you agree, enable Funnel in Tailscale, return to the Mac app and select **Start Remote Sessions** again.
+2. Scan the QR code with the phone camera. The QR code includes an eight-digit, single-use code. Keep both private. If the field is empty or no QR code appears, open the displayed address on your phone and type the eight digits. The code expires after 15 minutes or five incorrect attempts.
+3. Leave **Remember this phone until disconnected** checked only on a trusted, locked device. This lets the Mac restore public access when KESTIR CODE reopens. Clear it for a temporary session of up to 12 hours. Tap **Connect**.
+4. Compare the six digits on both screens. If you started the request and both numbers match, select **Approve phone** on the Mac within two minutes. Otherwise select **Deny and turn off**. The Mac shows **Phone connected** after approval.
 
-## Optional offline phone dictation
+The approved phone can control shared chats with their current permissions. **Bypass** can run commands and modify files without asking, including on a connected PC or server. The Mac forwards requests to the saved destination, which must also be online.
 
-Text input works without a speech model. To enable the microphone on a paired phone, install the following optional dependencies on the Mac. Use the same Python version as the app. In the source folder run `bash macos/python.sh --version` to identify it.
+## Connect over a private network
+
+Connect both devices to Tailscale with the same account. Select **Enable private access** on the Mac and confirm. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) serves the pairing page inside your private network on port 9443.
+
+Here the QR code contains only the address. Scan it, enter the eight digits from the Mac and tap **Connect**. The code lasts five minutes and allows five attempts. No second number is required. Pairing lasts up to 12 hours. You can read shared chats and send messages in **Read-only** chats in the default Mac folder. Other chats are view-only.
+
+## Reconnect or revoke access
+
+- **Page will not open.** Check that the Mac is awake and connected to Tailscale. The first public address can take several minutes to work. Check Funnel permissions and whether another service uses the selected port. Use the address for the current mode. Never forward the desktop server through a proxy.
+- **Code expired or phone changed.** In **Connect phone**, select **New code** if available, or start the connection again. A new code revokes the previous pairing. If you want a Home Screen icon, add the page from your browser’s Share menu and open the icon before pairing. It may have separate storage from the browser tab.
+- **Disconnect.** Select **Disable access** on the Mac to revoke pairing and stop the phone service. On the phone, open the sidebar and tap **Disconnect** to revoke that phone. If the phone is lost or offline, use the Mac. Closing the Mac window leaves the app running. Quitting alone does not forget a remembered phone.
+- **Work already submitted.** Revoking access cannot erase previously viewed information or stop accepted tasks. Stop running tasks and cancel queued messages separately on the Mac.
+
+## Optional local phone dictation
+
+Typing works without a speech model. The [Apple silicon ZIP](RUNTIME.md) bundles Python 3.13 without pip. To install the optional speech libraries, use a separate Apple silicon Python 3.13 with pip, such as a [Python.org macOS installation](https://www.python.org/downloads/macos/). Keep these files outside the app bundle.
 
 ```sh
 root="$HOME/.local/share/kestir-code/dictation"
 mkdir -p "$root"
-bash macos/python.sh -m pip install --target "$root/lib" numpy sherpa-onnx
+python3.13 -m pip install --target "$root/lib" numpy sherpa-onnx
 ```
+
+For a source build, run `bash macos/python.sh --version` from the repository root. If the version differs, substitute an external Python with the same major and minor version and CPU architecture as the app.
 
 Review the model's terms and download the [Parakeet transducer model from sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2). Extract the model folder under `$root`. The directory `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8` must contain `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`.
 
-Allow microphone access in the phone browser. Recorded audio travels to the paired Mac for local transcription. Review the resulting draft before sending. Desktop dictation uses macOS speech recognition separately.
+Tap the microphone in a writable chat and allow microphone access in the phone browser. Tap again to stop, or hold and release to record. A recording ends after three minutes. Audio travels to the paired Mac for local transcription. Review the draft before sending. Desktop dictation uses macOS speech recognition separately.

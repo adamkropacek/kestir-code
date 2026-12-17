@@ -20,7 +20,7 @@ def fingerprint(root):
     paths = [root / name for name in (
         'index.html', 'brand.png', 'brand@2x.png', 'favicon.ico', 'THIRD_PARTY_NOTICES.txt',
         'usage-meter.rs', 'build-meter.sh', 'meter/Cargo.lock', 'meter/Cargo.toml',
-        'meter/kestir_usage.rs', 'macos/icon.icns', 'macos/Info.plist')]
+        'meter/kestir_usage.rs', 'macos/icon.icns', 'macos/Info.plist', 'macos/PYTHON_NOTICES.txt')]
     for pattern in ('*.js', '*.py', 'macos/*.swift', 'macos/*.py', 'macos/*.sh'):
         paths.extend(p for p in root.glob(pattern) if not p.name.startswith('test_'))
     digest = hashlib.sha256()

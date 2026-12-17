@@ -91,8 +91,8 @@ class Codex:
                 "sandbox": "danger-full-access", "model": opts.get("model") or None,
                 "developerInstructions": ("For multi-step work, use update_plan to show the user a short checklist "
                                           "and keep it up to date as steps finish. Use public commentary for brief progress updates. "
-                                          "When delegating, give each subagent a short descriptive task name with a verb "
-                                          "and subject, using underscores for task paths. Ask each for a concise public "
+                                          "When delegating, name each subagent after its topic in one or two words. "
+                                          "Use underscores for task paths. Ask each for a concise public "
                                           "summary of its result without private paths or credentials."),
                 "serviceTier": providers.SPEED_TIERS.get(opts.get("speed")),
                 "config": {"hooks": {}, "features.hooks": False, "analytics.enabled": False}})

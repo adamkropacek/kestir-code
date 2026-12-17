@@ -12,7 +12,9 @@ _OPENING = re.compile(
     r"(?:i think )?there(?:'s| is) (?:a |an )?(?:problem|bug|issue)|"
     r"ahoj|prosim(?: te)?|prosimte|hele|dobre|mohl bys(?: mi)?|muzes(?: mi)?|"
     r"chtel bych(?:,? aby(?:s|chom)?)?|chci,? aby(?:s|chom)?|"
-    r"(?:ted(?:ka)? )?pojdme(?: se)?(?: podivat na| bavit o)?|potreboval bych"
+    r"(?:ted(?:ka)? )?pojdme(?: se)?(?: podivat na| bavit o)?|potreboval bych(?:,? abys)?|"
+    r"dobry den|cau|zdravim|tak(?:ze)?|ted(?:ka)?|prosim vas|mohl by ses|"
+    r"mrkni se na|podivej se na|koukni se na"
     r")(?:[\s,.!?:-]+|$)")
 
 # A greeting, a pointer to an attachment or an acknowledgement is not the task.
@@ -23,7 +25,13 @@ _VAGUE = re.compile(
     r"how are you|how(?:'s| is) it going|do you have a minute|"
     r"(?:take a look(?: at)?|look(?: at)?|check|review|fix|see|do|read|try|open|view|inspect|what about|what is)"
     r"(?: (?:this|that|it|here|these|this out))?|(?:here(?:'s| is) )?(?:this|it|the file|the screenshot)|"
-    r"(?:image|screenshot|file)(?: attached| displayed)?|attachment|code|chat)")
+    r"(?:image|screenshot|file)(?: attached| displayed)?|attachment|code|chat|"
+    r"ano|jo|ne|diky(?: moc)?|dekuju|dekuji|pokracuj|zacni|hotovo|jasne|jsi (?:tu|tam)|jak se mas|slysis me|"
+    r"(?:mam |mam na tebe |mam pro tebe )?(?:jeden |jednu |mensi |rychly )?(?:dotaz|otazku|problem|ukol|prosbu)|"
+    r"(?:(?:potrebuji|potrebuju|chci)(?: te)? )?(?:s necim |neco )?(?:pomoc(?:t|i)?|poradit|vyresit|probrat)"
+    r"(?: s (?:jednou veci|necim|timhle|tim))?|"
+    r"(?:mrkni|podivej|koukni|prover|vyres|zkontroluj|oprav|udelej|precti)(?: se)?(?: mi)?(?: prosim)?"
+    r"(?: na)?(?: to| tohle| sem| toto)?|tohle|toto|to|na to(?:hle)?|priloha|obrazek|snimek)")
 
 # Stop *before* inspecting private fragments for names or sentence boundaries.
 # Allow phrases such as "token usage" without accepting a bare credential value.
@@ -41,7 +49,8 @@ _CAP = "A-ZÁČĎÉĚÍŇÓŘŠŤÚŮÝŽ"
 _WORD = rf"[{_CAP}][{_CAP}0-9]{{1,23}}"
 _NAME = re.compile(rf"(?<!\w){_WORD}(?:[ -]{_WORD}){{0,2}}(?!\w)")
 _NAMED = re.compile(
-    r"\b(?i:project|client|brand|repo(?:sitory)?|(?:for|in)(?!\s+(?:project|client|brand|repo(?:sitory)?)\b))\s+"
+    r"\b(?i:project|client|brand|repo(?:sitory)?|(?:for|in)(?!\s+(?:project|client|brand|repo(?:sitory)?)\b)|"
+    r"projekt(?:u)?|klient(?:a|ovi)?|firm[auy]|znack[auy]|značk[auy]|pro|u)\s+"
     rf"([{_CAP}][\w&-]+(?:\s+[{_CAP}][\w&-]+){{0,2}})\b")
 _GENERIC = {"ai", "api", "pdf", "docx", "xlsx", "html", "sql", "git", "csv", "ssh", "ui", "ux", "qa", "url",
             "png", "jpg", "gpt", "mac", "pc", "web", "test", "data", "workspace", "projects",
@@ -51,13 +60,22 @@ _GENERIC = {"ai", "api", "pdf", "docx", "xlsx", "html", "sql", "git", "csv", "ss
 _PRODUCT = re.compile(r"\b(?:kestir[ _-]+(?:code|core)(?:[ _-]+(?:local|community))?)\b", re.I)
 _TASK = re.compile(
     r"^(?:(?:prepare|review|create|check|fix|update|add|make|build|draft|investigate|implement|write|"
-    r"show me|help me with|i need|i want|please)[ ,]+)+")
+    r"show me|help me(?: with)?|i need|i want|please|set up|enable|launch|configure|design|plan|run|handle|"
+    r"mi|prosim te|prosim|potrebuji|potrebuju|chci|ted|tedka|udelat|nastav|nastavit|spust|zapni|nachystej|vypracuj|"
+    r"pripravit|zkontrolovat|vytvorit|udelej|vytvor|priprav|zkontroluj|prover|"
+    r"zjisti|proc|resime|resit|pomoz mi s|oprav|uprav|pridej|vyres|zpracuj|over|opravit|pridat|upravit)[ ,]+)+")
 _PREFIX = re.compile(
-    r"(?:^|\s+)(?:(?:for|in|on|about|with|to)\s+)?"
-    r"(?:for|in|on|about|with|to|(?:the )?(?:project|client|brand|repo(?:sitory)?))$", re.I)
+    r"(?:^|\s+)(?:(?:for|in|on|about|with|to|pro|ohledně|ohledne|u|ve?|k|na|do|s)\s+)?"
+    r"(?:for|in|on|about|with|to|(?:the )?(?:project|client|brand|repo(?:sitory)?)|"
+    r"klient(?:a|ovi)?|projektu?|firm[auy]|značk[auy]|znack[auy]|pro|ohledně|ohledne|u|ve?|k|na|do|s)$", re.I)
 _SUBJECT = re.compile(r"\b(?:presentation|slide deck|slides|pptx)\s+(?:on|about)\s*:?\s+([^,;]+)")
 _TOPICS = (
     (r"\b(?:presentation|slide deck|pptx)\b", "presentation"),
+    (r"\bprezentac\w*", "prezentace"),
+    (r"\b(?:smlouv\w*|smluv\w*|kontrakt\w*)\b", "smlouva"),
+    (r"\bfaktur\w*", "faktura"),
+    (r"\bnabidk\w*", "nabídka"),
+    (r"\brozpoc(?:et|tu|tem|ty)\b", "rozpočet"),
 )
 
 
@@ -73,13 +91,28 @@ def _project(value):
             or re.fullmatch(r"[a-f\d_-]{16,}", name, re.I)):
         return ""
     if _PRODUCT.fullmatch(name):
-        return "Kestir Code"
-    return name[0].upper() + name[1:]
+        return "KESTIR CODE" if name.startswith("KESTIR") else "Kestir Code"
+    return _capital(name)
 
 
 def _topic(text):
     text = text.strip(" ,.:;?!-–—")
     folded = _fold(text)
+    # A request for no changes to running campaigns is not a report of zero campaigns.
+    if (re.search(r"\bzadn\w* (?:bezici|aktivni|spustene) (?:reklamni )?kampan\w*", folded)
+            or (re.search(r"\b(?:zadn\w*|ani jedna) (?:reklamni )?kampan\w*", folded)
+                and re.search(r"\b(?:nebez\w*|nejsou aktivni|nejsou spustene)\b", folded))):
+        return "žádné běžící kampaně"
+    if (re.search(r"\b(?:chat\w*|konverzac\w*|relac\w*|sezeni|session\w*)\b", folded)
+            and re.search(r"\b(?:naz(?:ev|v\w*)|jmen\w*|(?:ne)?(?:po|pre)jmenov\w*)\b", folded)
+            and re.search(r"\bautomat\w*", folded)):
+        return "automatické názvy chatů"
+    if re.search(r"\b(?:naz(?:ev|v\w*)|(?:po|pre)jmenovan\w*) (?:tech )?(?:chat\w*|konverzac\w*|relac\w*)\b", folded):
+        return "názvy chatů"
+    if re.search(r"\b(?:spotreb\w*|vyuziti|poc(?:et|ty|tu)) token\w*\b", folded):
+        return "spotřeba tokenů"
+    if re.fullmatch(r"(?:pridej|oprav|uprav|dopln)(?: mi)? analytik[au]", folded):
+        return "analytika"
     if (re.search(r"\b(?:chat|conversation|session|thread)s?\b", folded)
             and re.search(r"\b(?:titles?|nam(?:e[sd]?|ing)|renam\w+)\b", folded)
             and re.search(r"\bauto(?:matic\w*)?\b", folded)):
@@ -89,14 +122,21 @@ def _topic(text):
     for pattern, topic in _TOPICS:
         if re.search(pattern, folded):
             return topic
-    # Lowercase initial ordinary words, keep acronyms and identifiers intact.
+    # Keep the original spelling of acronyms, products and identifiers.
     if opening := _TASK.match(folded):
         text = text[opening.end():]
-    return (text[0].lower() + text[1:]) if len(text) > 1 and text[1].islower() else text
+    text = re.sub(r"^(?:pro|v|ve|k|u|na|o|ohledně|ohledne)\s+", "", text, flags=re.I)
+    return re.sub(r"^(?:a|an|the)\s+", "", text, flags=re.I)
 
 
 def _label(first, project):
     folded = _fold(first)
+    if match := re.search(r"\bprezentac\w*\s+(?:[^,;]{0,48}?na tema|(?:do|z|na) predmetu?|o|na|do|z)"
+                          r"\s*:?\s+([^,;]+)", folded):
+        subject = first[match.start(1):match.end(1)].strip(' „“”"')
+        subject = re.sub(r"\s+v[eě]d[eěuy]$", " věda", subject, flags=re.I)
+        if name := _project(subject):
+            return name, "prezentace"
     if match := _SUBJECT.search(folded):
         if name := _project(first[match.start(1):match.end(1)].strip(' „“”"')):
             return name, "presentation"
@@ -113,11 +153,16 @@ def _label(first, project):
         name = _project(first[start:end])
         before, after = first[:start].strip(" ,.-"), first[end:].strip(" ,.-")
         body = _PREFIX.sub("", before)
+        only_action = _TASK.fullmatch(_fold(body) + " ")
+        if name and only_action and not after:
+            return name, ""
+        if body and first[end:].lstrip().startswith((",", ";")) and not only_action:
+            after = ""
         if _PRODUCT.fullmatch(first[start:end]):
             body = re.sub(r"(?:^|\s+)(?:in|for|to|on) the$", "", body, flags=re.I)
             after = re.sub(r"^(?:app|repo|repository)\b[, ]*", "", after, flags=re.I)
         topic = _topic(" ".join(filter(None, (body, after))))
-        if name and topic and _fold(topic) not in {"for", "in", "project", "client"}:
+        if name and topic and _fold(topic) not in {"for", "in", "project", "client", "pro", "v", "u", "na", "k", "projekt", "klient"}:
             return name, topic
     if name := _project(project):
         topic = _topic(first)
@@ -164,13 +209,51 @@ def _request(prompts, project):
     return fallback, None
 
 
+def _short_topic(text, words=5):
+    """Keep the subject, dropping instructions about a subsequent step."""
+    text = re.split(r"[,;]|\s+(?:so that|then|and then|because|so I can|pak|potom|abych|abys|protože|kter[áýé])\b",
+                    text, maxsplit=1, flags=re.I)[0].strip(" .!?:-")
+    parts = text.split()[:max(1, words)]
+    while len(parts) > 1 and _fold(parts[-1]) in {
+            "the", "a", "an", "and", "or", "of", "to", "for", "in", "on", "with", "from", "about",
+            "ale", "nebo", "pro", "v", "ve", "na", "u", "do", "od", "s", "se", "z", "za", "k"}:
+        parts.pop()
+    return " ".join(parts)
+
+
+def _capital(text):
+    # Preserve mixed-case identifiers such as iPhone.
+    return text if text[:1].islower() and any(c.isupper() for c in text.split(" ")[0]) else text[:1].upper() + text[1:]
+
+
+def _compose(sentence, name, topic):
+    topic = _short_topic(topic, 6 - len(name.split()))
+    if not topic or _fold(topic) == _fold(name):
+        return name
+    # Keep a project with its document. For features, preserve the order of the request.
+    key = _fold(topic)
+    if key in {"research", "audit", "analysis"}:
+        return name + " " + topic
+    document = key in {"proposal", "contract", "invoice", "budget", "presentation",
+                       "nabidka", "smlouva", "faktura", "rozpocet", "prezentace"}
+    before, found, _ = _fold(sentence).partition(_fold(name))
+    if not document and found and key in before:
+        return _capital(topic) + " " + name
+    return name + " " + _capital(topic)
+
+
 def _format(prompts, project, limit):
     summary, result = _request(prompts, project)
-    if result:
-        name, topic = result
-        if topic and len(name) <= limit - 8:
-            summary = name + " - " + topic
-    summary = summary[0].upper() + summary[1:]
+    heading = _LABEL.match(summary)
+    # An explicit heading belongs to the user, including their separator and casing.
+    explicit = heading and " - " in summary and not _TASK.match(_fold(heading[1]))
+    if not explicit:
+        if result:
+            summary = _compose(summary, *result)
+        elif len(summary.split()) > 4:
+            summary = _capital(_short_topic(_topic(summary)) or summary)
+        else:
+            summary = _capital(summary)
     if len(summary) <= limit:
         return summary
     cut = summary[:limit - 1].rstrip()

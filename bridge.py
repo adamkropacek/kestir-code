@@ -13,7 +13,7 @@ TARGET = "http://127.0.0.1:19091"
 
 
 def url_qr(url):
-    """Encode the address, never the code. The text URL also works without Core Image."""
+    """Encode locally via stdin. The plain address also works without Core Image."""
     helper = Path(__file__).with_name("phone-qr")
     if not helper.is_file() or helper.is_symlink():
         return None

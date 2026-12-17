@@ -189,6 +189,8 @@ TURN_COLUMNS = {
 # later queued turn was cancelled. Each chat can have just one running turn.
 SUMMARY = """SELECT c.id,c.title,c.provider,c.updated_at,c.unread_request_id,c.remote_enabled,c.archived,c.pinned,c.pin_rank,c.source_seen,c.source_active,c.source_project,c.source_machine,
                     (SELECT CASE WHEN options!='{}' THEN created_at END FROM turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1) AS last_sent_at,
+                    (SELECT finished_at FROM turns WHERE chat_id=c.id AND finished_at IS NOT NULL
+                        AND options!='{}' ORDER BY finished_at DESC LIMIT 1) AS last_finished_at,
                     c.group_name AS "group",c.sidebar_parent,c.color,c.permission,
                     c.effort,c.model,c.speed,c.machine,c.workspace_id,c.pc_workspace,c.server_workspace,c.parent_id,c.parent_request_id,c.is_subsession,
                     COALESCE(a.status,(SELECT status FROM turns WHERE chat_id=c.id
@@ -397,7 +399,6 @@ class Chat:
                 );
             """)
             existing = {row["name"] for row in self.db.execute("PRAGMA table_info(chats)")}
-            upgrade_titles = "generated_title" not in existing
             for key, definition in COLUMNS.items():
                 if key not in existing:
                     self.db.execute(f"ALTER TABLE chats ADD COLUMN {key} {definition}")
@@ -405,10 +406,10 @@ class Chat:
             for key, definition in TURN_COLUMNS.items():
                 if key not in existing:
                     self.db.execute(f"ALTER TABLE turns ADD COLUMN {key} {definition}")
+            self.db.execute("""CREATE INDEX IF NOT EXISTS by_completion ON turns(chat_id,finished_at)
+                               WHERE finished_at IS NOT NULL AND options!='{}'""")
             import outputs
             outputs.initialize(self.db)
-            if upgrade_titles:
-                self._upgrade_titles()
             self._interrupt()
         except BaseException:
             if hasattr(self, "db"):
@@ -1089,7 +1090,11 @@ class Chat:
             return None
         try:
             from sources import conversation_title
-            title = conversation_title(prompts, project=self._title_project(chat))
+            project = self._title_project(chat)
+            # Never restyle an existing title merely because a newer formatter is installed.
+            if not recent and len(prompts) > 1 and conversation_title(prompts[:-1], project=project) != chat["title"]:
+                return chat["title"]
+            title = conversation_title(prompts, project=project)
             if isinstance(title, str) and title.strip() and len(title)<=140:
                 if recent and title in {"Chat", "Code", "Screenshot"}:
                     return None
@@ -1098,28 +1103,6 @@ class Chat:
             # A failed formatter must never prevent the message from being sent.
             pass
         return None
-
-    def _upgrade_titles(self):
-        # Earlier builds did not record manual edits. Only adopt identifiable
-        # automatic placeholders or clipped copies of the original request.
-        # Never move a chat up the list as a side effect of upgrading it.
-        with self.db:
-            for record in self.db.execute("""SELECT c.id,c.title,c.machine,c.workspace_id,
-                    substr(t.text,1,1024) AS opener,t.has_image
-                    FROM chats c JOIN turns t ON t.seq=(SELECT MIN(seq) FROM turns WHERE chat_id=c.id)
-                    WHERE c.parent_request_id IS NULL AND c.detached_prefix=0 AND
-                    (c.title IN ('Chat','Screenshot','Code') OR c.title LIKE '%…')"""):
-                row = dict(record)
-                original, text = row["title"], row["opener"]
-                clipped = original.endswith("…") and len(original)>=15 and (
-                    " ".join(text.split()).casefold().startswith(original[:-1].strip().casefold())
-                    or original == self._new_title(text,row))
-                placeholder = (original == "Screenshot" and row["has_image"] and not text.strip()
-                               or original in {"Chat","Code"} and original == self._new_title(text,row))
-                if clipped or placeholder:
-                    title = self._suggest_title(row) or original
-                    self.db.execute("UPDATE chats SET title=?,generated_title=? WHERE id=?",
-                                    (title, title, row["id"]))
 
     def submit(self, body):
         if body.keys() - SETTINGS - {"request_id", "chat_id", "draft_id", "provider", "text", "image", "images", "delivery"}:
@@ -1479,7 +1462,7 @@ STATIC = {
     "/brand@2x.png": (INDEX.with_name("brand@2x.png"), "image/png"),
     "/THIRD_PARTY_NOTICES.txt": (INDEX.with_name("THIRD_PARTY_NOTICES.txt"), "text/plain"),
     **{"/" + name: (INDEX.with_name(name), "application/javascript")
-       for name in ("extras.js", "insights.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
+       for name in ("starter.js", "extras.js", "insights.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
                     "schedules.js", "permission.js", "queue.js")},
 }
 
@@ -1594,7 +1577,14 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/drafts":
                 return chat.drafts()
             if self.path == "/api/models":
-                return {"models": chat.models, "claude": chat.claude_models, "claude_aliases": providers.claude_aliases()}
+                native = bool(self.server.capability and chat.provider is native_provider)
+                if native:
+                    # An installation or sign-in can change the local catalog without a restart.
+                    catalogs = providers.codex_models(), providers.claude_models()
+                    with chat.lock:
+                        chat.models, chat.claude_models = catalogs
+                return {"models": chat.models, "claude": chat.claude_models,
+                        "claude_aliases": providers.claude_aliases(), "setup": native}
             if self.path in ("/api/pc", "/api/server"):
                 if self.server.capability is None:
                     raise Problem(403, "Open the desktop app.")
@@ -1634,6 +1624,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.server.capability:
                     raise Problem(403, "Open the desktop app.")
                 return chat.sidebar(body)
+            if self.path == "/api/connections":
+                if os.name == "nt" or not self.server.capability or chat.provider is not native_provider:
+                    raise Problem(403, "Use the Mac app to add a computer.")
+                import connections
+                try:
+                    return connections.add(body)
+                except connections.SetupError as exc:
+                    raise Problem(409, str(exc)) from None
             if self.path == "/api/server-folder":
                 if self.server.capability is None or chat.provider is not native_provider:
                     raise Problem(403, "Open the desktop app.")
@@ -1671,6 +1669,20 @@ class Handler(BaseHTTPRequestHandler):
                 return chat.branch(body)
             if match := re.fullmatch(r"/api/chats/([a-zA-Z0-9_-]{1,100})", self.path):
                 return chat.edit(match[1], body)
+        if self.path == "/api/providers":
+            if not self.server.capability or chat.provider is not native_provider:
+                raise Problem(403, "Open the desktop app.")
+            import provider_setup
+            if not post:
+                return provider_setup.status()
+            if (set(body) != {"provider", "action"} or body["provider"] not in PROVIDERS
+                    or body["action"] not in ("install", "login")):
+                raise Problem(400, "Invalid provider setup request.")
+            try:
+                provider_setup.perform(body["provider"], body["action"])
+            except provider_setup.SetupError as exc:
+                raise Problem(409, str(exc)) from None
+            return {"ok": True}
         if self.path == "/api/schedules" and getattr(self.server, "schedules", None) is not None:
             import schedules
             return schedules.route(self.server, self.command, self.path, body)

@@ -14,52 +14,52 @@ class ProjectTitles(unittest.TestCase):
     def test_first_concrete_request_wins(self):
         intro = ["", "Hi there!", "https://example.test/hidden?value=x", "Could you take a look?"]
         prompts = intro + ["Please fix search in Kestir Code."]
-        self.assertEqual(conversation_title(prompts, project="Orion"), "Kestir Code - search")
+        self.assertEqual(conversation_title(prompts, project="Orion"), "Search Kestir Code")
         self.assertEqual(conversation_title(["Fix filters.", "Add search in Kestir Code."], project="Orion"),
-                         "Orion - filters")
-        self.assertEqual(conversation_title(["Kestir Code", "Update the sidebar."]), "Kestir Code - the sidebar")
+                         "Orion Filters")
+        self.assertEqual(conversation_title(["Kestir Code", "Update the sidebar."]), "Kestir Code Sidebar")
         self.assertEqual(conversation_title(intro + ["OK", "Fix search in Kestir Code."]), "Screenshot")
         self.assertEqual(conversation_title([]), "Chat")
 
     def test_spoken_requests_and_project_context(self):
         for prompt, expected in (
-            ("Hello! I need your help with something. Could you fix search in Kestir Code?", "Kestir Code - search"),
-            ("I have a quick question. Why are no campaigns running for GREEN TREE?", "GREEN TREE - no running campaigns"),
-            ("Hey, please fix automatic chat naming in Kestir Code.", "Kestir Code - automatic chat titles"),
-            ("Please prepare a presentation about ocean currents, with notes.", "Ocean currents - presentation"),
-            ("Could you add token analytics to Kestir Code?", "Kestir Code - token analytics"),
-            ("Project Orion. Fix the sidebar.", "Orion - the sidebar"),
-            ("Hey, how are you? I have a question, can you fix search in Kestir Code?", "Kestir Code - search"),
+            ("Hello! I need your help with something. Could you fix search in Kestir Code?", "Search Kestir Code"),
+            ("I have a quick question. Why are no campaigns running for GREEN TREE?", "GREEN TREE No running campaigns"),
+            ("Hey, please fix automatic chat naming in Kestir Code.", "Kestir Code Automatic chat titles"),
+            ("Please prepare a presentation about ocean currents, with notes.", "Ocean currents Presentation"),
+            ("Could you add token analytics to Kestir Code?", "Token analytics Kestir Code"),
+            ("Project Orion. Fix the sidebar.", "Orion Sidebar"),
+            ("Hey, how are you? I have a question, can you fix search in Kestir Code?", "Search Kestir Code"),
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(title_for(prompt, project="Other"), expected)
                 self.assertEqual(conversation_title(["[Image attached]", prompt], project="Other"), expected)
 
     def test_token_metrics_are_not_credentials(self):
-        self.assertEqual(title_for("Check token usage.", project="Orion"), "Orion - token usage")
+        self.assertEqual(title_for("Check token usage.", project="Orion"), "Orion Token usage")
         self.assertEqual(title_for("Review token analytics."), "Review token analytics.")
         for secret in ("token: sample", "token=sample", "token sample", "API_TOKEN analytics-hidden",
                        "token analytics-hidden", "Bearer sample", "https://example.test/hidden"):
             with self.subTest(secret=secret):
                 self.assertEqual(title_for("Check " + secret), "Check")
-                self.assertEqual(conversation_title([secret, "Fix search in Kestir Code."]), "Kestir Code - search")
+                self.assertEqual(conversation_title([secret, "Fix search in Kestir Code."]), "Search Kestir Code")
                 self.assertEqual(conversation_title(["Add token analytics " + secret], project="Orion"),
-                                 "Orion - token analytics")
+                                 "Orion Token analytics")
 
     def test_project_and_topic(self):
         for prompt, expected in (
-            ("Prepare a presentation on water on Mars.", "Water on Mars - presentation"),
-            ("Please review the contract for Project Orion.", "Orion - the contract"),
-            ("Fix search in KESTIR CODE.", "Kestir Code - search"),
-            ("Orion: budget for May. More details later.", "Orion - budget for May"),
-            ("Check documents for Café Luna.", "Café Luna - documents"),
+            ("Prepare a presentation on water on Mars.", "Water on Mars Presentation"),
+            ("Please review the contract for Project Orion.", "Orion Contract"),
+            ("Fix search in KESTIR CODE.", "Search KESTIR CODE"),
+            ("Orion: budget for May. More details later.", "Orion Budget for May"),
+            ("Check documents for Café Luna.", "Documents Café Luna"),
         ):
             with self.subTest(prompt=prompt):
                 self.assertEqual(title_for(unicodedata.normalize("NFD", prompt), project="Other"), expected)
 
     def test_folder_is_only_a_fallback(self):
-        self.assertEqual(title_for("Prepare proposal.", project="Orion"), "Orion - proposal")
-        self.assertEqual(title_for("Fix filters.", project="kestir-code"), "Kestir Code - filters")
+        self.assertEqual(title_for("Prepare proposal.", project="Orion"), "Orion Proposal")
+        self.assertEqual(title_for("Fix filters.", project="kestir-code"), "Kestir Code Filters")
         for value in (None, "workspace", "/tmp/example", "1234567890abcdef", "API_TOKEN"):
             with self.subTest(value=value):
                 self.assertEqual(title_for("Please update filters.", project=value), "Update filters.")
@@ -77,6 +77,21 @@ class ProjectTitles(unittest.TestCase):
     def test_generic_acronyms_do_not_become_projects(self):
         for prompt in ("Message from QA", "Fix UI", "Update PDF"):
             self.assertEqual(title_for(prompt), prompt)
+
+    def test_compact_topics_and_explicit_heading(self):
+        for prompt, expected in (
+            ("Please configure account sync for BLUE SKY, then review the docs.", "Account sync BLUE SKY"),
+            ("Please review the contract for Project Orion.", "Orion Contract"),
+            ("Run research for UX ORBIT.", "UX ORBIT research"),
+            ("Add iPhone backup for Nova.", "iPhone backup Nova"),
+            ("Review API errors for LUMEN, then send me a detailed report.", "API errors LUMEN"),
+            ("Help me write a blog article for ORION.", "Blog article ORION"),
+            ("Please prepare RELEASE NOTES ORION", "RELEASE NOTES ORION"),
+            ("Orion - Keep this exact heading!", "Orion - Keep this exact heading!"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(title_for(prompt, project="Other"), expected)
+                self.assertEqual(conversation_title(["Hi", prompt]), expected)
 
     def test_title_limit(self):
         title = title_for("Orion - " + "check exports " * 4000, limit=32)
@@ -102,12 +117,12 @@ class ProjectTitles(unittest.TestCase):
         wid = chat.register_workspace(project)["id"]
         request = dict(provider="codex", workspace_id=wid, request_id="first", text="Prepare proposal.")
         cid = chat.submit(request)["chat_id"]
-        self.assertEqual(chat.detail(cid)["title"], "Orion - proposal")
+        self.assertEqual(chat.detail(cid)["title"], "Orion Proposal")
         chat.edit(cid, {"title": "Custom title"})
         self.assertEqual(chat.submit(request)["chat_id"], cid)
         chat.submit(dict(provider="codex", chat_id=cid, request_id="again", text="Fix filters."))
         child = chat.submit(dict(provider="codex", chat_id=cid, request_id="parallel",
                                  text="Review contract.", delivery="parallel"))["chat_id"]
-        self.assertEqual(chat.detail(child)["title"], "Orion - contract")
+        self.assertEqual(chat.detail(child)["title"], "Orion Contract")
         self.assertEqual(chat.detail(cid)["title"], "Custom title")
         self.assertEqual(len(chat.list_chats()["chats"]), 2)

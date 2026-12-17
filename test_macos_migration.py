@@ -50,9 +50,11 @@ class MacMigration(unittest.TestCase):
     def bundle(self, path, build, identifier='local.kestir.code.local'):
         contents = path / 'Contents'
         (contents / 'MacOS').mkdir(parents=True)
-        shutil.copyfile('/usr/bin/true', contents / 'MacOS/KestirLocal')
-        (contents / 'MacOS/KestirLocal').chmod(0o755)
-        info = dict(CFBundleName=path.stem, CFBundleExecutable='KestirLocal',
+        executable = 'KESTIR CODE' if path == self.source else 'KestirLocal'
+        binary = contents / 'MacOS' / executable
+        shutil.copyfile('/usr/bin/true', binary)
+        binary.chmod(0o755)
+        info = dict(CFBundleName=path.stem, CFBundleExecutable=executable,
                     CFBundleIdentifier=identifier, CFBundlePackageType='APPL',
                     CFBundleShortVersionString='1.2.3', CFBundleVersion=str(build))
         (contents / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -86,6 +88,7 @@ class MacMigration(unittest.TestCase):
         self.prepare()
         self.assertEqual(self.opened, [self.app])
         self.assertEqual(deploy.installed_app(), self.app)
+        self.assertEqual(deploy.bundle_info(self.app)['CFBundleExecutable'], 'KESTIR CODE')
         self.assertFalse(self.legacy.exists())
         self.assertEqual(deploy.inspect(self.app), deploy.inspect(self.source))
         self.assertEqual(deploy.install(self.source), 'Already installed')

@@ -55,7 +55,20 @@ class AutomaticNaming(unittest.TestCase):
         with self.assertRaises(core.Problem):
             chat.edit(cid,{"auto_title":1})
 
-    def test_upgrade_clipped_and_image_chats_only(self):
+    def test_follow_up_does_not_restyle_older_generated_or_manual_names(self):
+        chat = self.open()
+        self.addCleanup(chat.close)
+        cid = self.send(chat, "original", "Review documents for ORION.")
+        legacy = "ORION - documents"
+        with chat.lock, chat.db:
+            chat.db.execute("UPDATE chats SET title=?,generated_title=? WHERE id=?", (legacy, legacy, cid))
+        self.send(chat, "second", "Continue", cid)
+        self.assertEqual(chat.detail(cid)["title"], legacy)
+        chat.edit(cid, {"title": "Project - My own title"})
+        self.send(chat, "third", "Update the budget for ORION.", cid)
+        self.assertEqual(chat.detail(cid)["title"], "Project - My own title")
+
+    def test_upgrade_preserves_even_clipped_and_image_chat_titles(self):
         db = sqlite3.connect(self.base / "chat.sqlite3")
         with db:
             db.executescript("""CREATE TABLE chats(id TEXT PRIMARY KEY,title TEXT NOT NULL,provider TEXT NOT NULL,updated_at INTEGER NOT NULL);
@@ -70,9 +83,9 @@ class AutomaticNaming(unittest.TestCase):
         db.close()
         chat = self.open()
         self.addCleanup(chat.close)
-        self.assertEqual(chat.detail("old")["title"],"Orion - review search filters")
+        self.assertEqual(chat.detail("old")["title"],"Orion - review sea…")
         self.assertEqual(chat.detail("old")["updated_at"],100)
-        self.assertEqual(chat.detail("pic")["title"],"Beacon - release notes")
+        self.assertEqual(chat.detail("pic")["title"],"Screenshot")
         self.assertEqual(chat.detail("custom")["title"],"Important notes…")
 
 

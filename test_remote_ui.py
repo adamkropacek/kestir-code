@@ -16,7 +16,7 @@ class RemoteUI(unittest.TestCase):
     provider = test_browser.BrowserTest.provider
     site = test_browser.BrowserTest.site
 
-    def phone(self, page, server):
+    def phone(self, page, server, fragment=""):
         context = page.context.browser.new_context(
             viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, service_workers="block")
 
@@ -50,8 +50,84 @@ class RemoteUI(unittest.TestCase):
         phone = context.new_page()
         phone.set_default_timeout(7000)
         phone.on("pageerror", lambda exc: self.errors.append(str(exc)))
-        phone.goto(ORIGIN + "/")
+        phone.goto(ORIGIN + "/" + fragment)
         return phone
+
+    def test_phone_guide_and_recovery(self):
+        import mobile
+        QA.mkdir(exist_ok=True, parents=True)
+        with isolated(), self.site(self.playwright.chromium, 1140, 770) as (mac, server):
+            q = mac.locator
+            with patch.object(mobile, "identity", side_effect=[mobile.TailscaleIssue(state)
+                              for state in ("missing", "login", "approval", "offline")]):
+                q("#header-phone").click()
+                expect(q("#phone a")).to_have_attribute("data-open", "https://tailscale.com/download/mac")
+                q("#extra-panel").screenshot(path=QA / "install.png")
+                retry = mac.get_by_role("button", name="Check again")
+                for text in ("Sign in to Tailscale", "Approve this Mac", "Connect this Mac to Tailscale"):
+                    retry.click()
+                    expect(q("#phone .phone-title")).to_have_text(text)
+                    self.assertIsNone(server.phone)
+                    if text == "Sign in to Tailscale":
+                        with patch.object(mobile, "open_tailscale") as launch:
+                            rejected = mac.evaluate("""() => kestir.api('phone',
+                              {action:'open-tailscale',target:'other'}).catch(error=>error.status)""")
+                            self.assertEqual(rejected, 400)
+                            launch.assert_not_called()
+                            with mac.expect_response("**/api/phone"):
+                                mac.get_by_role("button", name="Open Tailscale").click()
+                            launch.assert_called_once_with()
+            retry.click()
+            start = mac.get_by_role("button", name="Start Remote Sessions")
+            expect(start).to_be_visible()
+            self.assertIsNone(server.phone)
+            mac.evaluate("window.kestir.openPhone()")
+            expect(q("#phone")).to_contain_text("public")
+            mac.evaluate("document.documentElement.dataset.theme='light'")
+            expect(q("#chat-phone span")).to_be_visible()
+            self.assertTrue(q(".meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
+            mac.screenshot(path=QA / "guide.png")
+            mac.evaluate("document.documentElement.dataset.theme='dark'")
+            import funnel
+            url = "https://login.tailscale.com/f/funnel?node=example"
+            with patch.object(funnel, "RemotePhone", side_effect=funnel.FunnelPermission(url)):
+                mac.once("dialog", lambda d: d.accept())
+                start.click()
+                expect(q("#phone a")).to_have_attribute("data-open", url)
+                self.assertIsNone(server.phone)
+            mac.once("dialog", lambda d: d.accept())
+            qr = "data:image/png;base64," + test_browser.base64.b64encode(test_browser.PNG).decode()
+            with patch("bridge.url_qr", return_value=qr) as encoder:
+                start.click()
+                expect(q("#phone-qr")).to_be_visible()
+                code = q("#phone-code").inner_text()
+                self.assertTrue(encoder.call_args.args[0] == ORIGIN + "/#" + code)
+                expect(q("#phone .phone-url")).to_have_text(ORIGIN + "/")
+                mac.get_by_role("button", name="New code").click()
+                expect(q("#phone-code")).not_to_have_text(code)
+                fresh = q("#phone-code").inner_text()
+                self.assertTrue(encoder.call_args.args[0] == ORIGIN + "/#" + fresh)
+            q("#extra-panel").screenshot(path=QA / "scan.png", mask=[q("#phone-code"), q("#phone-qr")])
+            phone = self.phone(mac, server, "#" + fresh)
+            try:
+                phone.route("**/api/pair-status", lambda route: route.fulfill(status=401, body="{}"))
+                expect(phone.locator("#pair-help")).to_contain_text("Tap Connect")
+                self.assertTrue(phone.url == ORIGIN + "/")
+                self.assertTrue(phone.locator("#code").input_value() == fresh)
+                self.assertFalse(phone.evaluate("localStorage.length + sessionStorage.length"))
+                self.assertIsNone(server.phone.status().get("verify"))
+                phone.locator("#connect").click()
+                expect(phone.locator("#retry")).to_be_visible()
+                expect(phone.locator("#match")).to_have_count(0)
+                expect(phone.locator("#pair")).to_be_hidden()
+                self.assertFalse(phone.evaluate("!!localStorage.getItem('kestir.remember.v1')"))
+                expect(q("#phone-verify")).to_be_visible()
+                q("#extra-panel").screenshot(path=QA / "approve.png", mask=[q("#phone-verify")])
+                mac.get_by_role("button", name="Deny and turn off").click()
+                expect(start).to_be_visible()
+                self.assertIsNone(server.phone)
+            finally:
+                phone.context.close()
 
     def test_approve_continue_and_hide(self):
         QA.mkdir(exist_ok=True, parents=True)
@@ -65,7 +141,7 @@ class RemoteUI(unittest.TestCase):
             cid = ack["chat_id"]
             mac.evaluate("id=>window.kestir.openChat(id)", cid)
             expect(q("#title")).to_have_text("Review the project plan")
-            q("#show-more").click()
+            q("#header-phone").click()
             start = mac.get_by_role("button", name="Start Remote Sessions")
             expect(start).to_be_visible()
             mac.screenshot(path=QA / "mac-start.png")
@@ -95,6 +171,7 @@ class RemoteUI(unittest.TestCase):
                 self.assertTrue(phone.evaluate("!!localStorage.getItem('kestir.remember.v1')"))
                 phone.evaluate("id=>window.kestir.openChat(id)", cid)
                 expect(p("#chat-phone")).to_be_hidden()
+                expect(p("#header-phone")).to_be_hidden()
                 expect(p("#message")).to_be_visible()
                 expect(p("#header-machine")).to_contain_text("Bypass")
                 expect(p("#rename-title")).to_be_disabled()

@@ -2,9 +2,19 @@
 
 A desktop workspace for **Codex** and **Claude Code** on macOS and Windows. Keep project conversations together, run independent tasks in parallel, inspect what each agent delivered and see which models used your tokens.
 
-[Install on macOS or Windows](INSTALL.md) · [Releases](https://github.com/adamkropacek/kestir-code-community/releases) · [Connect a remote computer](REMOTES.md) · [Pair a phone](MOBILE.md)
+**[Download for Mac](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** · **[Download for Windows](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)** · **[Follow the illustrated tutorial](GETTING_STARTED.md)**
 
-![Token use by day, provider and model in KESTIR CODE, with sample data](docs/analytics.png)
+## Start with one account
+
+1. **Open the app.** On an Apple silicon Mac with macOS 13 or later, unzip and drag KESTIR CODE to Applications. On Windows x64, choose **Extract All** and open **KESTIR CODE.exe**. Both downloads include Python and start the local service for you.
+2. **Choose Codex or Claude Code.** Click **Install** if needed, then **Sign in**. Follow the provider’s instructions and return to KESTIR CODE.
+3. **Start a chat.** Choose **Use Codex** or **Use Claude**, then **Try this prompt**. Review the read-only draft and press Enter to send it.
+
+You can reopen the walkthrough from **More > Getting started**. Your provider’s pricing and account limits apply. Chats are stored locally. Requests go to the provider you select.
+
+[Installation and security warnings](INSTALL.md) · [Checksums and releases](https://github.com/adamkropacek/kestir-code-community/releases) · [Connect a phone](MOBILE.md) · [Add a remote computer](REMOTES.md)
+
+The Mac app is ad hoc signed without Apple notarization. The Windows app is unsigned and needs WebView2. For upgrades, [back up your data](INSTALL.md#upgrade-restore-or-uninstall) and check existing phone access and scheduled work.
 
 ## What you can do today
 
@@ -15,19 +25,9 @@ A desktop workspace for **Codex** and **Claude Code** on macOS and Windows. Keep
 - **Keep outputs with the chat.** Preview files, zoom into images and create Markdown pages, Word documents, presentations, spreadsheets and local HTML sites. Use scheduled tasks for recurring work.
 - **Work from another device.** On macOS, connect an optional Windows PC or Linux server over SSH with host key verification. A separate pairing flow gives a phone access to shared chats. No remote destination is included.
 
-## Getting started
-
-Install and sign in to [Codex CLI](https://developers.openai.com/codex/cli/) or [Claude Code](https://code.claude.com/docs/en/setup). You supply your own account. KESTIR CODE runs the installed CLI and stores conversation history in a local SQLite database. Provider requests still leave your computer.
-
-| Platform | Installation |
-| --- | --- |
-| macOS 13 or later, Apple silicon | [Download the Mac build](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.29/KESTIR-CODE-mac-arm64-1.0.29.zip) and follow the [Python and first-launch instructions](INSTALL.md#macos-13-or-later). |
-| macOS 13 or later, Intel or Apple silicon | [Build locally with Swift, Python and Rust](INSTALL.md#build-from-source-on-macos). |
-| Windows x64 | [Build and install with PowerShell](INSTALL.md#windows-x64). The build downloads and verifies embedded Python and the WebView2 SDK. |
-
-An earlier installation may share the same data folder. Back it up and review phone access, pending work and scheduled tasks before switching builds. See [security and data handling](SECURITY.md).
-
 ## How to read Analytics
+
+![Token use by day, provider and model with sample data](docs/analytics.png)
 
 The chart counts user messages once, including follow-ups. A single model run can answer several messages. Input and output totals use the usage reported by the provider for that run. Cached tokens already included by a provider are counted once. Inherited branch history is excluded from duplicate counts.
 

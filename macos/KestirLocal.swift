@@ -126,13 +126,14 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                   self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             guard !event.isARepeat, let origin = self.origin, self.browser.url == origin,
                   self.server.isRunning, !self.quitting else { return nil }
-            if self.window.firstResponder === self.browser, self.browser.inputContext != nil {
-                // In editable content WebKit must let the input method cancel composition first.
+            if !self.dictation.isActive, self.window.firstResponder === self.browser,
+               self.browser.inputContext?.client.hasMarkedText() == true {
+                // Only an actual marked-text composition has priority over the visible layer.
                 self.forwardedEscapes.add(event)
                 self.browser.keyDown(with: event)
             } else {
                 // The main frame owns the panels even if focus is in a sandboxed preview.
-                self.browser.callAsyncJavaScript("window.kestir?.escape?.()", arguments: [:],
+                self.browser.callAsyncJavaScript("return window.kestir?.escape?.()", arguments: [:],
                                                  in: nil, in: .page, completionHandler: nil)
             }
             return nil
@@ -612,6 +613,15 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        // AppKit briefly transfers focus to an attached picker or confirmation sheet.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.window.isKeyWindow, self.window.attachedSheet == nil else { return }
+            self.dictation.finishIfRecording()
+        }
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        // Leaving the app must still stop the microphone, even with a sheet open.
         dictation.finishIfRecording()
     }
 
@@ -651,7 +661,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             NSApp.reply(toApplicationShouldTerminate: true)
         } else {
             if code == 69 {
-                fail("Install Python 3.11 or later from python.org or Homebrew, then reopen KESTIR CODE.")
+                fail("Reinstall the Mac download with Python included. For a source build, install Python 3.11 or later, then reopen KESTIR CODE.")
                 return
             }
             fail(code == 73 ? "The local chat database is already in use." : "The local chat service stopped unexpectedly.")

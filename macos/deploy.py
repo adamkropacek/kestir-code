@@ -41,7 +41,7 @@ def bundle_info(app):
 def inspect(app):
     require(app.resolve(strict=True) == app, "Unexpected bundle path")
     info = bundle_info(app)
-    require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleExecutable"] == "KestirLocal"
+    require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleExecutable"] in {"KESTIR CODE", "KestirLocal"}
             and info["CFBundlePackageType"] == "APPL", "Expected KESTIR CODE")
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True)
     h = hashlib.sha256()
@@ -52,13 +52,14 @@ def inspect(app):
     return int(info["CFBundleVersion"]), h.hexdigest()
 
 
-def package(app, output):
+def package(app, output, *, standalone=False):
     """Keep the build output as a single ZIP, even for an explicit QA directory."""
     expected = inspect(app)
     output.mkdir(mode=0o700, parents=True, exist_ok=True)
     version = bundle_info(app)["CFBundleShortVersionString"]
     require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version), "Invalid bundle version")
-    target = output / f"KESTIR-CODE-mac-{version}.zip"
+    platform = "mac-arm64" if standalone else "mac"
+    target = output / f"KESTIR-CODE-{platform}-{version}.zip"
     require(not target.is_symlink(), "Unexpected ZIP link")
     with tempfile.TemporaryDirectory(prefix=".package-", dir=output) as temp:
         temp = Path(temp)
@@ -66,6 +67,9 @@ def package(app, output):
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", app, candidate], check=True)
         subprocess.run(["/usr/bin/ditto", "-x", "-k", candidate, temp], check=True)
         require(inspect(temp / APP.name) == expected, "ZIP verification failed")
+        if standalone:
+            from standalone import check_runtime
+            check_runtime(temp / APP.name / "Contents/Resources", temp)
         os.replace(candidate, target)
     return target
 
@@ -79,7 +83,7 @@ def rename(src, dst, flags):
 
 
 def check_idle():
-    result = subprocess.run(["/usr/bin/pgrep", "-ax", "KestirLocal"], stdout=subprocess.DEVNULL)
+    result = subprocess.run(["/usr/bin/pgrep", "-ax", "(KESTIR CODE|KestirLocal)"], stdout=subprocess.DEVNULL)
     require(result.returncode == 1, "KESTIR CODE is open. Finish the queue and quit before updating.")
 
 
@@ -141,7 +145,10 @@ def main():
     action.add_argument("--restore", type=Path)
     action.add_argument("--package", type=Path)
     parser.add_argument("--updates", action="store_true", help="Link this checkout for in-app updates with --install")
+    parser.add_argument("--standalone", action="store_true", help="Bundle Python in an Apple silicon ZIP")
     args = parser.parse_args()
+    if args.standalone and (not args.package or os.uname().machine != "arm64"):
+        parser.error("--standalone requires --package on Apple silicon")
     if args.updates and not args.install:
         parser.error("--updates requires --install")
     if args.restore:
@@ -171,7 +178,8 @@ def main():
                     return
                 info = plistlib.loads((CORE / 'macos/Info.plist').read_bytes())
                 env['KESTIR_BUILD_NUMBER'] = str(max(old[0]+1, int(info['CFBundleVersion'])))
-        subprocess.run(["/bin/bash", CORE / "macos/assemble.sh", source], check=True,
+        options = ["--standalone"] if args.standalone else []
+        subprocess.run(["/bin/bash", CORE / "macos/assemble.sh", source, *options], check=True,
                        stdout=sys.stderr, env=env)
         require(fingerprint(CORE) == before, "Sources changed while building. Retry.")
         new = inspect(source)
@@ -196,7 +204,7 @@ def main():
         elif args.install:
             print(install(source, expected=(current, old, new)))
         else:
-            print(package(source, args.package.resolve()))
+            print(package(source, args.package.resolve(), standalone=args.standalone))
 
 
 if __name__ == "__main__":

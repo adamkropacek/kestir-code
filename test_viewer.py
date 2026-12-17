@@ -22,6 +22,66 @@ class Viewer(unittest.TestCase):
     def test_chromium(self):
         self.check(self.playwright.chromium)
 
+    def test_backdrop_and_escape_while_dictating(self):
+        for engine in (self.playwright.webkit, self.playwright.chromium):
+            with self.subTest(engine=engine.name), self.site(engine, 1280, 800) as (page, server):
+                page.add_init_script("""Object.defineProperty(window,'webkit',{value:{messageHandlers:{
+                    dictate:{postMessage(){
+                        window.micClicks=(window.micClicks || 0)+1;
+                        kestirDictation({state:'recording'});
+                    }}
+                }}})""")
+                page.reload()
+                q = page.locator
+                q('#file').set_input_files(str(test_browser.HERE / 'brand@2x.png'))
+                thumbnail = q('.shot img')
+                expect(thumbnail).to_be_visible()
+                q('#message').fill('Before')
+                q('#dictate').click()
+                expect(q('#dictate')).to_have_attribute('aria-pressed', 'true')
+                q('#show-files').click()
+                panel = q('#extra-panel')
+                expect(panel).to_be_visible()
+                thumbnail.click()
+                dialog = q('#image-viewer')
+                stage = q('.viewer-stage')
+                expect(dialog).to_be_visible()
+                q('.viewer-stage img').click()
+                q('[aria-label="Zoom in"]').click()
+                expect(q('.viewer-scale')).to_have_text('125%')
+                x, y = stage.bounding_box()['x']+32, stage.bounding_box()['y']+40
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x+55, y, steps=4)
+                page.mouse.move(x, y, steps=4)
+                page.mouse.up()
+                expect(dialog).to_be_visible()
+                page.mouse.click(x, y)
+                expect(dialog).to_have_count(0)
+                expect(panel).to_be_visible()
+                expect(thumbnail).to_be_focused()
+                thumbnail.click()
+                self.assertIs(page.evaluate('kestir.escape()'), True)
+                expect(dialog).to_have_count(0)
+                expect(panel).to_be_visible()
+                q('#usage [data-provider=codex]').click()
+                expect(q('#account-details')).to_be_visible()
+                page.keyboard.press('Escape')
+                expect(q('#account-details')).to_be_hidden()
+                expect(panel).to_be_visible()
+                self.assertIs(page.evaluate('kestir.escape()'), True)
+                expect(panel).to_be_hidden()
+                q('#message').focus()
+                self.assertIs(page.evaluate('kestir.escape()'), False)
+                page.keyboard.press('Escape')
+                expect(q('#message')).to_be_focused()
+                expect(q('#dictate')).to_have_attribute('aria-pressed', 'true')
+                self.assertEqual(page.evaluate('window.micClicks'), 1)
+                page.evaluate("kestirDictation({state:'done',text:'after'})")
+                expect(q('#message')).to_have_value('Before after')
+                expect(thumbnail).to_be_visible()
+                self.assertFalse(self.calls)
+
     def check(self, engine):
         with self.site(engine, 1280, 800, previews=True) as (page, server):
             self.enterContext(patch.dict(os.environ, HOME=str(self.root.resolve())))

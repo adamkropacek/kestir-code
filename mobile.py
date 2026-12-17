@@ -46,21 +46,43 @@ def transcribe(pcm):
     return {"text": text.strip()}
 
 
+def open_tailscale():
+    """Launch only the installed Mac application on an explicit desktop request."""
+    try:
+        subprocess.run(["/usr/bin/open", "/Applications/Tailscale.app"], check=True, timeout=5,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise core.Problem(503, "Open Tailscale from Applications, then check again.") from None
+
+
+class TailscaleIssue(RuntimeError):
+    def __init__(self, state):
+        super().__init__("Connect this Mac to Tailscale first.")
+        self.state = state
+
+
 def identity():
-    """Only invoked by the local enable action. Do not retain the raw user record."""
+    """Only invoked by a local check or enable action. Never return the raw user record."""
     try:
         data = json.loads(subprocess.check_output(
             [TS, "status", "--json"], timeout=8, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env={"HOME": str(Path.home()), "TAILSCALE_BE_CLI": "1", "PATH": "/usr/bin:/bin"}))
+        state = data.get("BackendState")
+        if state in ("NeedsLogin", "NoState"):
+            raise TailscaleIssue("login")
+        if state == "NeedsMachineAuth":
+            raise TailscaleIssue("approval")
         machine = data["Self"]
         user = data["User"][str(machine["UserID"])]["LoginName"]
         dns = machine["DNSName"].lower().rstrip(".")
         if (data["BackendState"] == "Running" and machine.get("Online", True) and user.strip()
                 and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net", dns) and len(dns) < 244):
             return hashlib.sha256(user.encode()).digest(), "https://" + dns + ":9443"
+    except FileNotFoundError:
+        raise TailscaleIssue("missing") from None
     except (OSError, ValueError, KeyError, AttributeError, TypeError, subprocess.SubprocessError):
         pass
-    raise RuntimeError("Connect this Mac to Tailscale first.")
+    raise TailscaleIssue("offline")
 
 
 class Access:
@@ -106,16 +128,16 @@ class Access:
         with self.lock:
             self.expire()
             if self.attempts >= MAX_ATTEMPTS:
-                raise core.Problem(429, "Too many attempts. Choose New code on your Mac in Phone access.")
+                raise core.Problem(429, "Too many attempts. Open Connect phone on your Mac to start again.")
             if not self.enabled or self.code is None:
-                raise core.Problem(403, "Choose New code on your Mac in Phone access.")
+                raise core.Problem(403, "Open Connect phone on your Mac to get a new code.")
             value = body.get("code")
             if (set(body) != {"code"} or not isinstance(value, str) or not re.fullmatch("[0-9]{8}", value)
                     or not hmac.compare_digest(self.code, value)):
                 self.attempts += 1
                 if self.attempts >= MAX_ATTEMPTS:
                     self.code = None
-                    raise core.Problem(429, "Too many attempts. Choose New code on your Mac in Phone access.")
+                    raise core.Problem(429, "Too many attempts. Open Connect phone on your Mac to start again.")
                 raise core.Problem(403, "Check the code on the Mac.")
             self.code = None
             key = secrets.token_urlsafe(32)
@@ -134,7 +156,7 @@ class Access:
 
 def mobile_chat(record, grant=None):
     # Allowlist fields so new desktop features cannot silently expand mobile access.
-    public = ("id", "archived", "pinned", "pin_rank", "source_seen", "last_sent_at", "earlier_count", "title", "provider", "updated_at", "group", "color", "effort", "parent_id",
+    public = ("id", "archived", "pinned", "pin_rank", "source_seen", "last_sent_at", "last_finished_at", "earlier_count", "title", "provider", "updated_at", "group", "color", "effort", "parent_id",
               "parent_request_id", "status", "active_request_id", "active_effort", "active_provider", "queued_count",
               "active_created_at", "active_started_at")
     item = {key: record[key] for key in public if key in record}
@@ -303,7 +325,7 @@ def chat_route(chat, path, body, remote=None):
     raise core.Problem(404, "Not available on this phone.")
 
 
-# The install page and chat share an origin and start URL. Only the Mac sees the code.
+# Neither the install manifest nor the saved start URL contains a pairing code.
 MANIFEST = {"id": "/", "name": "KESTIR CODE", "short_name": "KESTIR CODE",
             "start_url": "/", "scope": "/", "display": "standalone", "orientation": "portrait",
             "background_color": "#0d0d0d", "theme_color": "#0d0d0d",
@@ -363,7 +385,9 @@ button:disabled{opacity:.5}
 label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;line-height:1.35}
 #remember{accent-color:var(--focus);width:18px;height:18px;margin:0;flex:none}
 #result{font-size:14px;min-height:2.9em;margin:10px 0 0;color:var(--error)}
-#install{padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+#install{font-size:14px;padding-top:16px;border-top:1px solid var(--line)}
+#result:empty{min-height:0;margin-bottom:18px}
+#retry{margin-top:14px}
 #install strong{font-weight:550;color:var(--ink)}
 #match{display:block;color:var(--ink);font:600 30px/1.5 ui-monospace,Menlo,monospace;letter-spacing:.13em;margin:16px 0}
 #result:has(#match){color:var(--dim);font-size:16px}
@@ -372,19 +396,29 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
 </style></head><body><main>
 <div class="brand"><img src="/brand@2x.png" width="32" height="32" alt="">KESTIR CODE</div>
 <h1>Connect to your Mac</h1>
-<p id="install">To hide browser bars, choose <strong>Share &gt; Add to Home Screen</strong> in Chrome. Open KESTIR CODE from the icon first.</p>
-<p id="pair-help">Enter the 8-digit code from <strong>More &gt; Phone access</strong> on your Mac.</p>
+<p id="pair-help">Enter the 8-digit code shown in <strong>Connect phone</strong> on your Mac.</p>
 <form id="pair">
 <input id="code" aria-label="8-digit code" inputmode="numeric" autocomplete="one-time-code" enterkeyhint="go"
        pattern="[0-9]{8}" maxlength="8" placeholder="00000000" required>
 <label><input type="checkbox" id="remember">Remember this phone for up to 12 hours</label>
 <button id="connect" type="submit">Connect</button></form>
 <p id="result" role="status"></p>
+<button type="button" id="retry" hidden>Try again</button>
+<p id="install">Want a Home Screen icon? Choose <strong>Add to Home Screen</strong> in your browser’s Share menu. Open the icon and enter the code from your Mac.</p>
 </main><script>
 (() => {
   const field=document.querySelector('#code'), note=document.querySelector('#result');
   const button=document.querySelector('#connect'), key='kestir.phone.v1', savedKey='kestir.remember.v1';
-  const remember=document.querySelector('#remember');
+  const remember=document.querySelector('#remember'), retry=document.querySelector('#retry');
+  retry.onclick=()=>location.reload();
+  if (location.hash) {
+    const fragment=location.hash.slice(1);
+    history.replaceState(null,'',location.pathname);
+    if(remember.hasAttribute('data-remote') && /^[0-9]{8}$/.test(fragment)){
+      field.value=fragment;
+      document.querySelector('#pair-help').textContent='Tap Connect, then compare the numbers on your phone and Mac.';
+    }
+  }
   if (navigator.standalone) document.querySelector('#install').hidden=true;
   const options={credentials:'omit',cache:'no-store',redirect:'error'};
   function clearSaved(token) {
@@ -398,7 +432,7 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
       const response=await fetch('/app',{...options,headers:{'X-Kestir-Phone':token}});
       if(response.status===401){
         sessionStorage.removeItem(key); clearSaved(token);
-        note.textContent='On your Mac, choose New code in Phone access.'; return;
+        failed(); return;
       }
       if(!response.ok) throw Error();
       const html=await response.text();
@@ -406,12 +440,21 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
       document.open(); document.write(html); document.close();
     } finally {button.disabled=false}
   }
-  function failed(){note.textContent='Cannot reach your Mac. Check Tailscale, then reload this page.'}
+  function failed(){
+    if(!note.isConnected)return;
+    document.querySelector('#pair').hidden=true;
+    document.querySelector('#install').hidden=true;
+    document.querySelector('h1').textContent='Connection interrupted';
+    document.querySelector('#pair-help').textContent='Open Connect phone on your Mac. If access ended, start again and scan the new QR code.';
+    note.replaceChildren();
+    retry.hidden=false;
+  }
   field.oninput=()=>{field.value=field.value.replace(/[^0-9]/g,''); note.textContent=''};
   document.querySelector('#pair').onsubmit=async event=>{
     event.preventDefault();
     if(button.disabled)return;
     button.disabled=true; note.textContent='';
+    if(remember.hasAttribute('data-remote'))document.querySelector('#pair-help').textContent='Enter the 8-digit code shown in Connect phone on your Mac.';
     const persistent=remember.checked && remember.hasAttribute('data-remote');
     if(persistent){
       try {localStorage.setItem(savedKey+'.test','1'); localStorage.removeItem(savedKey+'.test')}
@@ -431,7 +474,7 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
         document.querySelector('#pair-help').textContent='Only approve if both devices show the same number.';
         const match=document.createElement('strong');
         match.id='match'; match.textContent=data.verify;
-        note.replaceChildren(match,'Waiting for approval in Remote Sessions…');
+        note.replaceChildren(match,'Waiting for approval on your Mac…');
         const deadline=Date.now()+125000;
         for(;;){
           if(Date.now()>deadline)throw Error();
@@ -456,13 +499,13 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
     if(!saved || !(saved.expires_at>Date.now() || (saved.expires_at===null && remember.hasAttribute('data-remote')))) {clearSaved(); saved=null}
   } catch {remember.checked=false;remember.disabled=true}
   const existing=saved?.key || sessionStorage.getItem(key);
-  if(existing){
+  if(existing && !field.value){
     document.querySelector('#pair').hidden=true;
     document.querySelector('#install').hidden=true;
     const hint=document.querySelector('#pair-help'), previous=hint.textContent;
     hint.textContent='Opening your chats…';
     enter(existing).catch(failed).finally(()=>{
-      if(hint.isConnected){
+      if(hint.isConnected && retry.hidden){
         hint.textContent=previous;
         document.querySelector('#pair').hidden=false;
         document.querySelector('#install').hidden=!!navigator.standalone;
@@ -476,10 +519,7 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
 REMOTE_LOGIN = (LOGIN.replace(b"Connect to your Mac", b"Remote Sessions")
                 .replace(b'id="remember">Remember this phone for up to 12 hours',
                          b'id="remember" data-remote checked>Remember this phone until disconnected')
-                .replace(b"More &gt; Phone access", b"More &gt; Remote Sessions")
-                .replace(b"Check Tailscale, then reload this page.",
-                         b"Check Remote Sessions on your Mac, then reload this page.")
-                .replace(b"New code in Phone access", b"New code in Remote Sessions"))
+                .replace(b"on your Mac.</p>", b"on your Mac. Then compare the numbers on both screens.</p>"))
 
 
 PHONE = META + """<style>
@@ -584,7 +624,7 @@ body.typing #main header{height:44px;min-height:44px}
 
 def app_html(*, remote=False):
     page = core.INDEX.read_text(encoding="utf-8")
-    for script in ("schedules.js", "permission.js", "insights.js", "overview.js", "viewer.js"):
+    for script in ("starter.js", "schedules.js", "permission.js", "insights.js", "overview.js", "viewer.js"):
         page = page.replace(f'<script src="/{script}"></script>', '')
     if remote:
         # Keep the application scripts behind the pairing check. Script tags

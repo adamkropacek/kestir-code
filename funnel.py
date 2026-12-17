@@ -1,5 +1,6 @@
 """Public HTTPS for one opt-in Remote Sessions listener. Never forward the desktop."""
 from pathlib import Path
+import re
 import select
 import subprocess
 import sys
@@ -37,6 +38,21 @@ def matches(data, host, target):
     return False
 
 
+class FunnelPermission(RuntimeError):
+    def __init__(self, url):
+        super().__init__("Tailscale requires permission for Funnel.")
+        self.url = url
+
+
+def _read_permission(process):
+    # Keep draining the CLI pipe. Only pass through a complete, known activation
+    # link. Never echo the rest of the output, which can include network details.
+    with process.stdout as stream:
+        while line := stream.readline(4096):
+            if re.fullmatch(rb"https://login[.]tailscale[.]com/f/funnel[?]node=[A-Za-z0-9_-]{1,128}", line.strip()):
+                process.permission_url = line.strip().decode("ascii")
+
+
 def supervise(port, parent):
     # The pipe closes even if the Python application server crashes. Foreground
     # Funnel removes its own mapping when the CLI disconnects from tailscaled.
@@ -44,8 +60,8 @@ def supervise(port, parent):
         raise ValueError("Invalid local port")
     target = f"http://127.0.0.1:{port}"
     with subprocess.Popen([mobile.TS, "funnel", "--https=10000", target],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, env=bridge.ENV) as child:
+                          stdin=subprocess.DEVNULL, stdout=None,
+                          stderr=subprocess.STDOUT, env=bridge.ENV) as child:
         try:
             while child.poll() is None:
                 if select.select([parent], [], [], .25)[0]:
@@ -61,9 +77,11 @@ def supervise(port, parent):
 
 def launch(port):
     child = subprocess.Popen([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--supervise"],
-                             env=bridge.ENV, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             env=bridge.ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, start_new_session=True)
     try:
+        child.permission_url = None
+        threading.Thread(target=_read_permission, args=(child,), daemon=True).start()
         child.stdin.write(f"{port}\n".encode("ascii"))
         child.stdin.flush()
     except BaseException:
@@ -88,11 +106,15 @@ class RemotePhone:
             self.child = launch(port)
             deadline = time.monotonic() + 7
             while self.child.poll() is None and time.monotonic() < deadline:
+                if isinstance(self.child.permission_url, str):
+                    raise FunnelPermission(self.child.permission_url)
                 if matches(bridge.mapping(), host, f"http://127.0.0.1:{port}"):
-                    self.qr = bridge.url_qr(url)
+                    self.qr = None
                     threading.Thread(target=self._watch, daemon=True).start()
                     return
                 time.sleep(.2)
+            if isinstance(self.child.permission_url, str):
+                raise FunnelPermission(self.child.permission_url)
             raise RuntimeError("Funnel did not start.")
         except BaseException:
             self.close()
@@ -106,12 +128,20 @@ class RemotePhone:
 
     def status(self):
         result = self.local.status()
-        if self.qr and result.get("code"):
-            result["qr"] = self.qr
+        # Only the Mac sees this image. Never put a code in the displayed address,
+        # request path, command line or the private-network QR.
+        if result.get("code"):
+            if self.qr is None:
+                self.qr = bridge.url_qr(result["url"] + "#" + result["code"]) or ""
+            if self.qr:
+                result["qr"] = self.qr
+        else:
+            self.qr = None
         return result
 
     def renew(self):
         self.local.http.access.renew()
+        self.qr = None
 
     def close(self):
         with self.lock:

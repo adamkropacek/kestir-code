@@ -1,22 +1,30 @@
 # Security and privacy
 
-KESTIR CODE starts a loopback service on a random port and opens it in a native webview. A desktop session credential is passed privately to the native host. Do not share that credential or forward this service to the internet.
+Start a new chat in **Read-only** and choose a folder you trust. Your chat history stays in a local database, but sending a message can share your prompt, earlier turns, attachments and files the assistant reads with the selected provider. The provider's retention and billing terms apply.
 
-## Before your first prompt
+## Before opening the app
 
-- Install the provider CLI yourself and sign in under your own operating system account. A provider can receive your prompt, earlier turns, attachments and files its tools read. Its own retention and billing terms apply.
-- Check the folder and permission selector. A fresh chat starts in **Read-only**. **Workspace write** can change files. **Bypass permission** can run commands and change files outside the selected folder without asking. Enforcement depends on the selected CLI, operating system and destination.
-- Review commands suggested by untrusted repositories, documents or websites. Avoid opening sensitive projects under an account with unnecessary access. Review scheduled work and stop unused tasks.
-- The [data folder](INSTALL.md#upgrade-restore-or-uninstall) stores local chat history, drafts, settings, usage measurements and public subagent results. The database can contain sensitive text. The app does not separately encrypt the database. Protect the operating system account, storage and backups. Removing the app leaves the data folder and files created in projects in place.
+[Check the ZIP's SHA-256](INSTALL.md#check-the-download) against the release. This detects a mismatched download. Someone who could replace both the ZIP and its checksum could also make them match. The Mac app is ad hoc signed without Apple notarization. The Windows executable is unsigned.
 
-## Optional network features
+## Accounts and permissions
 
-[SSH destinations](REMOTES.md) start unconfigured. Adding a host allows checks and, when selected, requests to that computer. Review the destination, account and host key. Remote prompts can include history and attachments.
+- **Install** downloads the selected provider's tool and checks its SHA-256 against a value in [provider_setup.py](provider_setup.py) before placing it in the app's `Providers` folder. A compatible user installation takes priority.
+- **Sign in** opens the provider's login flow. Enter credentials only in the provider's own flow. The guide checks the local tool's sign-in status without submitting a model prompt. It does not display raw account details or authentication output.
+- **Read-only** is for inspection. **Workspace write** allows changes in the selected folder. **Bypass permission** can run commands and modify files outside that folder without asking. Enforcement depends on the provider, operating system and destination.
+- Review instructions in unfamiliar repositories, documents and websites before acting on them. Check the destination, folder and permission of an existing chat before resuming it. Pause scheduled tasks you no longer want to run.
 
-[Phone access](MOBILE.md) has its own limited interface. A paired phone can control shared chats under their saved permissions. The public connection option exposes a pairing page through Tailscale Funnel. Review visibility before enabling it. A remembered pairing can reconnect after restart.
+## What stays on your computer
 
-Source updates are optional. An enabled source update builds the trusted Git checkout locally. Inspect upstream changes before applying them. The downloadable Mac build uses a local ad hoc signature and has no Apple notarization. Verify the archive checksum against the release.
+The [data folder](INSTALL.md#upgrade-restore-or-uninstall) can contain chat history, drafts, settings, attachments, usage measurements, scheduled work and subagent results. The app does not separately encrypt its database. Protect your operating system account, storage and backups. Removing the app leaves this folder and your project files in place.
 
-## Reporting problems
+The desktop interface connects to a service bound to the local computer on a random port. A private session credential grants access. Never share that credential or expose the desktop service through a tunnel or port forward.
 
-Do not post real prompts, raw logs, database files, cookies, account identifiers, pairing codes, local paths or hostnames in public issues. Replace them with a minimal synthetic example. For a security defect, use GitHub's private vulnerability reporting option under **Security** if available. Keep sensitive details out of public discussions.
+## Optional connections
+
+- **[Phone access](MOBILE.md)** is available on Mac. Before pairing, clear **Share this chat** below the message box for any conversation you want to keep off the phone. Chats are shared by default. Remote Sessions uses Tailscale Funnel to expose a public pairing page. Approve only a matching number you requested. A paired phone can control shared chats under their saved permissions, including Bypass and remote destinations. A remembered pairing can reconnect after restart. Use **Disable access** to revoke access.
+- **[Other computers](REMOTES.md)** use SSH from the Mac. Check the remote account and host key. Prompts, relevant history and attachments travel to the selected host, where the provider runs. Changing that destination can affect existing chats and scheduled work.
+- **[Source updates](DEVELOPMENT.md#optional-updates-from-git)** are opt-in. Applying one builds and runs code from the linked checkout. Review upstream changes and keep the checkout under your control.
+
+## Report a security issue
+
+Use the repository's private vulnerability reporting option under **Security** if available. Keep sensitive details out of public issues. Share a small synthetic example and the affected app version. Omit real prompts, raw logs, databases, cookies, account identifiers, pairing codes, local paths and hostnames.

@@ -76,7 +76,7 @@ img[data-preview] {cursor:zoom-in}
     bar.append(button);
     return button;
   }
-  let opener, gallery = [], index = 0, scale = 1, fitting = true, drag, sheet;
+  let opener, gallery = [], index = 0, scale = 1, fitting = true, drag, sheet, backdropPress;
   const prev = control('Previous image',()=>select(index-1),'prev');
   const position = make('span','viewer-position');
   bar.append(position);
@@ -112,7 +112,7 @@ img[data-preview] {cursor:zoom-in}
     }
     picture.removeAttribute('src');
     gallery = [];
-    drag = null;
+    drag = backdropPress = null;
     stage.classList.remove('panning');
     opener?.focus({preventScroll:true});
     opener = null;
@@ -195,6 +195,12 @@ img[data-preview] {cursor:zoom-in}
   }
   stage.addEventListener('click',event=>{
     if (sheet && event.target.closest('a[data-open]')) queueMicrotask(dismiss);
+    // Pointer capture can retarget an image click or the end of a pan to the stage.
+    const start = backdropPress;
+    backdropPress = null;
+    if (!sheet && start && event.button===0 && event.target===stage &&
+        Math.hypot(event.clientX-start.x,event.clientY-start.y)<=4 &&
+        document.elementFromPoint(event.clientX,event.clientY)===stage) dismiss();
   });
   function open(image) {
     if (!image.naturalWidth || dialog.open) return;
@@ -236,19 +242,23 @@ img[data-preview] {cursor:zoom-in}
     zoom(scale*Math.exp(-event.deltaY*.01),event.clientX,event.clientY);
   };
   let initialScale;
-  stage.addEventListener('gesturestart',event=>{event.preventDefault(); initialScale=scale});
+  stage.addEventListener('gesturestart',event=>{event.preventDefault(); backdropPress=null; initialScale=scale});
   stage.addEventListener('gesturechange',event=>{
     event.preventDefault();
     zoom(initialScale*event.scale,event.clientX,event.clientY);
   });
   picture.ondblclick = event=>zoom(fitting ? Math.max(1,scale*2) : null,event.clientX,event.clientY);
   stage.onpointerdown = event=>{
+    backdropPress = !sheet && event.isPrimary && event.button===0 && event.target===stage
+      ? {x:event.clientX,y:event.clientY} : null;
     if (sheet || event.button!==0 || !stage.classList.contains('can-pan')) return;
     drag = {x:event.clientX+stage.scrollLeft,y:event.clientY+stage.scrollTop};
     stage.setPointerCapture(event.pointerId);
     stage.classList.add('panning');
   };
+  stage.onpointercancel = ()=>{backdropPress=null};
   stage.onpointermove = event=>{
+    if (backdropPress && Math.hypot(event.clientX-backdropPress.x,event.clientY-backdropPress.y)>4) backdropPress=null;
     if (!drag || !stage.hasPointerCapture(event.pointerId)) return;
     stage.scrollLeft = drag.x-event.clientX;
     stage.scrollTop = drag.y-event.clientY;

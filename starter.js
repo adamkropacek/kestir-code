@@ -1,0 +1,296 @@
+// Desktop-only guide. No provider, network exposure or example request starts on its own.
+(() => {
+'use strict';
+if (location.protocol==='https:') return;
+const app=window.kestir, get=id=>document.getElementById(id);
+const names={codex:'Codex',claude:'Claude Code'};
+const help={codex:'https://developers.openai.com/codex/cli/',claude:'https://code.claude.com/docs/en/setup'};
+const styles=node('style');
+styles.textContent=`
+#starter {width:min(496px,calc(100vw - 28px)); max-height:calc(100dvh - 32px); padding:26px 28px 22px; background:var(--panel-bg,var(--bg)); border-color:var(--divider,var(--line)); font-size:14px; overflow:auto; overscroll-behavior:contain}
+#starter::backdrop {background:#0007}
+#starter h2 {margin:2px 30px 8px 0; font-size:23px; line-height:1.2; letter-spacing:-.65px; font-weight:600; outline:none}
+#starter .g-close {position:absolute; right:12px; top:12px; padding:0}
+#starter p {margin:6px 0 16px; line-height:1.48}
+#starter button {min-height:34px}
+#starter button:disabled {opacity:.65}
+#starter a {color:var(--ink); text-underline-offset:3px; font-size:13px}
+#starter .g-row {display:flex; align-items:center; gap:12px; padding:14px 0; border-top:1px solid var(--line); text-align:left; width:100%; min-width:0}
+#starter .g-row>svg {width:23px;height:23px}
+#starter .g-row>span {flex:1; min-width:0; font-size:14px; font-weight:550; line-height:20px}
+#starter small {display:block; font-size:13px; line-height:18px; font-weight:400; color:var(--dim); overflow-wrap:anywhere}
+#starter .g-ready small {color:var(--accent)}
+#starter .g-row button:not(.primary),#starter .g-subtle {background:var(--hover); border-radius:9px}
+#starter .g-options {display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
+#starter .g-note + details {margin-top:14px}
+#starter select {min-height:37px}
+#starter .g-footer {display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; margin-top:14px}
+#starter .g-footer>:first-child {margin-left:-9px; color:var(--dim)}
+#starter .g-footer>:last-child:not(:first-child) {margin-left:auto}
+#starter .g-note {color:var(--dim); font-size:13px; line-height:1.5; margin:4px 0 0}
+#starter .g-error {color:var(--error); margin:9px 0; font-size:13px}
+#starter .g-example {padding:13px 15px; border-radius:12px; background:var(--bg); border:1px solid var(--line); margin-bottom:13px; line-height:1.55}
+#starter .g-example button {margin:10px 0 0 auto}
+#starter details {border-block-start:1px solid var(--line); padding:11px 0; line-height:1.45}
+#starter summary {cursor:pointer; font-weight:500; font-size:14px}
+#starter details p {font-size:13px; margin:7px 0 1px}
+#starter .g-form {display:flex; gap:10px}
+#starter .g-form label:first-child {flex:1;min-width:0}
+#starter .g-form label:last-child {width:90px}
+#starter input,#starter select {border:1px solid var(--line); background:var(--bg); color:var(--ink); border-radius:8px; padding:9px; margin-top:5px; width:100%}
+#starter progress {display:block; width:100%; height:5px; accent-color:var(--accent); margin:10px 0}
+@media (max-width:460px) {
+  #starter {padding:22px 18px 14px}
+  #starter .g-row {gap:8px}
+  #starter .g-row button {padding:7px 9px}
+  #starter .g-row>svg {width:19px;height:19px}
+}`;
+document.head.append(styles);
+const guide=node('dialog');
+guide.id='starter';
+guide.setAttribute('aria-labelledby','starter-title');
+document.body.append(guide);
+function button(label,fn,cls='') {
+  const b=node('button',cls,label);
+  b.type='button'; b.onclick=fn;
+  return b;
+}
+function link(label,url) {
+  const a=node('a','',label);
+  a.href=a.dataset.open=url; a.target='_blank'; a.rel='noopener noreferrer';
+  return a;
+}
+function foot(...items) {
+  const f=node('div','g-footer'); f.append(...items);guide.append(f);
+}
+function tip(title,text) {
+  const item=node('details');
+  item.append(node('summary','',title),node('p','',text));guide.append(item);
+}
+let page='', generation=0, follow='', watch, state={}, choice='', first=false, pending='';
+function stopWatching() {clearTimeout(watch);follow=''}
+function show(view,title,description) {
+  page=view;
+  generation++;
+  const h=node('h2','',title); h.id='starter-title';h.tabIndex=-1;
+  const close=button('',()=>guide.close(),'icon g-close');
+  close.setAttribute('aria-label','Close guide');close.append(icon('close'));
+  guide.replaceChildren(h,close,node('p','',description));
+  if (!guide.open) guide.showModal();
+  guide.scrollTop=0;h.focus({preventScroll:true});
+}
+guide.addEventListener('close',()=>{
+  if (guide.open) return;
+  generation++;
+  stopWatching();
+  if (first) {app.savePreference({welcomeSeen:true});first=false}
+});
+function selectDefault(key) {
+  defaultProvider=key;
+  const d=drafts.get(null);
+  if (d && !d.settings && !d.dirty && !d.text && !d.shots.length && !d.sending && !d.reading && !d.label) {
+    d.provider=key;
+    if (app.slot===null) update();
+  }
+}
+function useProvider(key) {
+  choice=key;
+  selectDefault(key);
+  app.savePreference({newChatProvider:key});
+  basics();
+}
+const progress=node('div','g-note');
+progress.setAttribute('role','status');
+const rows=node('div');
+function renderProviders(message='',errorKey='') {
+  const focus=guide.contains(document.activeElement) && document.activeElement.dataset?.assistant;
+  const keys=Object.keys(names);
+  const activeKey=keys.find(k=>state[k]?.state==='ready') ||
+    keys.find(k=>['signed_out','unknown'].includes(state[k]?.state)) || keys.find(k=>state[k]?.can_install);
+  const next=state[activeKey]?.state;
+  const hint=next==='ready'?'Choose an assistant to open the quick guide. You can switch below the message box.' :
+    next==='signed_out' || next==='unknown'?'Choose Sign in and follow the instructions in the new window. Return here when you’re done.' :
+    'Select Install next to the account you use. Your provider’s usage limits and pricing apply.';
+  rows.replaceChildren();
+  for (const [key,label] of Object.entries(names)) {
+    const info=state[key], s=info?.state;
+    const row=node('div','g-row'+(s==='ready'?' g-ready':''));
+    const words=node('span','',label);
+    const status={ready:'Signed in',missing:info?.can_install?(key==='codex'?'ChatGPT account':'Claude account'):'Install separately',
+      signed_out:key==='claude'?'Sign in with Claude':'Sign in with ChatGPT',unknown:'Sign-in not confirmed'};
+    words.append(node('small','',info ? status[s] || 'Check your installation' : 'Checking…'));
+    let action;
+    if (s==='missing' && !info.can_install) action=link('Install guide',help[key]);
+    else {
+      const verb=s==='ready'?'Use '+(key==='claude'?'Claude':'Codex'):s==='missing'?'Install':s==='signed_out'?'Sign in':s==='unknown'?'Sign in':'Checking…';
+      action=button(pending===key?'Working…':verb,()=>s==='ready'?useProvider(key):run(key,s==='missing'?'install':'login'),
+        key===activeKey?'primary':'');
+      action.disabled=!!pending || !info;
+      action.setAttribute('aria-label',verb.includes('Use ')?verb:verb+' '+label);
+    }
+    action.dataset.assistant=key;
+    row.append(icon(key),words,action);rows.append(row);
+    if (focus===key && !action.disabled) action.focus({preventScroll:true});
+  }
+  progress.className=errorKey?'g-error':'g-note';
+  progress.replaceChildren(document.createTextNode(message || hint));
+  if (pending) progress.append(node('progress'));
+  if (help[errorKey]) progress.append(' ',link('Open installation guide',help[errorKey]));
+  const check=get('setup-check');
+  if (check) check.disabled=!!pending;
+}
+async function check(poll=false) {
+  if (pending || !guide.open || page!=='providers') return;
+  clearTimeout(watch);
+  const ticket=++generation;
+  try {
+    const result=await app.api('providers');
+    if (!guide.open || ticket!==generation) return;
+    if (!result.codex || !result.claude) throw new Error();
+    state=result;
+    if (follow && state[follow].state==='ready') {
+      const key=follow;
+      stopWatching();
+      await app.loadModels();
+      if (guide.open && ticket===generation) renderProviders(names[key]+' is ready. Choose it to start your first chat.');
+    } else {
+      renderProviders(follow ? 'Finish signing in with '+names[follow]+' in the window that opened. Then return here. We’ll check automatically.' : '');
+      if (follow) {
+        if (Date.now()<until) watch=setTimeout(()=>check(true),3000);
+        else {stopWatching();renderProviders('When you finish signing in, choose Check again.')}
+      } else if (!poll && Object.values(state).some(p=>p.state==='ready')) app.loadModels();
+    }
+  } catch {
+    if (ticket===generation) {
+      stopWatching();
+      renderProviders('Couldn’t check your assistants. Choose Check again or reopen the app.','check');
+    }
+  }
+}
+let until=0;
+async function run(key,action) {
+  if (pending) return;
+  stopWatching();
+  const ticket=++generation, install=action==='install';
+  pending=key;app.setupBusy=true;
+  renderProviders(install?'Downloading and verifying '+names[key]+'. Keep the app open.':'Opening sign-in for '+names[key]+'…');
+  try {
+    await app.api('providers',{provider:key,action});
+    if (ticket!==generation || !guide.open) return;
+    if (!install) {follow=key;until=Date.now()+180000}
+    pending='';await check();
+  } catch (issue) {
+    if (ticket!==generation || !guide.open) return;
+    pending='';
+    renderProviders(issue.status ? issue.message : 'The request was interrupted. Check again before retrying.',key);
+  } finally {
+    pending='';app.setupBusy=false;
+    if (guide.open && ticket!==generation && page==='providers' && !follow && get('setup-check')?.disabled) check();
+  }
+}
+function providersPage() {
+  stopWatching();
+  show('providers','Choose your assistant','You only need one account. No server setup required.');
+  guide.append(rows,progress);
+  const retry=button('Check again',()=>check());retry.id='setup-check';
+  foot(button('Quick guide',basics),retry);
+  renderProviders(pending?'Setup is running. Keep the app open.':'');
+  if (!pending) check();
+}
+const example='Make a checklist for this week. Draft on Monday, review on Wednesday, publish on Friday. Reply in chat only.';
+function compose(sample) {
+  if (draftLoad || pending) return;
+  guide.close();
+  // Never apply tutorial settings to a saved conversation, unfinished draft or queued request.
+  const key=choice || defaultProvider;
+  const slot='~new:'+crypto.randomUUID();
+  draftFor(slot).provider=key;
+  app.openChat(null,true,null,slot);
+  if (currentSettings().permission!=='read-only') changeSettings({permission:'read-only'});
+  if (sample) {
+    input.value=example; input.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  input.focus();
+}
+function basics() {
+  stopWatching();
+  const key=choice || defaultProvider;
+  const ready=state[key]?.state==='ready';
+  show('basics','Your first chat','Start in Read-only. You can ask questions without letting the assistant change files.');
+  const sample=node('div','g-example',example);
+  const tryIt=button(ready?'Try this prompt':'Set up an assistant',ready?()=>compose(true):providersPage,'primary');
+  tryIt.id='try-example';sample.append(tryIt);guide.append(sample);
+  guide.append(node('p','g-note',ready?'This opens a new '+names[key]+' draft. Review it and press Enter to send. Shift+Enter adds a line.':'Connect Codex or Claude Code to try the example. Nothing is sent automatically.'));
+  tip('Work with a project folder','Choose the folder below the message box and select a project you trust. Start with “Explain this project.” Choose Workspace write only when you want edits. Your provider may receive files and chat history.');
+  tip('Find your work','Click a chat title to rename it. Pin a chat in the sidebar or drag it into a group. Open Files to preview a result. Open Agents to follow parallel tasks and Analytics to review usage.');
+  if (!windowsLocal) {
+    const phone=button('Connect phone',()=>{guide.close();app.openPhone()},'g-subtle');
+    const actions=node('div','g-options');actions.append(phone);
+    if (app.openConnection) {
+      const advanced=node('details');
+      advanced.append(node('summary','','Advanced connections'),node('p','','Run chats on a Windows PC or Linux server you already use over SSH.'),
+        button('Add computer',()=>app.openConnection('server'),'g-subtle'));
+      guide.append(advanced);
+    }
+    guide.append(actions);
+  }
+  const done=button(ready?'New chat':'Close guide',ready?()=>compose(false):()=>guide.close());
+  foot(button('Choose assistant',providersPage),done);
+  if (draftLoad || pending) {
+    if (ready) {tryIt.disabled=true;done.disabled=true}
+    guide.append(node('p','g-note',pending?'Finish setup before starting a chat.':'Wait for your drafts to load, then reopen Getting started.'));
+  }
+}
+if (window.kestirCommunity && !windowsLocal) app.openConnection=(target)=>{
+  stopWatching();
+  show('connect','Add a computer','Optional. Use an existing SSH key and a computer you already trust. Local chats work without this step.');
+  const form=node('form');
+  const label=(title,field)=>{
+    const wrapper=node('label','',title);
+    wrapper.append(field);return wrapper;
+  };
+  const field=(id,example,max)=>{
+    const f=node('input'); f.id=id; f.required=true; f.placeholder=example; f.maxLength=max;
+    f.autocomplete='off'; f.autocapitalize='none'; f.spellcheck=false; return f;
+  };
+  const targetField=node('select');
+  targetField.id='connect-target';
+  targetField.append(new Option('Linux server','server'),new Option('Windows PC','pc'));
+  targetField.value=target;
+  const host=field('connect-host','server.example.com',253), user=field('connect-user','Your SSH username',64);
+  const port=field('connect-port','22',5);port.value='22';port.type='number';port.min='1';port.max='65535';
+  const fields=node('div','g-form');
+  fields.append(label('Username',user),label('Port',port));
+  const result=node('p','g-note','This checks SSH only. Sign in to your assistant on the other computer before using it.');
+  result.setAttribute('role','status');
+  const btn=node('button','primary','Test and save');btn.type='submit';
+  const buttons=node('div','g-footer');
+  buttons.append(link('SSH setup guide','https://github.com/adamkropacek/kestir-code-community/blob/main/REMOTES.md'),btn);
+  form.append(label('Computer',targetField),label('Hostname or IPv4 address',host),fields,result,buttons);
+  guide.append(form);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if (btn.disabled) return;
+    const body={target:targetField.value,host:host.value.trim(),user:user.value.trim(),port:port.valueAsNumber};
+    for (const f of form.elements) f.disabled=true;
+    result.className='g-note'; result.textContent='Checking SSH…';
+    try {
+      const response=await app.api('connections',body);
+      if (!response.saved) throw new Error();
+      result.textContent='SSH verified. Quit and reopen KESTIR CODE, then choose '+(body.target==='pc'?'PC':'Server')+' below the message box.';
+      btn.replaceWith(button('Done',()=>guide.close(),'primary'));
+    } catch (issue) {
+      result.className='g-error'; result.textContent=issue.status ? issue.message : 'Couldn’t confirm the connection. Reopen the app and check the computer list.';
+      for (const f of form.elements) f.disabled=false;
+    }
+  };
+};
+app.openGuide=providersPage;
+app.startup.then(([, , , prefs])=>{
+  if (Object.hasOwn(names,prefs.newChatProvider)) selectDefault(prefs.newChatProvider);
+  if (!app.hasSetup || prefs.welcomeSeen || app.chats.length || listError || draftLoad || app.slot!==null ||
+      document.querySelector('dialog[open]') || !get('extra-panel').hidden ||
+      [...drafts.values()].some(d=>d.text || d.shots.length || d.sending || d.dirty || d.settings || d.label)) return;
+  first=true;providersPage();
+});
+})();
