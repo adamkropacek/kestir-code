@@ -37,6 +37,8 @@ A hatched mark means a day has prompts but no reported token usage. A measured z
 
 The ZIP downloads above contain 1.0.30. [Build from source](DEVELOPMENT.md) to try these changes before the next packaged release.
 
+- **Follow a subagent.** Select its name in the sidebar or choose **Subagents > Follow live**. See the parent message, available plan, progress notes, file activity and result. Press Escape to return to your draft. After the parent run ends, **View details** shows up to 120 recent messages and actions per agent, plus the latest plan and available result. Older runs have no step history. The desktop stores filtered messages and action summaries locally. The level of detail depends on what the provider reports.
+- **Branch a conversation.** Select **Branch** under a completed reply to copy the chat up to that point. Both conversations use the same files. Choose **New subsession** to start a separate task with an empty history.
 - **Start a chat from your phone.** In [Remote Sessions](MOBILE.md#start-a-chat-on-another-computer), tap **New chat** and choose a Mac, connected PC or server and a project folder. Follow the response, queue another message or stop a run.
 - **Keep running chats in view.** Collapse a sidebar folder to see just its running conversations with elapsed time. Expand it to see the rest of the group and its agents.
 - **Check connected computers.** Open **More > Analytics > Machines** to see CPU, memory, disk, uptime and network activity. Select a computer to see its running and queued chats. A disk or memory warning opens the matching chart. [How machine monitoring works](REMOTES.md#check-connected-computers)

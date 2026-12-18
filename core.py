@@ -412,6 +412,10 @@ class Chat:
                     summary TEXT NOT NULL, summary_kind TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS agent_turn ON agent_results(request_id);
+                CREATE TABLE IF NOT EXISTS agent_activity (
+                    agent_id TEXT PRIMARY KEY REFERENCES agent_results(id) ON DELETE CASCADE,
+                    snapshot TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS turn_usage (
                     request_id TEXT PRIMARY KEY REFERENCES turns(request_id) ON DELETE CASCADE,
                     model TEXT, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL
@@ -1503,6 +1507,11 @@ class Chat:
                                     (id,request_id,name,status,created_at,finished_at,summary,summary_kind)
                                     VALUES (:id,:request_id,:name,:status,:created_at,:finished_at,:summary,:summary_kind)""",
                                     records)
+                                for row in records:
+                                    trace = events.agent_activity(job.cid, row["id"], row["status"])
+                                    if trace and (trace["entries"] or trace["plan"]):
+                                        self.db.execute("INSERT OR IGNORE INTO agent_activity VALUES (?, ?)",
+                                                        (row["id"], json.dumps(trace, ensure_ascii=False)))
                         except sqlite3.Error:
                             pass
                 except sqlite3.Error:

@@ -238,3 +238,73 @@ class AgentPreview(unittest.TestCase):
             self.assertEqual(page.evaluate('kestir.active'), 'sample')
             self.assertEqual(len(server.chat.list_chats()['chats']), 3)
             self.assertFalse(self.calls)
+
+    def test_follow_live_steps_and_recover_with_parent_draft(self):
+        import live_run
+        from test_subagents import codex
+        with self.site(self.playwright.chromium, 1350, 850) as (page, server):
+            q = page.locator
+            page.evaluate("theme('dark')")
+            q("#message").fill(test_browser.PROMPT)
+            q("#message").press("Enter")
+            expect(q("#thread [data-status=running]")).to_be_visible()
+            q("#message").fill("Keep this draft")
+            opts = self.calls[0][-1]
+            client = live_run.Codex(lambda frame: None, ("", None), dict(opts, live_input=None))
+            client.thread, client.turn = "parent", "main"
+            events.progress(opts, codex("item.completed", "spawn_agent", ["worker"]))
+            def send(method, **params):
+                client.event(dict(method=method, params=dict(threadId="worker", turnId="turn", **params)))
+            send("thread/name/updated", threadName="Release notes")
+            send("turn/started", turn={"id": "turn"})
+            send("turn/plan/updated", plan=[dict(step="Check the release notes", status="completed"),
+                                            dict(step="Test the links", status="inProgress")])
+            send("item/completed", item=dict(type="agentMessage", id="a", phase="commentary",
+                                             text="I found three links in the release notes. I will check each destination."))
+            send("item/completed", item=dict(type="commandExecution", id="read",
+                                             command="cat /work/docs/notes.md", exitCode=0, aggregatedOutput="one\ntwo\nthree"))
+            q("#show-agents").click()
+            expect(q(".agent-card")).to_contain_text("Read notes.md")
+            q(".agent-card summary").click()
+            page.get_by_role("button", name="Follow live").click()
+            log = q("#agent-preview .agent-log")
+            expect(log).to_contain_text("I found three links")
+            expect(q("#agent-preview [data-step=in_progress]")).to_have_text("Test the links")
+            send("item/started", item=dict(type="commandExecution", id="test", command="pytest test_links.py"))
+            expect(log.locator("[data-state=running]")).to_contain_text("Run tests")
+            self.assertTrue(page.evaluate("""() => document.querySelector('.sidebar-agent time').textContent ===
+                                        document.querySelector('#agent-preview .agent-times time').textContent"""))
+            self.proof(page, "agent-live")
+            page.set_viewport_size(dict(width=375, height=760))
+            self.assertTrue(q(".agent-thread").evaluate("e => e.scrollWidth <= e.clientWidth"))
+            self.proof(page, "agent-live-narrow")
+            page.set_viewport_size(dict(width=1350, height=850))
+            url = "**/api/subagents/*/agent-*"
+            page.route(url, lambda route: route.fulfill(status=503, json={"error":"Temporarily unavailable"}))
+            expect(q("#agent-preview")).to_contain_text("Could not refresh activity.")
+            expect(log).to_contain_text("Read")
+            page.unroute(url)
+            page.get_by_role("button", name="Retry", exact=True).click()
+            expect(q("#agent-preview")).not_to_contain_text("Could not refresh activity.")
+            send("item/completed", item=dict(type="commandExecution", id="test", exitCode=0, status="completed"))
+            send("turn/plan/updated", plan=[dict(step=step, status="completed")
+                                          for step in ("Check the release notes", "Test the links")])
+            send("item/completed", item=dict(type="agentMessage", id="msg", phase="final_answer",
+                                             text="**All three links work.** The release notes are ready."))
+            send("turn/completed", turn={"id": "turn", "status": "completed", "items": []})
+            expect(log.locator("[data-state=done]")).to_have_count(2)
+            expect(q("#agent-preview .agent-answer strong")).to_have_text("All three links work.")
+            expect(q("#agent-preview [data-step=completed]")).to_have_count(2)
+            self.proof(page, "agent-finished")
+            page.keyboard.press("Escape")
+            expect(q("#message")).to_have_value("Keep this draft")
+            expect(q("#thread")).not_to_contain_text("I found three links")
+            q("#stop").click()
+            expect(q("#thread [data-status=stopped]")).to_be_visible()
+            events.forget_chat(opts["chat_id"], [opts["request_id"]])
+            page.reload()
+            page.evaluate("id=>kestir.openChat(id)", opts["chat_id"])
+            q(".sidebar-agent").click()
+            expect(log).to_contain_text("I found three links")
+            expect(log.locator("[data-state=done]")).to_have_count(2)
+            expect(q("#agent-preview .agent-answer strong")).to_have_text("All three links work.")

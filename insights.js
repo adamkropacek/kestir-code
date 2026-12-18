@@ -56,12 +56,21 @@ body:has(.sidebar-agent[aria-current=true]) #chats .chat[aria-current=true]:not(
 .agent-return .truncate {color:var(--dim); font-size:13px}
 #agent-preview button {font-size:13px; font-weight:500; padding:8px 10px; gap:6px}
 .agent-thread {overflow:auto; overscroll-behavior:contain; flex:1; padding:clamp(22px,6cqw,58px) 20px}
-.agent-thread article {max-width:732px; margin:auto; overflow-wrap:anywhere}
+.agent-thread article {max-width:804px; margin:auto; overflow-wrap:anywhere}
+.agent-thread .agent-log {padding:0; margin:17px 0; color:var(--dim); font-size:14px}
+.agent-thread .agent-log:empty {display:none}
+.agent-thread .agent-log .agent-note {white-space:pre-wrap; color:var(--ink); font-size:var(--text-size,15px); line-height:1.6; padding:9px 0}
+.agent-thread .agent-log .tool-line {max-width:100%}
+.agent-thread .agent-log .tool-target {min-width:0}
+.agent-thread .agent-answer.agent-empty {color:var(--dim); font-size:14px; margin-top:16px}
+.agent-thread .agent-times {align-items:center}
+#agent-preview .agent-times button {color:var(--accent); padding:3px 0}
+.agent-thread .work-plan {margin:20px 0 0}
+.agent-thread .agent-context {margin:0 0 24px auto; max-height:30vh; overflow:auto; white-space:pre-wrap}
 .agent-thread h2 {display:flex; align-items:center; gap:11px; font-size:19px; line-height:1.35; letter-spacing:-.3px; margin:0 0 9px}
 .agent-times {display:flex; flex-wrap:wrap; gap:4px 16px; font-size:12px; line-height:1.55; color:var(--dim)}
 .agent-times strong {font-weight:550; color:var(--ink)}
 .agent-times[data-state=error] strong {color:var(--error)}
-.agent-context {margin:25px 0 0 auto; padding:11px 15px; border-radius:16px; max-width:90%; width:fit-content; background:var(--selection); font-size:14px; line-height:1.55; white-space:pre-wrap}
 .agent-context::before {content:'Parent message'; display:block; font-size:12px; color:var(--dim); margin-bottom:3px}
 .agent-thread h3 {margin:24px 0 7px; font-size:13px; font-weight:550; color:var(--dim)}
 .agent-thread .agent-answer {margin:0 0 24px; font-size:var(--text-size,15px); line-height:1.65; overflow-wrap:anywhere}
@@ -416,7 +425,8 @@ function showAgents() {
     const branches=app.chats.filter(c=>c.parent_id && !c.is_subsession);
     const ids=new Set(branches.flatMap(c=>[c.id,c.parent_id]));
     const all=app.chats.filter(c=>ids.has(c.id));
-    if (!all.length) groups.append(empty('No conversation branches','Select Branch in a conversation to start one.'));
+    groups.append(el('p','x-note','Branch copies the conversation up to a completed reply. Continue in the new chat without changing the original messages. Both chats use the same files.'));
+    if (!all.length) groups.append(empty('No conversation branches','Select Branch under a reply to start one.'));
     else {
       groups.append(el('h3','','Conversation branches'));
       const shown=new Set();
@@ -459,11 +469,11 @@ function showAgents() {
       row.dataset.state=status;
       row.open=opened.has(a.id);
       const name=agentName(a);
-      const desc=a.summary?.slice(0,240) || statusLabel[status];
+      const desc=a.summary?.slice(0,240) || a.latest || statusLabel[status];
       top.append(mark(agents.indexOf(a),live),el('strong','truncate',name),clock,el('span','agent-result',desc));
       const info=el('div','agent-info');
       info.append(el('div','',statusLabel[status]+(status==='queued'?' · Queued ':' · Started ')+stamp(a.created_at)+(a.finished_at?' · Finished '+stamp(a.finished_at):'')));
-      info.append(button(a.chat_id?'Open sub-session':'View details',()=>{
+      info.append(button(a.chat_id?'Open sub-session':live?'Follow live':'View details',()=>{
         if (a.chat_id) {close();jumpTo(a.chat_id,a.request_id)}
         else document.dispatchEvent(new CustomEvent('kestir:inspectagent',{detail:{chatId:owner,agentId:a.id}}));
       },'right'));
@@ -542,41 +552,87 @@ document.addEventListener('kestir:navigate',()=>dismissAgent(false));
 get('composer').addEventListener('submit',event=>{
   if (inspected) {event.preventDefault(); event.stopImmediatePropagation()}
 },true);
+function renderActivity(view,a,running) {
+  const {activity,steps,log}=view;
+  const {entries=[],plan=[],truncated}=activity || {};
+  const planKey=JSON.stringify(plan);
+  if (steps.key!==planKey) {
+    steps.key=planKey;
+    steps.hidden=!plan.length;
+    steps.replaceChildren(app.planList(plan));
+  }
+  const last=entries.at(-1);
+  // A Claude text block can also be the structured result. Display it once.
+  const visible=a.summary && last?.note===a.summary ? entries.slice(0,-1) : entries;
+  const items=truncated ? [{older:true},...visible] : visible;
+  let index=0;
+  for (const entry of items) {
+    const key=JSON.stringify([entry,entry.fact?.status==='running' && running]);
+    const old=log.children[index++];
+    if (old?.key===key) continue;
+    let item;
+    if (entry.fact) {
+      const fact=entry.fact, status=!running && fact.status==='running'?'unknown':fact.status;
+      item=app.toolRow({name:fact.title,fact,status,t:entry,count:1});
+    } else {
+      item=el('li',entry.older?'small':'agent-note',entry.older?'Showing the latest steps.':entry.note);
+    }
+    item.key=key;
+    if (old) old.replaceWith(item); else log.append(item);
+  }
+  while (log.children.length>index) log.lastChild.remove();
+  return !!(index || plan.length);
+}
 function refreshPreview() {
   if (!inspected) return;
   if (inspected.chatId!==app.active) {dismissAgent(false); return}
-  const {chatId,agentId,title,times,summary,caption,context,original}=inspected;
+  const {chatId,agentId,title,times,summary,caption,context,original,thread,steps,log,retry}=inspected;
   const a=owner===app.active && agents.find(row=>!row.chat_id && row.id===agentId);
+  retry.hidden=!agentError;
   if (!a) {
     title.textContent='Subagent';
-    caption.hidden=context.hidden=true;
+    caption.hidden=context.hidden=steps.hidden=original.hidden=true;
     times.replaceChildren();
+    log.replaceChildren();
+    summary.hidden=false;
     summary.textContent=agentError?'Could not load this agent.':!agentKey?'Loading…':'This agent is no longer available.';
-    original.hidden=true;
     return;
   }
+  const running=['running','queued'].includes(a.status);
+  const follow=thread.scrollHeight-thread.scrollTop-thread.clientHeight<48;
+  const label=statusLabel[a.status] || statusLabel.unknown;
   title.replaceChildren(mark(agents.indexOf(a),a.status==='running'),el('span','',agentName(a)));
   times.dataset.state=a.status;
-  const label=statusLabel[a.status] || statusLabel.unknown;
   times.replaceChildren(app.agentClock(a,label));
   if (a.finished_at || a.status==='running') times.append(el('strong','',label));
-  if (a.created_at) times.append(el('span','',(a.status==='queued'?'Queued ':'Started ')+stamp(a.created_at)));
+  if (a.created_at && !a.finished_at) times.append(el('span','',(a.status==='queued'?'Queued ':'Started ')+stamp(a.created_at)));
   if (a.finished_at) times.append(el('span','','Finished '+stamp(a.finished_at)));
-  if (agentError) times.append(el('span','','Could not refresh status.'));
-  const running=['running','queued'].includes(a.status);
+  if (agentError) times.append(el('span','','Could not refresh activity.'));
   const parent=app.chat?.id===chatId && app.chat.messages.find(m=>m.request_id===a.request_id);
-  context.hidden=!parent?.text;
-  context.textContent=parent?.text?.slice(0,600) || '';
-  if (parent?.text?.length>600) context.textContent+='…';
-  caption.hidden=false;
-  caption.textContent=a.summary ? (a.summary_kind==='answer'?'Result':'Summary') : 'Status';
-  summary.replaceChildren();
-  if (a.summary && window.kestirMarkdown) window.kestirMarkdown(summary,a.summary);
-  else summary.textContent=a.summary || (running ? 'Working on this request. Results will appear here.' :
+  const text=parent?.text || inspected.parentText || '';
+  context.hidden=!text;
+  if (context.textContent!==text) context.textContent=text;
+  steps.parentElement.dataset.status=a.status;
+  const hasActivity=renderActivity(inspected,a,running);
+  caption.hidden=!a.summary;
+  caption.textContent=a.summary_kind==='answer'?'Result':'Summary';
+  summary.hidden=running && hasActivity && !a.summary;
+  summary.classList.toggle('agent-empty',!a.summary);
+  if (a.summary) app.renderReply(summary,a.summary);
+  else summary.textContent=running ? 'Waiting for the first update. Results will appear here.' :
     a.status==='done' ? 'The provider reported completion without a separate answer. See the parent conversation for the report.' :
-    'The provider did not return a result. See the parent conversation for details.');
+    a.status==='stopped' ? (hasActivity?'Stopped before a final answer.':'Stopped. No activity was saved for this run.') :
+    'The provider did not return a result. See the parent conversation for details.';
   original.hidden=!a.request_id;
   original.onclick=()=>{dismissAgent(false); jumpTo(chatId,a.request_id)};
+  if (a.summary && hasActivity && summary.getBoundingClientRect().top+thread.scrollTop>thread.getBoundingClientRect().bottom) {
+    const jump=button('Jump to result',()=>{caption.scrollIntoView({block:'start'}); summary.focus({preventScroll:true})},'down');
+    times.append(jump);
+  }
+  if (follow && (running || inspected.wasRunning)) thread.scrollTop=thread.scrollHeight;
+  // Refresh the existing sidebar timers and the newly mounted clock on the same tick.
+  if (running) app.tickDurations();
+  inspected.wasRunning=running;
 }
 document.addEventListener('kestir:inspectagent',event=>{
   const {chatId,agentId}=event.detail || {};
@@ -584,21 +640,27 @@ document.addEventListener('kestir:inspectagent',event=>{
   dismissAgent(false);
   if (chatId!==app.active) app.openChat(chatId);
   const preview=el('section'), top=el('div','agent-return'), thread=el('div','agent-thread');
-  const back=button('Back to chat',()=>dismissAgent(),'back'), article=el('article');
+  const back=button('Back to chat',()=>dismissAgent(),'back'), article=el('article','turn');
   const title=el('h2'), times=el('div','agent-times'), summary=el('div','reply agent-answer'), footer=el('footer');
-  const caption=el('h3'), context=el('div','agent-context');
+  const caption=el('h3'), context=el('div','user agent-context');
+  const log=el('ol','tool-list agent-log'), steps=el('section','work-plan');
+  log.setAttribute('aria-label','Agent activity');
+  const retry=button('Retry',()=>syncAgents(true),'refresh');
+  retry.hidden=steps.hidden=true;
   context.setAttribute('aria-label','Parent message');
   const original=button('View original message',null,'open');
   preview.id='agent-preview';
   preview.setAttribute('aria-label','Subagent details');
   thread.tabIndex=0;
-  article.setAttribute('aria-live','polite');
+  log.setAttribute('aria-live','polite');
+  summary.setAttribute('aria-live','polite');
+  summary.tabIndex=-1;
   top.append(back,el('span','truncate',app.chats.find(c=>c.id===chatId)?.title));
-  footer.append(original);
-  article.append(title,times,context,caption,summary,footer);
+  footer.append(retry,original);
+  article.append(context,title,times,steps,log,caption,summary,footer);
   thread.append(article);
   preview.append(top,thread);
-  inspected={chatId,agentId,title,times,summary,caption,context,original};
+  inspected={chatId,agentId,title,times,summary,caption,context,original,steps,log,thread,retry};
   selectedAgentRow()?.setAttribute('aria-current','true');
   selection.observe(get('chats'),{childList:true,subtree:true});
   get('main').classList.add('inspecting-agent');
@@ -606,6 +668,7 @@ document.addEventListener('kestir:inspectagent',event=>{
   if (current()) close();
   if (!get('scrim').hidden) app.sidebar(false);
   refreshPreview();
+  syncAgents();
   back.focus({preventScroll:true});
 });
 async function syncAgents(force=false) {
@@ -619,14 +682,24 @@ async function syncAgents(force=false) {
   }
   if (!cid || document.hidden) return;
   try {
-    const data=await app.api('subagents/'+encodeURIComponent(cid));
+    const view=inspected;
+    const data=await app.api('subagents/'+encodeURIComponent(cid)+(view?'/'+encodeURIComponent(view.agentId):''));
     if (ticket!==agentTicket || cid!==app.active) return;
     const next=data.agents||[], key=JSON.stringify(next);
-    if (key!==agentKey || agentError || force) {
+    const changed=key!==agentKey || agentError || force;
+    if (changed) {
       agents=next; agentKey=key; agentError=false;
       syncSidebar(cid,agents);
-      refreshPreview();
       updateHeader(); showAgents();
+    }
+    if (view && view===inspected) {
+      const signature=JSON.stringify([data.activity,data.parent_text]);
+      if (changed || view.signature!==signature) {
+        view.activity=data.activity;
+        view.parentText=data.parent_text;
+        view.signature=signature;
+        refreshPreview();
+      }
     }
   } catch {
     if (ticket!==agentTicket || cid!==app.active) return;
@@ -635,7 +708,7 @@ async function syncAgents(force=false) {
     updateHeader();
     showAgents();
   }
-  if (ticket===agentTicket && (app.chat?.status==='running' || agents.some(a=>['running','queued'].includes(a.status))))
+  if (ticket===agentTicket && ((inspected && agentError) || app.chat?.status==='running' || agents.some(a=>['running','queued'].includes(a.status))))
     agentTimer=setTimeout(syncAgents,1300);
 }
 document.addEventListener('visibilitychange',()=>syncAgents());

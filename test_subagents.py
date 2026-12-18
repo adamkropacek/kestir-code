@@ -220,6 +220,67 @@ class SubagentTests(unittest.TestCase):
         self.assertEqual(events.agent_summary("Password:\nexposed"), "")
         self.assertEqual(events.codex_state({"status": "completed", "message": "Done."}), {"status": "completed"})
 
+    def test_codex_public_timeline_is_scoped_deduplicated_and_bounded(self):
+        events.progress(opts(), codex("item.completed", "spawn_agent", ["one", "two"]))
+        a, b = events.subagents("c1")
+        def child(method, **params):
+            events.codex_child(opts(), "one", method, {"turnId": "first", **params})
+        def trace():
+            return events.agent_activity("c1", a["id"])
+        child("turn/started", turn={"id": "first"})
+        note = dict(type="agentMessage", id="a", phase="commentary",
+                    text="Checking files.\n- [>] Review changes\n- [ ] Run tests\n" + SECRET)
+        edit = dict(type="fileChange", id="b", changes=[dict(kind={"type":"update"},
+                    path="/private/site/index.html", diff="@@ -1 +1,2 @@\n-private\n+one\n+two")])
+        child("item/completed", item=note)
+        child("item/started", item=edit)
+        self.assertEqual(trace()["entries"][1]["fact"]["status"], "running")
+        self.assertEqual(trace()["plan"][0], dict(text="Review changes", status="in_progress"))
+        child("item/completed", item=dict(edit, status="completed"))
+        child("item/completed", item=dict(note, id="c", text="private", moderation={"moderated":True}))
+        child("item/completed", item=dict(type="reasoning", text="private"))
+        child("item/completed", item=dict(type="userMessage", text="private"))
+        child("item/completed", item=dict(note, id="stale", text="private"), turnId="old")
+        child("turn/completed", turn=dict(id="first", status="completed", items=[note, edit]))
+        snapshot = trace()
+        self.assertEqual(len(snapshot["entries"]), 2)
+        self.assertEqual(snapshot["entries"][1]["fact"],
+                         dict(title="Edit", target="index.html", status="done", added=2, removed=1))
+        self.assertNotIn("private", json.dumps(snapshot))
+        self.assertNotIn(SECRET, json.dumps(snapshot))
+        self.assertIsNone(events.agent_activity("other", a["id"]))
+        self.assertFalse(events.agent_activity("c1", b["id"])["entries"])
+        self.assertFalse(events.public_trace("r1"))
+        child("turn/started", turn={"id":"second"})
+        for i in range(121):
+            child("item/completed", turnId="second", item=dict(note, id=str(i), text="Note " + str(i)))
+        self.assertTrue(trace()["truncated"])
+        self.assertEqual(len(trace()["entries"]), 120)
+        self.assertEqual(trace()["entries"][-1], {"note":"Note 120"})
+
+    def test_live_claude_child_progress_is_not_parent_input_or_output(self):
+        client = live_run.Claude(lambda _: None, '{}', dict(opts(), live_input=None))
+        client.event(tool_use("tu", name="Layout", prompt="private prompt"))
+        row, = events.subagents("c1")
+        def child(event):
+            client.event(dict(event, parent_tool_use_id="tu"))
+        child(dict(type="assistant", message={"content":[dict(type="thinking", thinking="private"),
+                                                        dict(type="text", text="Checking the layout.")]}))
+        child(tool_use("plan", "TodoWrite", todos=[dict(content="Check spacing", status="in_progress")]))
+        child(tool_use("read", "Read", file_path="/private/site/view.css"))
+        child(tool_result("read", content="private output"))
+        child(tool_use("cmd", "Bash", command="pytest test_view.py"))
+        child(tool_result("cmd", content="private failure", is_error=True))
+        trace = events.agent_activity("c1", row["id"])
+        self.assertEqual(trace["plan"][0]["text"], "Check spacing")
+        self.assertEqual(trace["entries"][0], dict(note="Checking the layout."))
+        self.assertEqual(trace["entries"][1]["fact"], dict(title="Read", target="view.css", lines=1, status="done"))
+        self.assertEqual(trace["entries"][2]["fact"]["status"], "error")
+        self.assertNotIn("private", json.dumps(trace))
+        self.assertEqual(client.tools, {"tu"})
+        self.assertNotIn("layout", json.dumps(events.read("r1")))
+        self.assertEqual(events.visible_activity("c1")["r1"], ["Subagent"])
+
     def test_live_run_tool_keeps_only_states(self):
         item = {"type": "collabAgentToolCall", "id": "i1", "tool": "wait", "status": "completed",
                 "prompt": SECRET, "senderThreadId": "s", "receiverThreadIds": ["th-a"],

@@ -844,6 +844,41 @@ def _codex_command(item):
     return best or fallback
 
 
+CODEX_TOOLS = {"commandExecution": "command_execution", "fileChange": "file_change", "mcpToolCall": "mcp_tool_call",
+               "webSearch": "web_search", "collabAgentToolCall": "collab_tool_call", "dynamicToolCall": "dynamic_tool_call"}
+
+
+def codex_tool(item):
+    result = {"type": CODEX_TOOLS[item["type"]], "id": item.get("id"), "status": item.get("status")}
+    if item["type"] == "commandExecution":
+        result.update(command=item.get("command"), exit_code=item.get("exitCode"),
+                      aggregated_output=item.get("aggregatedOutput"))
+        actions = item.get("commandActions")
+        if isinstance(actions, list) and len(actions) <= 200:
+            result["command_actions"] = [{"type": a.get("type"), "path": a.get("path")}
+                                         for a in actions if isinstance(a, dict)]
+    elif item["type"] in ("mcpToolCall", "dynamicToolCall"):
+        result["tool"] = item.get("tool")
+        if item.get("success") is False or item.get("error"):
+            result["status"] = "failed"
+    elif item["type"] == "fileChange":
+        changes = item.get("changes")
+        if isinstance(changes, list):
+            result["changes"] = [{"path": change.get("path"), "diff": change.get("diff"),
+                                  "kind": _change_kind(change)}
+                                 for change in changes if isinstance(change, dict)]
+    elif item["type"] == "collabAgentToolCall":
+        # Keep only safe completion summaries. Never forward the prompt or raw provider objects.
+        receivers, states = item.get("receiverThreadIds"), item.get("agentsStates")
+        result["tool"] = item.get("tool") if isinstance(item.get("tool"), str) else None
+        result["receiver_thread_ids"] = ([r for r in receivers[:32] if isinstance(r, str)]
+                                         if isinstance(receivers, list) else [])
+        result["agents_states"] = ({k: codex_state(v)
+                                    for k, v in list(states.items())[:64] if isinstance(k, str)}
+                                   if isinstance(states, dict) else {})
+    return result
+
+
 def _codex_start(kind, item):
     if kind == "command_execution":
         return _codex_command(item)
@@ -1164,10 +1199,128 @@ _CLAUDE_TASK_STATES = {"completed": "done", "failed": "error", "error": "error",
                        "killed": "stopped", "cancelled": "stopped", "canceled": "stopped"}
 
 
-def subagents(chat_id):
-    """Separate copies of this chat's subagent rows. Only the fixed public fields."""
+def subagents(chat_id, *, previews=False):
+    """Keep the list lightweight. Only the selected agent needs the whole conversation."""
     with _LOCK:
-        return [{k: row[k] for k in _AGENT_FIELDS} for row in _AGENTS.values() if row["_chat"] == chat_id]
+        rows = []
+        for row in _AGENTS.values():
+            if row["_chat"] != chat_id:
+                continue
+            card = {k: row[k] for k in _AGENT_FIELDS}
+            if previews and row["status"] == "running" and row["_entries"]:
+                last = row["_entries"][-1]
+                fact = _public_fact(last.get("_fact"))
+                card["latest"] = last.get("note", "")[:240] or " ".join(
+                    fact[k] for k in ("title", "target") if k in fact)
+            rows.append(card)
+        return rows
+
+
+def _agent_snapshot(row, status):
+    """Return only public messages, checklist steps and structured action facts."""
+    entries = []
+    for item in row["_entries"]:
+        if "_fact" in item:
+            fact = _public_fact(item["_fact"])
+            if status != "running" and fact.get("status") == "running":
+                fact["status"] = "unknown"
+            entries.append(dict(fact=fact, started_at=item["started_at"], finished_at=item["finished_at"]))
+        else:
+            entries.append({"note": item["note"]})
+    return {"entries": entries, "plan": [dict(step) for step in row.get("_plan", [])],
+            "truncated": row.get("_truncated", False)}
+
+
+def agent_activity(chat_id, agent_id, status=None):
+    with _LOCK:
+        for row in _AGENTS.values():
+            if row["_chat"] == chat_id and row["id"] == agent_id:
+                return _agent_snapshot(row, status or row["status"])
+
+
+def _agent_append(row, entry):
+    entries = row["_entries"]
+    if len(entries) == entries.maxlen:
+        row["_truncated"] = True
+    entries.append(entry)
+
+
+def _agent_plan(row, steps):
+    row["_plan"] = [dict(text=label, status=s["status"]) for s in steps[:20]
+                    if (label := agent_summary(s["text"]))]
+
+
+def _agent_note(row, text, key=None):
+    if not isinstance(text, str) or len(text) > 120000:
+        return
+    if key and any(e["_key"] == key for e in row["_entries"]):
+        return
+    note = agent_summary(text, checklist=True)
+    if not note:
+        return
+    steps = _checklist(note)
+    if steps:
+        _agent_plan(row, _plan(steps, codex=True))
+        note = _STEP.sub("", note).strip()
+    if note and (not row["_entries"] or row["_entries"][-1].get("note") != note[:2000]):
+        _agent_append(row, {"_key": key, "note": note[:2000]})
+
+
+def _agent_action(row, key, item, *, codex=False, complete=False, meta=None):
+    if not key:
+        return
+    event = next((e for e in reversed(row["_entries"]) if e["_key"] == key), None)
+    if not event:
+        if codex:
+            fact, pending = _codex_start(item["type"], item), None
+        elif not complete:
+            fact, pending = _claude_start(item.get("name"), item.get("input"))
+        else:
+            return
+        fact["status"] = "running"
+        event = dict(_key=key, _fact=fact, _pending=pending, finished_at=None,
+                     started_at=None if complete else time.time_ns() // 1_000_000)
+        _agent_append(row, event)
+    if complete and "_fact" in event and event["finished_at"] is None:
+        if codex:
+            _complete_codex(event, item)
+        else:
+            _complete_claude(event, item, meta)
+        event["finished_at"] = time.time_ns() // 1_000_000
+
+
+def _claude_child(chat_id, rid, event):
+    row = _agent_find(chat_id, rid, _tool_key("claude", event.get("parent_tool_use_id")))
+    if not row or row["status"] != "running":
+        return
+    msg = event.get("message")
+    parts = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(parts, list):
+        return
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if event.get("type") == "assistant":
+            if part.get("type") == "text":
+                _agent_note(row, part.get("text"))
+            elif part.get("type") == "tool_use":
+                if part.get("name") == "TodoWrite" and isinstance(part.get("input"), dict):
+                    _agent_plan(row, _plan(part["input"].get("todos")))
+                else:
+                    _agent_action(row, _tool_key("claude", part.get("id")), part)
+        elif event.get("type") == "user" and part.get("type") == "tool_result":
+            _agent_action(row, _tool_key("claude", part.get("tool_use_id")), part, complete=True,
+                          meta=event.get("tool_use_result") if len(parts) == 1 else None)
+
+
+def _agent_restart(row):
+    if row["summary"]:
+        _agent_note(row, row["summary"])
+    for entry in row["_entries"]:
+        if entry.get("_fact", {}).get("status") == "running":
+            entry["_fact"]["status"] = "unknown"
+    row.update(status="running", finished_at=None, summary="", summary_kind="", _plan=[],
+               created_at=time.time_ns() // 1_000_000)
 
 
 def _agent_text(value, limit):
@@ -1195,7 +1348,7 @@ _AGENT_BLOCK = re.compile(r"(?im)-----BEGIN [^\n]*KEY-----|^[ \t]*(?:password|pa
                           r"token|authorization|credential|secret|heslo)[ \t]*[:=][ \t]*$")
 
 
-def agent_summary(value):
+def agent_summary(value, *, checklist=False):
     """A bounded plain-text excerpt. Do not retain unsafe lines, code blocks or link destinations."""
     if not isinstance(value, str) or not value or len(value) > 120000 or _AGENT_BLOCK.search(value):
         return ""
@@ -1204,7 +1357,9 @@ def agent_summary(value):
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
             continue
-        if fenced or _SENSITIVE.search(line) or _AGENT_PRIVATE.search(line):
+        # "[>]" is a progress marker, not markup. Still check the entire label.
+        step = _STEP.fullmatch(line) if checklist else None
+        if fenced or _SENSITIVE.search(line) or _AGENT_PRIVATE.search(step[2] if step else line):
             continue
         line = _AGENT_LINK.sub(r"\1", line)
         text = " ".join(word for word in line.split() if ("/" not in word and "\\" not in word)
@@ -1230,7 +1385,7 @@ def _agent_add(chat_id, rid, key, name, fallback):
         return None
     row = {"id": f"agent-{secrets.token_hex(8)}", "request_id": rid, "name": name or fallback, "status": "running",
            "created_at": time.time_ns() // 1_000_000, "finished_at": None, "summary": "", "summary_kind": "",
-           "_chat": chat_id, "_task": None, "_background": False, "_name_rank": 0}
+           "_chat": chat_id, "_task": None, "_background": False, "_name_rank": 0, "_entries": deque(maxlen=120)}
     _AGENTS[(chat_id, rid, key)] = row
     while len(_AGENTS) > _MAX_AGENTS:
         _AGENTS.popitem(last=False)
@@ -1305,13 +1460,18 @@ def codex_child(options, thread, method, params):
             return
         if method == "turn/started":
             if row.get("_turn") != turn_id and row["status"] in ("done", "stopped", "error"):
-                row.update(status="running", finished_at=None, summary="", summary_kind="",
-                           created_at=time.time_ns() // 1_000_000)
+                _agent_restart(row)
             row["_turn"] = turn_id
             return
         if row.get("_turn") and turn_id != row["_turn"]:
             return
-        if method == "item/completed":
+        if method == "turn/plan/updated":
+            plan = params.get("plan")
+            if isinstance(plan, list):
+                _agent_plan(row, _plan([dict(text=s.get("step"), status=s.get("status"))
+                                        for s in plan[:40] if isinstance(s, dict)], codex=True))
+            return
+        if method in ("item/started", "item/completed"):
             items = [params.get("item")]
         elif method == "turn/completed":
             status = _CODEX_AGENT_STATES.get(turn.get("status")) if isinstance(turn.get("status"), str) else None
@@ -1323,16 +1483,24 @@ def codex_child(options, thread, method, params):
             return
         if not isinstance(items, list):
             return
-        for item in reversed(items):
-            if (isinstance(item, dict) and item.get("type") == "agentMessage"
-                    and item.get("phase") == "final_answer"):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("type")
+            key = _tool_key("codex", item.get("id"))
+            if key:
+                key = (turn_id, key)
+            if kind == "agentMessage" and method != "item/started":
                 moderation = item.get("moderation")
                 if moderation is not None and (not isinstance(moderation, dict)
                         or moderation.get("moderated") is not False or moderation.get("display")):
-                    return
-                if row["status"] in ("running", "unknown", "done"):
+                    continue
+                if item.get("phase") == "commentary":
+                    _agent_note(row, item.get("text"), key)
+                elif item.get("phase") == "final_answer" and row["status"] in ("running", "unknown", "done"):
                     _agent_set(row, row["status"], agent_summary(item.get("text")), "answer")
-                return
+            elif isinstance(kind, str) and kind in CODEX_TOOLS:
+                _agent_action(row, key, codex_tool(item), codex=True, complete=method != "item/started")
 
 
 def codex_state(state):
@@ -1367,8 +1535,8 @@ def _codex_agents(chat_id, rid, item):
         status = found["status"]
         status = _CODEX_AGENT_STATES.get(status.replace("_", "").lower()) if isinstance(status, str) else None
         if tool in ("followuptask", "resumeagent") and item.get("status") == "completed" and status == "running":
-            row.update(status="running", finished_at=None, summary="", summary_kind="",
-                       created_at=time.time_ns() // 1_000_000)
+            if row["status"] != "running":
+                _agent_restart(row)
         elif status:
             _agent_set(row, status, found.get("message"))
         elif tool == "spawnagent" and item.get("status") in ("failed", "interrupted"):
@@ -1492,6 +1660,10 @@ def progress(options, event):
     # The desktop lock may itself read events. Never call back under _LOCK.
     if options.get("title_hint") and isinstance(event, dict):
         event = options["title_hint"].filter_event(event)
+    if isinstance(event, dict) and event.get("parent_tool_use_id"):
+        with _LOCK:
+            _claude_child(options.get("chat_id"), options.get("request_id"), event)
+        return
     _progress(options, event)
     save = options.get("on_plan")
     if save and isinstance(event, dict) and event.get("type") in (
@@ -1564,8 +1736,6 @@ def _progress(options, event):
             limit = u.get("model_context_window") or u.get("contextWindow")
             if type(limit) is int and limit > 0:
                 state["window"] = limit
-        if event.get("parent_tool_use_id"):
-            return
         # Provider reasoning and private tool results never enter these text fields.
         if kind == "commentary":
             _note(state, event.get("text"), event.get("complete"))

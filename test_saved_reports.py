@@ -26,6 +26,9 @@ class SavedReports(unittest.TestCase):
             'type':'sub_agent_activity','agent_thread_id':'worker','agent_path':'/root/review_changes','kind':'started'}})
         events.codex_child(options,'worker','turn/completed',{'turn':{'id':'result','status':'completed','items':[
             {'type':'reasoning','text':'hidden thoughts'},
+            {'type':'agentMessage','phase':'commentary','text':'Reviewing the page.'},
+            {'type':'commandExecution','id':'cmd','command':'cat /hidden/view.html',
+             'status':'completed','aggregatedOutput':'hidden contents'},
             {'type':'agentMessage','phase':'final_answer','text':'Reviewed the changes.\nPassword: hidden secret'}]}})
         for size in (110,210,210):
             events.progress(options,{'type':'usage','model':'gpt-test',
@@ -51,7 +54,15 @@ class SavedReports(unittest.TestCase):
         chat = core.Chat(self.base, self.provider)
         self.addCleanup(chat.close)
         self.assertEqual(extensions.subagents(chat,cid)['agents'],before)
+        aid = before[0]['id']
+        detail = extensions.subagents(chat, cid, aid)
+        self.assertEqual(detail['parent_text'], 'Private prompt')
+        self.assertEqual(detail['activity']['entries'][0], {'note':'Reviewing the page.'})
+        self.assertEqual(detail['activity']['entries'][1]['fact']['target'], 'view.html')
+        self.assertNotIn('hidden', json.dumps(detail))
+        self.assertNotIn('activity', extensions.subagents(chat,cid))
         branch = chat.branch({'chat_id':cid})['id']
+        self.assertEqual(extensions.subagents(chat, branch, aid), {'agents':[]})
         self.assertEqual(extensions.subagents(chat,branch)['agents'],[])
         report = extensions.analytics(chat)
         row, = report['days']
@@ -60,7 +71,7 @@ class SavedReports(unittest.TestCase):
         self.assertNotIn('Private prompt', json.dumps(report['days']))
         self.assertNotIn('Reviewed the changes.',json.dumps(chat.detail(cid)))
         chat._delete_chat(cid)
-        for table in ('turn_usage','agent_results'):
+        for table in ('turn_usage','agent_results','agent_activity'):
             self.assertEqual(chat.db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
 
     def test_provider_totals_and_unknown_values(self):

@@ -129,7 +129,7 @@ def analytics(chat):
     return {"days": days, "titles": titles}
 
 
-def subagents(chat, cid):
+def subagents(chat, cid, agent_id=None):
     """Only the requested conversation, separate from the cross-chat activity log."""
     with chat.lock:
         if not chat.db.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone():
@@ -141,7 +141,7 @@ def subagents(chat, cid):
         by_id = {r["id"]:dict(r) for r in saved}
         active = {r[0] for r in chat.db.execute(
             "SELECT request_id FROM turns WHERE chat_id=? AND status='running'", (cid,))}
-        for row in events.subagents(cid):
+        for row in events.subagents(cid, previews=True):
             if row["status"] == "running" and row["request_id"] not in active:
                 if row["id"] in by_id:
                     continue
@@ -169,7 +169,29 @@ def subagents(chat, cid):
             rows.append(dict(id="session-"+s["id"], chat_id=s["id"], request_id=s["request_id"],
                              name=s["title"], status=status, created_at=s["started_at"] or s["created_at"],
                              finished_at=s["finished_at"], summary=events._agent_text(s["summary"], 300)))
-    return {"agents": rows}
+        result = {"agents": rows}
+        if not agent_id:
+            return result
+        selected = next((r for r in rows if r["id"] == agent_id and "chat_id" not in r), None)
+        if not selected:
+            return result
+        # The original user message may be outside the loaded history page.
+        # Never substitute a private delegation prompt or another chat's turn.
+        parent = chat.db.execute("SELECT substr(text,1,12000) FROM turns WHERE chat_id=? AND request_id=?",
+                                 (cid, selected["request_id"])).fetchone()
+        if not parent:
+            return result
+        result["parent_text"] = parent[0]
+        trace = events.agent_activity(cid, agent_id, selected["status"])
+        if trace is None:
+            saved = chat.db.execute("SELECT snapshot FROM agent_activity WHERE agent_id=?", (agent_id,)).fetchone()
+            if saved:
+                try:
+                    trace = json.loads(saved[0])
+                except ValueError:
+                    pass
+        result["activity"] = trace or {}
+        return result
 
 
 def processes(chat, cid):
@@ -448,8 +470,10 @@ def route(server, method, path, body):
             return server.machines.read(path)
         if path == "/api/analytics":
             return analytics(chat)
-        if match := re.fullmatch(r"/api/subagents/([a-zA-Z0-9_-]{1,100})", path):
-            return subagents(chat, match[1])
+        if match := re.fullmatch(r"/api/subagents/([a-zA-Z0-9_-]{1,100})(?:/(agent-[0-9a-f]{16}))?", path):
+            if not getattr(server, "capability", None):
+                raise Problem(403, "Open the desktop app.")
+            return subagents(chat, match[1], match[2])
         if path == "/api/activity":
             return activity(chat)
         if path == "/api/loops" and getattr(server, "maintenance", None):

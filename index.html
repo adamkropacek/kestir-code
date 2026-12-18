@@ -843,7 +843,7 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
     </button>
     <button class="icon" id="header-agents" title="Open agent tree" aria-label="Open agent tree"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5M5 17v-2a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2"/></svg></button>
     <button id="edit-chat" class="icon" title="Edit conversation" aria-label="Edit conversation" aria-haspopup="dialog" aria-controls="edit-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
-    <button id="branch" title="Branch into a new chat from the last completed reply" aria-label="Branch conversation"><svg><use href="#fork"/></svg></button>
+    <button id="branch" title="Branch copies the chat through the last completed reply into a new conversation. Both chats use the same files." aria-label="Branch conversation"><svg><use href="#fork"/></svg></button>
     <button class="icon" id="quick-new" title="New chat" aria-label="New chat"><svg><use href="#plus"/></svg></button>
   </header>
   <div class="relations">
@@ -2687,12 +2687,23 @@ function editPlan(article,plan) {
   box.showModal();
   field.focus();
 }
+function planList(plan) {
+  const list=node('ol');
+  list.setAttribute('aria-label','Task progress');
+  for (const step of plan) {
+    const row=node('li','',step.text);
+    row.dataset.step=step.status;
+    row.setAttribute('aria-label',step.status.replace('_',' ')+', '+step.text);
+    list.append(row);
+  }
+  return list;
+}
 function showPlan(article,plan,description,editable,revised) {
   const previous=article.querySelector('.work-plan');
   if (!plan?.length) {previous?.remove(); return}
   const key=JSON.stringify([plan,description,editable,revised]);
   if (previous?.key===key) return;
-  const card=node('section','work-plan'),list=node('ol');
+  const card=node('section','work-plan'),list=planList(plan);
   card.key=key;
   card.steps=plan;
   if (article.dataset.status==='running' && desktop && editable && plan.some(s=>s.status!=='completed')) {
@@ -2706,13 +2717,6 @@ function showPlan(article,plan,description,editable,revised) {
   }
   if (description) card.append(node('p','',description));
   card.append(list);
-  list.setAttribute('aria-label','Task progress');
-  for (const step of plan) {
-    const row=node('li','',step.text);
-    row.dataset.step=step.status;
-    row.setAttribute('aria-label',step.status.replace('_',' ')+', '+step.text);
-    list.append(row);
-  }
   if (previous) {
     const scroll=previous.scrollTop;
     previous.replaceWith(card); card.scrollTop=scroll;
@@ -3118,8 +3122,8 @@ function turnNode(provider, m) {
     };
     actions.append(copy);
     const fork = node('button','branch-here');
-    fork.title = 'Branch from this reply';
-    fork.setAttribute('aria-label',fork.title);
+    fork.title = 'Copy the chat through this reply into a new conversation. Both chats use the same files.';
+    fork.setAttribute('aria-label','Branch from this reply');
     fork.append(icon('fork'),'Branch');
     fork.onclick = () => branch(m.request_id);
     actions.append(fork);
@@ -4370,7 +4374,7 @@ window.kestir = {
   },
   escape:escapeLayer,
   remoteEnabled(enabled) {remoteOpen=!!enabled; schedule()},
-  api, openChat, reload:loadList, sidebar, setSidebarFolders, setSidebarAgents, agentClock, updateWorkspace, savePreference, resizeInput, flushDrafts:flushAllDrafts,
+  api, openChat, reload:loadList, sidebar, setSidebarFolders, setSidebarAgents, agentClock, tickDurations, planList, toolRow, renderReply, updateWorkspace, savePreference, resizeInput, flushDrafts:flushAllDrafts,
   get active() {return active},
   get chats() {return chats},
   readVisibleReply, composeParallel,

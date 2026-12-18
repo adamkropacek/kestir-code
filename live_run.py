@@ -140,7 +140,8 @@ class Codex:
         if not self.thread:
             return
         if p.get("threadId") != self.thread:
-            if method in ("thread/name/updated", "turn/started", "item/completed", "turn/completed"):
+            if method in ("thread/name/updated", "turn/started", "turn/plan/updated",
+                          "item/started", "item/completed", "turn/completed"):
                 events.codex_child(self.options, p.get("threadId"), method, p)
             return
         if method == "turn/started" and not self.turn:
@@ -200,37 +201,8 @@ class Codex:
         events.progress(self.options, {"type": "reply", "text": self.answer, "complete": complete})
 
 
-_TOOLS = {"commandExecution": "command_execution", "fileChange": "file_change", "mcpToolCall": "mcp_tool_call",
-          "webSearch": "web_search", "collabAgentToolCall": "collab_tool_call", "dynamicToolCall": "dynamic_tool_call"}
-
-
-def _tool(item):
-    result = {"type": _TOOLS[item["type"]], "id": item.get("id"), "status": item.get("status")}
-    if item["type"] == "commandExecution":
-        result.update(command=item.get("command"), exit_code=item.get("exitCode"),
-                      aggregated_output=item.get("aggregatedOutput"))
-        actions = item.get("commandActions")
-        if isinstance(actions, list) and len(actions) <= 200:
-            result["command_actions"] = [{"type": a.get("type"), "path": a.get("path")}
-                                         for a in actions if isinstance(a, dict)]
-    elif item["type"] in ("mcpToolCall", "dynamicToolCall"):
-        result["tool"] = item.get("tool")
-        if item.get("success") is False or item.get("error"):
-            result["status"] = "failed"
-    elif item["type"] == "fileChange":
-        result["changes"] = [{"path": change.get("path"), "diff": change.get("diff"),
-                              "kind": (change.get("kind") or {}).get("type")}
-                             for change in item.get("changes", []) if isinstance(change, dict)]
-    elif item["type"] == "collabAgentToolCall":
-        # Keep only safe completion summaries. Never forward the prompt or raw provider objects.
-        receivers, states = item.get("receiverThreadIds"), item.get("agentsStates")
-        result["tool"] = item.get("tool") if isinstance(item.get("tool"), str) else None
-        result["receiver_thread_ids"] = ([r for r in receivers[:32] if isinstance(r, str)]
-                                         if isinstance(receivers, list) else [])
-        result["agents_states"] = ({k: events.codex_state(v)
-                                    for k, v in list(states.items())[:64] if isinstance(k, str)}
-                                   if isinstance(states, dict) else {})
-    return result
+_TOOLS = events.CODEX_TOOLS
+_tool = events.codex_tool
 
 
 class Claude:
@@ -260,6 +232,8 @@ class Claude:
 
     def event(self, msg):
         if msg.get("parent_tool_use_id"):
+            if msg.get("type") in ("assistant", "user"):
+                events.progress(self.options, msg)
             return
         kind = msg.get("type")
         if kind == "rate_limit_event" and self.options.get("on_limits"):
