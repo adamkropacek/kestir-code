@@ -34,6 +34,7 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
 class ProviderError(RuntimeError):
     """Only these fixed messages may cross the local CLI boundary."""
     messages = {
+        "history": "The CLI did not confirm conversation history. The new request was not sent.",
         "workspace": f"The workspace is unavailable. Choose an accessible folder on {_HOST}.",
         "missing": f"The selected CLI was not found on {_HOST}. Check its installation.",
         "launch": f"The selected CLI could not start on {_HOST}. Check its installation and permissions.",
@@ -360,6 +361,11 @@ def persistent_run(name, options):
             and options.get("model") == "gpt-6.3-astra")
 
 
+def history_prompt(transcript, prompt):
+    return ("Previous conversation as JSON with original roles. Earlier actions may already have occurred.\n"
+            + json.dumps(transcript, ensure_ascii=False) + "\n\nCurrent user message:\n" + prompt)
+
+
 def provider_request(name, text, history, image, options):
     """All hosts get identical model options. Only the host resolves its own paths."""
     if name not in ("codex", "claude"):
@@ -378,16 +384,22 @@ def provider_request(name, text, history, image, options):
         raise ValueError("Invalid Codex model")
     images = image_parts(image)
     prompt = text.strip() or ("Describe the attached screenshots." if len(images) > 1 else "Describe the attached screenshot.")
-    if options.get("work_instructions") and not options.get("live_input"):
-        prompt = options["work_instructions"] + "\nUser message:\n" + prompt
+    instructions = options.get("work_instructions", "")
     if history:
-        transcript = [{"user": user, "assistant": reply} for user, reply in history]
-        prompt = ("Previous messages in this chat as JSON:\n"
-                  + json.dumps(transcript, ensure_ascii=False) + "\n\nNew user message:\n" + prompt)
+        transcript = [{"role": role, "content": value} for pair in history
+                      for role, value in zip(("user", "assistant"), pair) if value]
+        if name == "codex" and options.get("live_input"):
+            options["role_history"] = transcript
+        else:
+            prompt = history_prompt(transcript, prompt)
+            if options.get("run_receipt") is not None:
+                options["run_receipt"]["history_mode"] = "labelled"
 
     if name == "codex":
         args = ["exec", "--ephemeral", "--skip-git-repo-check",
                 "--ignore-user-config", "--color", "never"]
+        if instructions and not options.get("live_input"):
+            args.extend(["-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False)])
         if model:
             args.extend(["--model", model])
         if speed != "standard":
@@ -410,6 +422,8 @@ def provider_request(name, text, history, image, options):
     args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
             "--verbose", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands",
             "--setting-sources", "", "--settings", '{"disableAllHooks":true}']
+    if instructions and not options.get("live_input"):
+        args.extend(["--append-system-prompt", instructions])
     if permission == "read-only":
         tools = "Read,Grep,Glob" if options.get("workspace_id", "default") != "default" else ""
         args.extend(["--permission-mode", "dontAsk", "--tools", tools])

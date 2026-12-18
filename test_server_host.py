@@ -251,7 +251,7 @@ class Routing(unittest.TestCase):
                     self.assertTrue(chat.lock.wait_for(lambda:not chat.busy(),timeout=3))
                 self.assertEqual([x.kwargs["options"]["workspace"] for x in run.call_args_list],["/srv","/opt"])
                 self.assertNotIn("pc_workspace",run.call_args.kwargs["options"])
-                self.assertEqual(run.call_args.args[2],[(body["text"],"OK")])
+                self.assertEqual(run.call_args.args[2],[])  # A different server folder has no inherited history.
                 self.assertEqual(chat.detail(cid)["machine"],"mac")
                 pc.assert_not_called()
                 mac.assert_not_called()

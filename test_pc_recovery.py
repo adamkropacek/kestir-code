@@ -71,7 +71,7 @@ class Recovery(unittest.TestCase):
         self.release.set()
         self.wait()
         self.assertEqual(self.calls[-2:], [("waiting on mac", "mac", []),
-                                          ("later PC", "pc", [("waiting on mac", "OK")])])
+                                          ("later PC", "pc", [])])
 
     def test_each_remote_keeps_its_own_bound(self):
         for i in range(4):

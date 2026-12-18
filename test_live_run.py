@@ -110,6 +110,21 @@ class LiveDispatch(unittest.TestCase):
         data = self.finish()
         self.assertEqual([t['status'] for t in data['messages']], ["stopped","stopped","done"])
         self.assertEqual([r[1] for r in self.runs],["original","separate"])
+        self.assertEqual([r[0] for r in self.runs[-1][2]], ["original", "accepted"])
+
+    def test_batch_setup_failure_does_not_restore_part_of_the_batch(self):
+        self.add("prepare")
+        self.add("correction")
+        with patch("run_history.build", side_effect=ValueError("broken")):
+            data = self.finish()
+        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(data["messages"][-1]["status"], "error")
+        self.assertNotIn("queued", [t["status"] for t in data["messages"]])
+        self.chat.close()
+        with closing(core.Chat(self.home / 'state', self.chat.provider)) as recovered:
+            self.assertFalse(recovered.busy())
+            self.assertEqual(len(self.runs), 1)
+
 
     def test_branch_does_not_duplicate_live_input(self):
         self.add("extra")

@@ -1657,6 +1657,9 @@ def _meter(state, chat_id, model, data):
 
 
 def progress(options, event):
+    if options.get("run_receipt") is not None:
+        import run_record
+        run_record.observe(options["run_receipt"], event)
     # The desktop lock may itself read events. Never call back under _LOCK.
     if options.get("title_hint") and isinstance(event, dict):
         event = options["title_hint"].filter_event(event)

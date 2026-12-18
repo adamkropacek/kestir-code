@@ -257,7 +257,7 @@ def activity(chat):
         timeline = [dict(row) for row in chat.db.execute(_ORIGINALS + """
             SELECT chat_id, request_id, status AS kind, created_at FROM originals ORDER BY created_at DESC, seq DESC LIMIT 100""")]
     labels = {"done":"Reply complete", "stopped":"Stopped", "running":"Running", "queued":"Queued",
-              "error":"Error", "interrupted":"Interrupted"}
+              "error":"Error", "interrupted":"Interrupted", "incomplete":"Not completed", "waiting":"Waiting for input"}
     for row in timeline:
         row["label"] = labels.get(row["kind"], "Message")
     ids = {c["id"] for c in items["chats"]}

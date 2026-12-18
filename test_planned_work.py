@@ -44,6 +44,9 @@ class Workflow(unittest.TestCase):
         self.started.set()
         if not self.go.wait(6):
             raise TimeoutError()
+        if options.get("plan_from"):
+            events.progress(options, {"type": "item.updated", "item": {"type": "todo_list", "items":
+                [dict(step, status="completed") for step in core._proposal(PLAN)]}})
         return "Verified on a copy."
 
     provider.live_input = True
@@ -57,6 +60,14 @@ class Workflow(unittest.TestCase):
         with self.chat.lock:
             self.assertTrue(self.chat.lock.wait_for(lambda: not self.chat.executing and not self.chat.pending, 5))
         return self.chat.detail(cid)['messages'][-1]
+
+    def test_plan_question_stays_open(self):
+        self.proposal = "Which file should I review?"
+        draft = self.send(workflow="plan")
+        answer = self.finish(draft["chat_id"])
+        self.assertEqual(answer["status"], "waiting")
+        self.assertFalse(answer.get("can_run_plan"))
+        self.assertEqual(len(self.calls), 1)
 
     def test_preview_click_and_duplicate(self):
         draft = self.send(workflow="plan")
@@ -143,7 +154,7 @@ class Workflow(unittest.TestCase):
         for p in ["Which columns?", "No plan", "1. "+'x'*301, "1. Test\n\nUnrelated"]:
             self.proposal=p
             result=self.finish(self.send(workflow="run")["chat_id"])
-            self.assertEqual(result["status"], "done" if p.endswith("?") else "error")
+            self.assertEqual(result["status"], "waiting" if p.endswith("?") else "error")
         self.assertEqual([o["permission"] for _,_,o in self.calls],["read-only"]*4)
 
     def test_claude_tasks_scope_and_fallback(self):

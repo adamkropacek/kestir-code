@@ -189,6 +189,14 @@ def mobile_chat(record, grant=None):
         if allowed:
             fields += ("model", "effort", "speed")
         item["messages"] = [{k: msg[k] for k in fields if k in msg} for msg in record["messages"]]
+        for source, target in zip(record["messages"], item["messages"]):
+            if source.get("status") == "incomplete":
+                reason = (source.get("run_info") or {}).get("reason")
+                if reason in {"pending_changes", "pending_tools", "agent_open", "agent_failed", "agent_no_result",
+                              "awaiting_review", "promised_result", "missing_delivery", "missing_file", "server_unavailable",
+                              "check_error", "operation_denied", "tools_unavailable", "open_unverified",
+                              "open_failed", "verification_failed", "verification_missing", "plan_open"}:
+                    target["run_reason"] = reason
     return item
 
 

@@ -45,7 +45,7 @@ foreach ($id in 'Core','WinForms') {
 $files = @('brand.png','brand@2x.png','favicon.ico','THIRD_PARTY_NOTICES.txt','index.html',
            'controls.js','extras.js','starter.js','insights.js','overview.js','markdown.js','viewer.js','permission.js','queue.js','schedules.js',
            'outputs.py','output_formats.py','output_preview.py',
-           'core.py','providers.py','provider_setup.py','live_run.py','win_provider.py','pc.py','server_host.py','server_worker.py','machines.py','machine_local.py','machines.js',
+           'core.py','completion.py','result_checks.py','run_history.py','run_record.py','providers.py','provider_setup.py','live_run.py','win_provider.py','pc.py','server_host.py','server_worker.py','machines.py','machine_local.py','machines.js',
            'extensions.py','events.py','import_history.py','loops.py','schedules.py','sources.py','workspace.py')
 foreach ($name in $files) { Copy-Item -LiteralPath "$root\$name" -Destination $code }
 foreach ($name in '__init__.py','desktop.py','files.py','storage.py','update.py','usage.py') {

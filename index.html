@@ -160,6 +160,20 @@ h1 {display:none; font-size:26px; letter-spacing:-.9px; line-height:1.25; text-a
 #queued .truncate {flex:1}
 .cancel-turn {color:var(--dim); padding:3px 6px; font-size:12px}
 .queue-state {display:flex; align-items:center; gap:9px}
+.run-checks {margin:9px 0 2px; color:var(--dim); font-size:12px; line-height:1.55; overflow-wrap:anywhere}
+.run-checks summary {cursor:pointer; width:fit-content; padding:5px 0; user-select:none}
+.run-checks summary:hover,.run-checks[open] summary {color:var(--ink)}
+.run-checks ul {margin:3px 0 8px; padding-left:19px}
+.turn[data-status=incomplete] .queue-state,.turn[data-status=waiting] .queue-state {
+  margin:12px 0 4px; display:block; font-size:13px; line-height:1.5; color:var(--ink)}
+.turn[data-status=incomplete] .queue-state strong,.turn[data-status=waiting] .queue-state strong {
+  display:block; font-weight:600; color:light-dark(#925300,#efb96c)}
+.turn[data-status=waiting]:not(:last-child) .queue-state,
+.turn[data-status=incomplete]:not(:last-child) .queue-state,
+.turn[data-status=incomplete]:last-child .past-run {display:none}
+.past-run {margin:8px 0 2px; color:var(--dim); font-size:12px; line-height:1.55}
+.resume-hint {display:block; padding-top:2px; color:var(--ink)}
+@media (max-width:480px) {.turn-duration[data-brief] {display:none}}
 .run-info {display:flex; flex-wrap:wrap; gap:3px 9px; align-items:baseline}
 .run-clock,.tool-duration,.turn-duration,.chat time[data-since],.queue-duration {font-variant-numeric:tabular-nums}
 .chat time[data-since] {font-size:11px; color:var(--ink); white-space:nowrap; flex:none}
@@ -1004,7 +1018,7 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
 const $ = id => document.getElementById(id);
 const input = $('message'), provider = $('provider'), narrow = matchMedia('(max-width:760px)');
 const busy = status => status === 'queued' || status === 'running';
-const labels = {running:'Running', queued:'Queued', sending:'Adding to current run…', steered:'Added to current run', done:'Done', error:'Error', stopped:'Stopped', interrupted:'Interrupted', idle:'Ready'};
+const labels = {running:'Running', queued:'Queued', sending:'Adding to current run…', steered:'Added to current run', done:'Done', error:'Error', stopped:'Stopped', interrupted:'Interrupted', waiting:'Waiting for your input', incomplete:'Not completed', idle:'Ready'};
 const workingLabel = 'Working…';
 const modelName = value => value === 'claude' ? 'Claude' : 'Codex';
 const drafts = new Map();
@@ -2408,10 +2422,10 @@ function renderList() {
     const unread=!!c.unread_request_id && !busy(c.status) && location.protocol!=='https:';
     const dot=entry.row.querySelector('.session-dot');
     const state=busy(c.status)?'running':c.status==='done'?(c.ends_in_question?'question':'done'):
-      ['error','interrupted'].includes(c.status)?'error':'';
+      c.status==='waiting'?'question':['error','interrupted','incomplete'].includes(c.status)?'error':'';
     dot.hidden=!state || (state==='done' && !unread);
     dot.dataset.state=state;
-    dot.title=state==='question'?'Reply ends with a question':state==='done'?'Unread reply':labels[c.status] || '';
+    dot.title=c.status==='waiting'?labels.waiting:state==='question'?'Reply ends with a question':state==='done'?'Unread reply':labels[c.status] || '';
     dot.setAttribute('role','img');
     dot.setAttribute('aria-label',dot.title);
     entry.row.toggleAttribute('data-unread',unread);
@@ -3076,6 +3090,48 @@ function recoverPrompt(m) {
   $('recover-restore').onclick=()=>{dialog.close();append(true)};
   dialog.showModal();
 }
+const runReasons={
+  pending_changes:'An update to the task was not confirmed. Check it before continuing.',
+  pending_tools:'A tool did not return a result.',
+  agent_open:'A delegated check has no final response.',
+  agent_no_result:'The delegated check has no saved result.',
+  agent_failed:'A delegated check stopped or failed.',
+  awaiting_review:'The review result is still missing.',
+  promised_result:'The response promises a result that has not been delivered.',
+  missing_delivery:'The requested file was not linked and verified.',
+  missing_file:'A linked file was missing when the run ended.',
+  server_unavailable:'The local preview stopped responding after the run.',
+  check_error:'A result could not be checked.',
+  operation_denied:'A command was blocked. Review what was done before trying again.',
+  tools_unavailable:'This run had no tool for the reported action.',
+  open_unverified:'The content of the opened tab was not verified.',
+  open_failed:'The browser did not confirm the requested page.',
+  verification_failed:'The reported check failed.',
+  verification_missing:'The reported check has no supporting result.',
+  plan_open:'The plan still has unfinished steps.'
+};
+function runChecks(data) {
+  const block=node('details','run-checks'), list=node('ul');
+  block.append(node('summary','','Run details'),list);
+  const add=text=>list.append(node('li','',text));
+  const history=data.history;
+  if (data.cli_version) add('CLI · '+data.cli_version);
+  if (data.actual_model) add('Model · '+data.actual_model);
+  if (Number.isInteger(data.sources_reported)) add('Instruction files reported by the provider · '+data.sources_reported);
+  if (history) {
+    if (history.included || history.omitted) add('Earlier exchanges · '+history.included+' included, '+history.truncated+' shortened, '+history.omitted+' omitted');
+
+    if (history.out_of_scope) add('From another or unknown workspace · '+history.out_of_scope+' excluded');
+    if (history.missing_images) add('Earlier images not attached · '+history.missing_images);
+  }
+  if (data.checks?.checked_files) add('Local files checked · '+data.checks.checked_files);
+  if (data.checks?.file_rechecks) add('File availability checked again after export.');
+  if (data.checks?.checked_servers) add('Local ports checked · '+data.checks.checked_servers);
+  if (data.changes) add('Additional instructions received · '+data.changes);
+  if (data.phase==='incomplete' && data.reason==='agent_open') add('No final report was received before the assistant stopped.');
+  if (!list.childElementCount) return null;
+  return block;
+}
 function turnNode(provider, m) {
   provider=m.provider || provider;
   const turn = node('article','turn');
@@ -3088,7 +3144,7 @@ function turnNode(provider, m) {
     if (m.text) user.append(node('div','prompt',m.text));
     turn.append(user);
   }
-  if (['done','imported'].includes(m.status) && !m.reply && !m.error) {
+  if (['done','imported','waiting','incomplete'].includes(m.status) && !m.reply && !m.error) {
     turn.dataset.followup='true';
     return turn;
   }
@@ -3101,6 +3157,7 @@ function turnNode(provider, m) {
     const label='Ran '+durationText(m.finished_at-m.started_at)+(wait>=1000 ? ' · Queued '+durationText(wait) : '');
     const elapsed=node('span','turn-duration'+(wait>=1000?' long':''),label);
     elapsed.title='Started '+turnTime.format(m.started_at)+' · Finished '+turnTime.format(m.finished_at);
+    elapsed.toggleAttribute('data-brief',wait<1000 && m.finished_at-m.started_at<1000);
     byline.append(elapsed);
   }
   const actions=node('div','reply-actions');
@@ -3161,6 +3218,21 @@ function turnNode(provider, m) {
   }
   else if (m.status !== 'done' && m.status !== 'imported') {
     const state=node('div','small queue-state',m.status==='running' ? workingLabel : labels[m.status]);
+    if (['incomplete','waiting'].includes(m.status)) {
+      state.setAttribute('role','status');
+      const reason=m.run_info?.reason || m.run_reason;
+      const review=['agent_open','agent_no_result','awaiting_review'].includes(reason);
+      if (m.status==='waiting') {
+        state.replaceChildren(node('strong','','Reply below to continue'));
+      } else {
+        const heading=review ? 'Run ended without a review result' : 'Run ended before completion';
+        state.replaceChildren(node('strong','',heading));
+        if (!review && Object.hasOwn(runReasons,reason)) state.append(document.createTextNode(runReasons[reason]));
+        state.append(node('span','resume-hint',review ? 'Send a message to continue the review.' : 'Send a message to continue.'));
+        turn.append(node('div','past-run', review ? 'Previous run ended without a review result.' :
+          'Previous run ended early. '+(Object.hasOwn(runReasons,reason) ? runReasons[reason] : '')));
+      }
+    }
     if (m.status==='queued') {
       const cancel = node('button','cancel-turn','Cancel');
       cancel.onclick = () => stop(m.request_id,true);
@@ -3176,6 +3248,10 @@ function turnNode(provider, m) {
         row.append(node('span','small','Queued '+durationText(m.started_at-m.created_at)));
       turn.append(row);
     } else turn.append(state);
+  }
+  if (desktop && m.run_info && m.reply) {
+    const checks=runChecks(m.run_info);
+    if (checks) turn.append(checks);
   }
   showActivity(turn,m);
   return turn;
@@ -3343,7 +3419,7 @@ function update() {
     d.sending ? (d.outbox?.length ? 'Sending · '+d.outbox.length+' waiting' : 'Sending…') :
     d.stopping ? 'Stopping…' : d.reading ? 'Reading images…' :
     active && !chat ? (detailError ? 'Unavailable':'Loading…') :
-    ['done','idle','imported','error'].includes(chat?.status) ? '' : labels[chat?.status] || '';
+    ['done','idle','imported','error','waiting','incomplete'].includes(chat?.status) ? '' : labels[chat?.status] || '';
   $('status').classList.toggle('working',running);
   provider.value = selection.provider;
   provider.disabled = !!(active && !chat) || settingsLocked(d) || !!known?.phone_locked || !!known?.phone_grant;

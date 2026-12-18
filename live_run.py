@@ -6,6 +6,7 @@ UI. A receipt belongs to a specific turn. An ambiguous write is never replayed.
 import base64
 import json
 import queue
+import re
 import threading
 import time
 import uuid
@@ -42,6 +43,9 @@ class Codex:
         self.writing = self.declined = False
         self.started = False
         self.sequence = 0
+        self.inject_id = None
+        self.start_id = None
+        self.open_tools = set()
         self.rpc("initialize", {"clientInfo": {"name": "kestir_local", "title": "KESTIR CODE", "version": "1.0"}})
 
     def rpc(self, method, params):
@@ -79,12 +83,30 @@ class Codex:
                 self.declined = True
                 self.inbox.resolve(None)
             return self.result()
-        if key != self.sequence or key not in (1, 2, 3):
+        if key != self.sequence:
+            return
+        if self.inject_id is not None and key == self.inject_id:
+            # Unknown method is a definite non-write. Never replay ambiguous requests.
+            err = msg.get("error")
+            if "error" in msg:
+                if "result" in msg or not isinstance(err, dict) or err.get("code") != -32601:
+                    raise providers.ProviderError("history")
+                text, image = self.payload
+                self.payload = (providers.history_prompt(self.options["role_history"], text), image)
+            elif not isinstance(msg.get("result"), dict):
+                raise providers.ProviderError("history")
+            if self.options.get("run_receipt") is not None:
+                self.options["run_receipt"]["history_mode"] = "labelled" if err else "native"
+            self.start_turn()
             return
         if msg.get("error"):
             raise providers.ProviderError(providers._failure_reason(msg) or "failed")
         opts = self.options
         if key == 1:
+            if opts.get("run_receipt") is not None:
+                version = re.search(r"/(\d+\.\d+\.\d+)(?:\s|$)", str(value.get("userAgent", "")))
+                if version:
+                    opts["run_receipt"]["cli_version"] = version[1]
             self.send({"method": "initialized"})
             params = {
                 "ephemeral": True, "cwd": opts["workspace"], "approvalPolicy": "never",
@@ -103,25 +125,39 @@ class Codex:
         elif key == 2:
             self.thread = _require_id(value["thread"]["id"])
             self.model = value.get("model")
-            effort = providers.effective_effort(opts["effort"])
+            if opts.get("run_receipt") is not None:
+                receipt = opts["run_receipt"]
+                receipt["sources_reported"] = len(value.get("instructionSources") or [])
+                if providers.valid_model_id(self.model):
+                    receipt["actual_model"] = self.model
+            self.effort = providers.effective_effort(opts["effort"])
             if providers.persistent_run("codex", opts):
                 if self.model != opts["model"] or value.get("reasoningEffort") != "persistent":
                     raise providers.ProviderError("persistent")
-                effort = "persistent"
-            self.rpc("turn/start", {"threadId": self.thread, "input": _input(*self.payload),
-                                   "clientUserMessageId": opts["request_id"],
-                                   "effort": effort,
-                                   "serviceTier": providers.SPEED_TIERS.get(opts.get("speed"))})
-            self.payload = None
-        else:
+                self.effort = "persistent"
+            if opts.get("role_history"):
+                items = [{"type": "message", "role": row["role"],
+                          "content": [{"type": "input_text" if row["role"] == "user" else "output_text",
+                                       "text": row["content"]}]} for row in opts["role_history"]]
+                self.inject_id = self.rpc("thread/inject_items", {"threadId": self.thread, "items": items})
+            else:
+                self.start_turn()
+        elif key == self.start_id:
             self.turn = _require_id(value["turn"]["id"])
             self.started = True
+
+    def start_turn(self):
+        opts = self.options
+        self.start_id = self.rpc("turn/start", {"threadId": self.thread, "input": _input(*self.payload),
+                                  "clientUserMessageId": opts["request_id"], "effort": self.effort,
+                                  "serviceTier": providers.SPEED_TIERS.get(opts.get("speed"))})
+        self.payload = None
 
     def event(self, msg):
         method = msg.get("method")
         if "id" in msg:
             if method:
-                # Never turn a request from a tool or server into user approval.
+                # Never grant permissions or session-wide rules from the model.
                 self.send({"id": msg["id"], "error": {"code": -32601, "message": "Unsupported client request"}})
                 return
             return self.response(msg)
@@ -151,6 +187,8 @@ class Codex:
         opts = self.options
         if method == "turn/completed" and p["turn"]["id"] == self.turn:
             self.end = p["turn"]
+            if self.options.get("run_receipt") is not None:
+                self.options["run_receipt"]["checks"]["pending_tools"] = len(self.open_tools)
             events.progress(opts, {"type": "turn.completed" if self.end.get("status") == "completed" else "turn.failed"})
             return self.result()
         if method == "turn/plan/updated":
@@ -178,6 +216,8 @@ class Codex:
                     "type": "sub_agent_activity", "kind": item.get("kind"),
                     "agent_thread_id": item.get("agentThreadId"), "agent_path": item.get("agentPath")}})
             elif kind in _TOOLS:
+                if key:
+                    (self.open_tools.add if method == "item/started" else self.open_tools.discard)(key)
                 self.writing = False
                 if self.answer and self.phase.get(self.current) is None:
                     events.progress(opts, {"type": "commentary", "text": self.answer, "complete": True})
@@ -272,6 +312,8 @@ class Claude:
 
     def result(self):
         if self.end is not None:
+            if self.options.get("run_receipt") is not None:
+                self.options["run_receipt"]["checks"]["pending_tools"] = len(self.tools)
             # A second turn on the same stream may repeat the initial reply verbatim.
             parts = []
             for value in [*self.previous, self.end]:
@@ -331,6 +373,13 @@ def run(process, provider, payload, options, cancel):
     threading.Thread(target=read, daemon=True).start()
     threading.Thread(target=write, daemon=True).start()
     last, ended = time.monotonic(), None
+    deferred = None
+
+    def awaiting_children():
+        return any(row["request_id"] == options["request_id"] and
+                   (row["status"] in ("running", "unknown") or
+                    row["status"] == "done" and not row.get("summary"))
+                   for row in events.subagents(options["chat_id"]))
     try:
         while not cancel.is_set():
             providers._check_timeout(last, providers.LOCAL_IDLE_TIMEOUT)
@@ -340,6 +389,14 @@ def run(process, provider, payload, options, cancel):
                 msg = {}
             if isinstance(msg, Exception):
                 raise msg
+            if deferred is not None:
+                # The child result can be queued immediately after the parent ends.
+                # Drain only existing reports, never authorize new work or replay the turn.
+                if msg and "id" not in msg and (msg.get("params") or {}).get("threadId") != session.thread:
+                    session.event(msg)
+                if msg is None or time.monotonic() - ended >= .65 or not awaiting_children():
+                    return deferred
+                continue
             if msg is None or (ended is not None and time.monotonic() - ended > 4):
                 if session.end:
                     # An ambiguous final addition is marked explicitly by Chat._work.
@@ -351,6 +408,10 @@ def run(process, provider, payload, options, cancel):
                 last = time.monotonic()
                 result = session.event(msg)
                 if result is not None:
+                    if provider == "codex" and options.get("run_receipt") is not None and awaiting_children():
+                        deferred, ended = result, last
+                        options["run_receipt"]["checks"]["late_agent_check"] = True
+                        continue
                     return result
                 if session.end and ended is None:
                     ended = last
