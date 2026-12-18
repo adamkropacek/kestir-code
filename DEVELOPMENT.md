@@ -38,7 +38,7 @@ The first-launch tests use synthetic conversations, temporary databases and prov
 - Run `bash macos/build.sh` to package for the build Mac's architecture using an installed Python interpreter.
 - On Apple silicon, run `bash macos/build.sh --standalone` for the release ZIP with a bundled interpreter. See [RUNTIME.md](RUNTIME.md) for the pinned runtime, notices and verification steps.
 - The builder writes to `.build/release/`, extracts the archive and checks the app signature and file hashes. The standalone build also checks the relocated interpreter, SQLite and HTTPS trust settings. Both builds use ad hoc signing without Apple notarization.
-- To regenerate the community icon, run `swift tools/Brand.swift`.
+- To regenerate the application icon, run `swift tools/Brand.swift`.
 
 ## Build and test Windows x64
 
@@ -67,7 +67,7 @@ In GitHub Actions, choose **Build and verify Windows > Run workflow** and select
 
 ## Optional updates from Git
 
-Source updates are off by default. To opt in, use a dedicated, trusted Git clone on a clean `main` branch tracking the community repository's `origin/main`.
+Source updates are off by default. To opt in, use a dedicated, trusted Git clone on a clean `main` branch tracking the public repository's `origin/main`.
 
 - On macOS, install with `bash macos/build.sh --install --updates`.
 - On Windows, add `-Source (Get-Location).Path` to the `install.ps1 -Archive` command above. Keep Git for Windows installed.

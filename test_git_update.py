@@ -134,10 +134,10 @@ class GitSourceTest(unittest.TestCase):
 
 
 class SourceReadyTest(unittest.TestCase):
-    def test_only_community_repository_is_trusted(self):
+    def test_only_public_repository_is_trusted(self):
         self.assertEqual(set(update.TRUSTED), {
-            'https://github.com/adamkropacek/kestir-code-community.git',
-            'git@github.com:adamkropacek/kestir-code-community.git',
+            'https://github.com/adamkropacek/kestir-code.git',
+            'git@github.com:adamkropacek/kestir-code.git',
         })
 
     def updates(self, changed, pending):

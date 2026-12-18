@@ -267,7 +267,7 @@ if (window.kestirCommunity && !windowsLocal) app.openConnection=(target)=>{
   result.setAttribute('role','status');
   const btn=node('button','primary','Test and save');btn.type='submit';
   const buttons=node('div','g-footer');
-  buttons.append(link('SSH setup guide','https://github.com/adamkropacek/kestir-code-community/blob/main/REMOTES.md'),btn);
+  buttons.append(link('SSH setup guide','https://github.com/adamkropacek/kestir-code/blob/main/REMOTES.md'),btn);
   form.append(label('Computer',targetField),label('Hostname or IPv4 address',host),fields,result,buttons);
   guide.append(form);
   form.onsubmit=async event=>{

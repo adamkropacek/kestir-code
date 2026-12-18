@@ -10,7 +10,7 @@ import threading
 
 _CLT_GIT = '/Library/Developer/CommandLineTools/usr/bin/git'
 GIT = _CLT_GIT if os.access(_CLT_GIT, os.X_OK) else '/usr/bin/git'
-TRUSTED = ('git@github.com:adamkropacek/kestir-code-community.git', 'https://github.com/adamkropacek/kestir-code-community.git')
+TRUSTED = ('git@github.com:adamkropacek/kestir-code.git', 'https://github.com/adamkropacek/kestir-code.git')
 CHECK_EVERY = 15 * 60
 SHA = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 MAIN, TRACKING = 'refs/heads/main', 'refs/remotes/origin/main'
@@ -144,7 +144,7 @@ class Updates:
             threading.Event().wait(CHECK_EVERY)
 
     def source_ready(self):
-        """Only build a clean community checkout at the checked origin/main commit."""
+        """Only build a clean public checkout at the checked origin/main commit."""
         with self.lock:
             pending, self.pending = self.pending, None
         return bool(pending and self.git and self.git.apply(*pending)) and self.changed()

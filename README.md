@@ -2,7 +2,7 @@
 
 A desktop workspace for **Codex** and **Claude Code** on macOS and Windows. Keep project conversations together, run independent tasks in parallel, inspect what each agent delivered and see which models used your tokens.
 
-**[Download for Mac](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** · **[Download for Windows](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)** · **[Follow the illustrated tutorial](GETTING_STARTED.md)**
+**[Download for Mac](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** · **[Download for Windows](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)** · **[Follow the illustrated tutorial](GETTING_STARTED.md)**
 
 ## Start with one account
 
@@ -12,7 +12,7 @@ A desktop workspace for **Codex** and **Claude Code** on macOS and Windows. Keep
 
 You can reopen the walkthrough from **More > Getting started**. Your provider’s pricing and account limits apply. Chats are stored locally. Requests go to the provider you select.
 
-[Installation and security warnings](INSTALL.md) · [Checksums and releases](https://github.com/adamkropacek/kestir-code-community/releases) · [Connect a phone](MOBILE.md) · [Add a remote computer](REMOTES.md)
+[Installation and security warnings](INSTALL.md) · [Checksums and releases](https://github.com/adamkropacek/kestir-code/releases) · [Connect a phone](MOBILE.md) · [Add a remote computer](REMOTES.md)
 
 The Mac app is ad hoc signed without Apple notarization. The Windows app is unsigned and needs WebView2. For upgrades, [back up your data](INSTALL.md#upgrade-restore-or-uninstall) and check existing phone access and scheduled work.
 

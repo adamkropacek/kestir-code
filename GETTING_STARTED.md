@@ -6,8 +6,8 @@ Start with one computer and one account. KESTIR CODE starts its own local servic
 
 ## 1. Open the app
 
-- **[Download for Mac](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** on Apple silicon with macOS 13 or later. Open the ZIP, drag **KESTIR CODE** to Applications and open it there.
-- **[Download for Windows x64](https://github.com/adamkropacek/kestir-code-community/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)**. Right-click the ZIP, choose **Extract All** and open **KESTIR CODE.exe** inside the extracted folder. Keep the files together.
+- **[Download for Mac](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** on Apple silicon with macOS 13 or later. Open the ZIP, drag **KESTIR CODE** to Applications and open it there.
+- **[Download for Windows x64](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)**. Right-click the ZIP, choose **Extract All** and open **KESTIR CODE.exe** inside the extracted folder. Keep the files together.
 
 The Mac download has no Apple notarization. The Windows executable is unsigned and needs Microsoft Edge WebView2. If your system blocks the app, see [installation help and checksums](INSTALL.md). That guide also covers Intel Macs and upgrades.
 
