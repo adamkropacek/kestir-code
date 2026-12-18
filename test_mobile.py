@@ -398,6 +398,7 @@ class PhoneTest(unittest.TestCase):
                 self.assertEqual(len(self.calls),1)
                 if remember:
                     page.locator("#open-sidebar").click()
+                    page.locator("#phone-settings").click()
                     page.locator("#disconnect-phone").click()
                     expect(page.locator("#code")).to_be_visible()
                     self.assertFalse(self.controller.status()["paired"])

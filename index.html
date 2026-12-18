@@ -1503,30 +1503,51 @@ function syncComposerUsage() {
     break;
   }
 }
-function renderUsage() {
-  const now=Date.now(), header=node('button','usage-row');
-  header.setAttribute('aria-label','Accounts');
-  header.onclick=()=>openAccount();
-  for (const label of ['Accounts','Session','Weekly']) header.append(node('span','',label));
-  $('usage').replaceChildren(header);
+function renderUsageTable(table) {
+  if (!table || table.hidden) return;
+  const now=Date.now();
+  if (!table.firstElementChild) {
+    const header=node(desktop?'button':'div','usage-row');
+    if (desktop) {
+      header.setAttribute('aria-label','Accounts');
+      header.onclick=()=>openAccount();
+    }
+    for (const label of [desktop?'Accounts':'Mac accounts','Session','Weekly']) header.append(node('span','',label));
+    table.append(header);
+  }
   for (const key of accountKeys) {
-    const data=usage?.[key], row=node('button','usage-row'), name=node('span');
-    row.dataset.provider=key;
-    row.onclick=()=>openAccount(key);
-    name.append(icon(key),modelName(key));
-    row.append(name);
+    const data=usage?.[key];
+    let row=table.querySelector('[data-provider="'+key+'"]');
+    if (!row) {
+      row=node('button','usage-row');
+      row.dataset.provider=key;
+      row.setAttribute('aria-haspopup','dialog');
+      row.onclick=()=>openAccount(key);
+      const name=node('span');
+      name.append(icon(key),modelName(key));
+      row.append(name);
+      table.append(row);
+    }
+    const cells=[];
     for (const [period,ttl,caption] of periods) {
       const {value,pct,reset}=reading(data,period,ttl,now);
       const meter=node('span','quota '+period+(value==='-'?' missing':''));
       meter.append(node('span','quota-number',value),usageBar(modelName(key)+' '+caption,value,pct));
       if (reset) meter.title='Resets '+resetDate.format(reset);
       else if (value==='-') meter.title='No current reading on this computer';
-      row.append(meter);
+      cells.push(meter);
     }
+    if (!desktop && cells.every(cell=>cell.classList.contains('missing'))) {
+      cells.splice(0,2,node('span','no-reading',loadingUsage?'Checking…':'Unavailable'));
+    }
+    row.replaceChildren(row.firstElementChild,...cells);
     row.title=(data?.plan?data.plan+' · ':'')+checked(data?.observedAtMs,now);
     row.classList.toggle('stale',now-data?.observedAtMs>300000);
-    $('usage').append(row);
   }
+}
+function renderUsage() {
+  renderUsageTable($('usage'));
+  if (!desktop) renderUsageTable($('phone-accounts'));
   syncComposerUsage();
   if ($('account-details').open) renderAccount($('account-details').dataset.account);
 }
@@ -1592,7 +1613,8 @@ function decorateRow(entry,id) {
 // When the list first opens, keep the last visible row clear of the account dock.
 const chatList=$('chats'), chatSpace=$('chat-space');
 function fitChatList() {
-  if (!chatSpace.isConnected) return;
+  // Phones scroll through the entire viewport, including partially visible rows.
+  if (!desktop || !chatSpace.isConnected) return;
   const available=chatSpace.clientHeight;
   let edge=0;
   // Measure only the visible rows. Group headings and chat rows have different heights.
@@ -2420,7 +2442,18 @@ function renderList() {
     }
   }
   let placedSearch=!desktop;
+  // A background chat update must not detach the button under a finger.
+  const phoneFolders=new Map();
+  if (!desktop) for (const el of chatList.querySelectorAll('.custom-group')) phoneFolders.set(el.dataset.group,el);
   function sectionHeader(key,label) {
+    if (!desktop) {
+      const current=chatList.querySelector('.list-heading');
+      if (current) {
+        current.firstElementChild.setAttribute('aria-expanded',String(!closedGroups.has(key)));
+        items.push(current);
+        return !closedGroups.has(key);
+      }
+    }
     const wrap=node('div','list-heading');
     const bar=disclosure('group',label,!closedGroups.has(key),()=>toggle(closedGroups,key));
     bar.append(node('span','truncate',label));
@@ -2499,25 +2532,33 @@ function renderList() {
   }
   // Keep running conversations reachable without opening a collapsed folder or its agent trees.
   function showRunning(root) {
-    if (root.status==='running') renderRow(root,1,{compact:true});
+    if (root.status==='running') renderRow(root,1,{compact:true,inFolder:true});
     for (const child of children.get(root.id)||[]) showRunning(child);
   }
   if (!desktop && names.length) items.push(node('div','folder-heading','Folders'));
   for (const name of names) {
     const key=groupKey(name), open=!!groupOpen(name), rows=groups.get(name)||[];
-    const wrap=node('div','custom-group');
+    const existing=phoneFolders.get(name);
+    const wrap=existing || node('div','custom-group');
     wrap.dataset.group=name;
-    const bar=disclosure('group',name,open,()=>{
+    const bar=existing?.firstElementChild || disclosure('group',name,open,null);
+    bar.setAttribute('aria-expanded',String(open));
+    bar.onclick=()=>{
       if (open) {expandedEnvironments.delete(key);closedGroups.add(key)}
       else {closedGroups.delete(key);expandedEnvironments.add(key)}
       renderList();
       Array.from(chatList.querySelectorAll('.custom-group')).find(el=>el.dataset.group===name)?.firstElementChild.focus({preventScroll:true});
-    });
+    };
     const temporary=agentRows.folders.get(name);
     const count=rows.reduce((sum,c)=>sum+familyCount(c),0)+(temporary?.length || 0);
-    bar.title=name;
-    bar.append(icon('group-folder'),node('span','truncate',name),node('span','group-count',count));
-    wrap.append(bar);
+    if (existing) {
+      const badge=bar.querySelector('.group-count');
+      if (badge.textContent!==String(count)) badge.textContent=String(count);
+    } else {
+      bar.title=name;
+      bar.append(icon('group-folder'),node('span','truncate',name),node('span','group-count',count));
+      wrap.append(bar);
+    }
     if (desktop) {
       const edit=node('button','icon');
       edit.title='Edit group '+name;
@@ -4365,17 +4406,22 @@ window.kestir.preferences.then(p=>{
 }).catch(()=>{});
 sidebar(!narrow.matches);
 openChat(null);
+let pendingPhoneModels;
 function loadModels() {
-  return api(desktop?'models':'phone-options').then(data=>{
+  if (!desktop && pendingPhoneModels) return pendingPhoneModels;
+  const request=api(desktop?'models':'phone-options').then(data=>{
     window.kestir.hasSetup=data.setup===true;
     macModels=data.models || [];
     claudeModels=data.claude || [];
     claudeAliases=data.claude_aliases || [];
     window.phoneLaunch?.start(data);
   }).catch(()=>{}).finally(()=>{
+    pendingPhoneModels=null;
     modelsLoaded=true;
     update();
   });
+  if (!desktop) pendingPhoneModels=request;
+  return request;
 }
 input.disabled=false;
 window.kestir.loadModels=loadModels;

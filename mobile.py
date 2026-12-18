@@ -544,36 +544,46 @@ REMOTE_LOGIN = (LOGIN.replace(b"Connect to your Mac", b"Remote Sessions")
 
 PHONE = META + """<style>
 #panel-entry,#extra-panel,#footer-settings,#footer-machine,#footer-analytics,
-#header-agents,#usage,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
+#header-agents,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
 #dock .meta,#dock:has(#composer[hidden]) #queued,main:has(#composer[hidden]) :is(.cancel-turn,.recover-prompt),
 #main:has(#status.working) .turn[data-status=running] .queue-state,
 #dock:has(#composer:not([hidden])) #mobile-note{display:none!important}
-#disconnect-phone{font-size:13px;font-weight:500;min-height:42px;padding:0 10px;margin-left:auto}
+/* A fixed phone header and thumb controls surround the scrollable conversation list. */
 #sidebar{
-  --row-size:clamp(17px,calc(var(--text-size,15px) + 2px),21px);--row-height:max(50px,calc(var(--row-size) * 2.7));
-  padding-top:max(8px,env(safe-area-inset-top))
+  --row-size:clamp(14px,calc((var(--text-size,15px) + 2px) * .85),19px);--row-height:max(44px,calc(var(--row-size) * 2.7));
+  --side:#f5f5f2;--dim:#595955;--hover:#eaeae6;--selection:#e6e6e1;
+  background:var(--side);border:0;overflow:visible;padding: max(10px,env(safe-area-inset-top)) 12px max(14px,env(safe-area-inset-bottom));
 }
-#sidebar .brand{height:50px;gap:6px;white-space:nowrap}
-#sidebar #toggle-search,#sidebar #close-sidebar{width:44px;height:44px}
+:root[data-theme=dark] #sidebar{--side:#171717;--dim:#b7b7b2;--hover:#242424;--selection:#30302f}
+#sidebar .brand{height:54px;font-size:18px;letter-spacing:-.65px;font-weight:650;gap:9px;padding:0 4px 0 7px;white-space:nowrap}
+#sidebar .mark{width:32px;height:32px;border-radius:8px}
+#sidebar .icon{width:44px;height:44px;color:var(--ink);border-radius:50%}
+#sidebar .icon svg{width:22px;height:22px}
 #sidebar #close-sidebar{margin-left:0}
+#sidebar :is(#toggle-search,#close-sidebar,#phone-settings,#archive-filter),#main header :is(#open-sidebar,#quick-new){
+  background:var(--phone-button);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 10%,transparent),0 2px 6px #00000006;
+}
+#sidebar #toggle-search[aria-expanded=true]{background:var(--selection)}
 #sidebar #search{flex:none;padding:0 14px;min-height:46px;font-size:17px;border-radius:14px;margin:6px 0}
-#sidebar #chat-space{border:0;flex:1 1 0;min-height:0}
+#sidebar #chat-space{border:0;flex:0 1 auto;min-height:0}
+#sidebar #chats{max-height:100%}
 #sidebar #chats,#sidebar #draft-section{overscroll-behavior:contain;scrollbar-width:none;overflow-x:hidden}
 #sidebar #draft-section{padding:0;border-top:0;max-height:28dvh}
 #sidebar .list-heading,#sidebar #conversation-heading,#sidebar .group,#sidebar .day{
-  height:46px;font-size:15px;line-height:1.25;color:var(--dim);font-weight:500;
+  height:44px;font-size:13px;line-height:1.25;color:var(--dim);font-weight:500;
 }
 #sidebar :is(#conversation-heading,.group,.day){padding:0 12px}
-#sidebar :is(.list-heading,#conversation-heading,.day):not(:first-child){height:54px;padding-top:8px}
+#sidebar :is(#conversation-heading,.day){height:36px;padding-top:4px}
 #sidebar .group .twist{width:18px;height:18px;margin-left:auto}
 #sidebar .group[aria-expanded=true] .twist{transform:rotate(180deg)}
 #sidebar #active-filter{height:44px}
-#sidebar #archive-filter,#sidebar .custom-group .group{font-size:var(--row-size);font-weight:400;height:var(--row-height);color:var(--ink);gap:13px;border-radius:13px}
-#sidebar :is(#archive-filter,.custom-group .group) svg:not(.twist){width:21px;height:21px}
-#sidebar .group-count,#sidebar #draft-section .draft-count{font-size:14px}
+#sidebar #archive-filter,#sidebar .custom-group .group{font-size:var(--row-size);font-weight:400;height:var(--row-height);color:var(--ink);gap:10px;border-radius:13px}
+#sidebar :is(#archive-filter,.custom-group .group) svg:not(.twist){width:18px;height:18px}
+#sidebar .group-count,#sidebar #draft-section .draft-count{font-size:13px}
 /* Keep folder names on the same axis as chats, with a separate trailing count and arrow. */
-#sidebar .folder-heading{height:46px;display:flex;align-items:center;padding:0 12px;color:var(--dim);font-size:15px;font-weight:500}
-#sidebar .folder-heading:not(:first-child){height:54px;padding-top:8px}
+#sidebar .folder-heading{height:36px;display:flex;align-items:center;padding:0 12px;color:var(--dim);font-size:13px;font-weight:500}
+#sidebar .folder-heading:not(:first-child){height:36px;padding-top:4px}
 #sidebar #chats .custom-group{border-radius:13px}
 #sidebar .custom-group .group{font-weight:500;text-align:left}
 @media(hover:none){
@@ -586,7 +596,7 @@ PHONE = META + """<style>
 #sidebar .custom-group .group svg:not(.twist){color:var(--dim)}
 #sidebar .tree-row .chat,#sidebar .draft-open,#sidebar .draft-row{
   font-size:var(--row-size);height:var(--row-height);line-height:1.25;letter-spacing:-.2px;
-  color:var(--ink);border-radius:14px;margin:0;gap:13px;
+  color:var(--ink);border-radius:14px;margin:0;gap:10px;
 }
 #sidebar .chat{padding:0 12px}
 #search:not(:placeholder-shown) ~ #chat-space .tree-row .chat{height:auto;min-height:var(--row-height);padding-block:7px}
@@ -595,10 +605,10 @@ PHONE = META + """<style>
 }
 #sidebar .draft-open{padding:0 48px 0 12px}
 #sidebar .draft-delete{width:44px;height:44px;right:0}
-#sidebar :is(.draft-delete,.draft-open,.chat) svg:first-child{width:21px;height:21px}
+#sidebar :is(.draft-delete,.draft-open,.chat) svg:first-child{width:18px;height:18px}
 :root #sidebar #chats .chat[aria-current=true]{background:var(--selection)}
 #sidebar .chat time:not([data-since]),#sidebar .chat[data-machine=mac] .host-mark{display:none}
-#sidebar .chat time[data-since],#sidebar .chat .small{font-size:14px}
+#sidebar .chat time[data-since],#sidebar .chat .small{font-size:13px}
 #sidebar .chat .host-mark{width:18px;height:18px}
 #sidebar .chat .draft-mark{width:16px;height:16px}
 #sidebar .tree-row[data-child]{--indent:min(36px,var(--tree-offset))!important}
@@ -620,7 +630,7 @@ PHONE = META + """<style>
 #sidebar .tree-row[data-folder-member] .chat{gap:10px}
 #sidebar .tree-row[data-folder-member] .chat time[data-since]{margin-left:-4px}
 /* A long timer and the computer icon must not squeeze the title down to one letter. */
-@container (max-width:290px){
+@container (max-width:310px){
   #sidebar .tree-row[data-child] .chat:has(time[data-since]){
     display:grid;grid-template-columns:21px 8px max-content auto 1fr;grid-template-rows:auto auto;
     align-content:center;column-gap:7px;row-gap:2px;min-height:54px
@@ -632,6 +642,102 @@ PHONE = META + """<style>
   #sidebar .tree-row[data-child] .chat:has(time[data-since]) .host-mark{grid-column:4;grid-row:2;width:15px;height:15px}
   #sidebar .tree-row[data-child] .chat:has(time[data-since]) .draft-mark{grid-column:5;grid-row:2}
 }
+
+#sidebar #draft-section .group{background:var(--side)}
+#sidebar .draft-expand,#sidebar .empty{font-size:14px;min-height:44px}
+#sidebar #archive-filter{padding-inline:12px;margin:6px 0}
+#sidebar #archive-filter[aria-expanded=true]{background:var(--selection)}
+#sidebar .foot{border:0;padding:10px 0 0;margin-top:auto;gap:12px;justify-content:space-between}
+#sidebar .foot :is(#phone-settings,#new-chat){margin:0;min-height:46px;border-radius:24px;padding:0 16px;
+  font-size:15px;font-weight:500;line-height:1;gap:8px;justify-content:center}
+#sidebar .foot #phone-settings{color:var(--ink)}
+#sidebar .foot #new-chat{background:var(--ink);color:var(--bg);flex:1}
+#sidebar .foot :is(#phone-settings,#new-chat) svg:first-child{color:inherit;width:19px;height:19px}
+:root{--phone-button:#fff;--phone-sheet:#f4f4f4}
+:root[data-theme=dark]{--phone-button:#292929;--phone-sheet:#191919}
+button,select{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button{-webkit-user-select:none;user-select:none}
+#main header :is(#open-sidebar,#quick-new),#main :is(#attach,#send){width:44px;height:44px;border-radius:50%}
+#main #stop{min-height:44px}
+#main header :is(#open-sidebar,#quick-new) svg{width:20px;height:20px}
+#main #send:disabled{background:var(--phone-button);box-shadow:inset 0 0 0 1px var(--line)}
+#main #send:enabled{background:var(--ink);color:var(--bg)}
+@media(hover:none){
+  #sidebar :is(.chat,.group,.toggle,.draft-open):not([aria-current=true],[id]):hover,
+  #main .picker:has(select:enabled):hover{background:transparent}
+  #main #send:enabled:hover{opacity:1}
+}
+#sidebar button:enabled:active,#main button:enabled:active,dialog button:enabled:active{opacity:.66}
+#sidebar #chats :is(.chat,.group):enabled:active{background:var(--selection)}
+#sidebar #usage{padding:9px 0 0;margin-top:8px;border-color:var(--line)}
+#sidebar #usage:empty,body.typing #sidebar #usage{display:none}
+:is(#usage,#phone-accounts) .usage-row{
+  display:grid;grid-template-columns:minmax(0,1.3fr) repeat(2,minmax(60px,.85fr));
+  align-items:center;gap:14px;padding:0 12px;color:var(--ink);font-size:14px;min-height:44px;
+}
+:is(#usage,#phone-accounts) .usage-row:first-child{
+  color:var(--dim);font-size:12px;font-weight:500;min-height:24px;line-height:1.3;padding:0 12px;
+}
+:is(#usage,#phone-accounts) .usage-row svg{width:17px;height:17px}
+:is(#usage,#phone-accounts) .usage-row .quota{display:grid;grid-template-columns:1fr;gap:4px;font-size:13px}
+:is(#usage,#phone-accounts) .usage-row .quota-track{height:4px;width:100%;background-color:color-mix(in srgb,var(--ink) 13%,transparent)}
+:is(#usage,#phone-accounts) .usage-row .no-reading{grid-column:2/-1;color:var(--dim);font-size:13px}
+#usage .usage-row:hover{box-shadow:none}
+#phone-options,#account-details{width:min(100%,480px);max-width:100%;max-height:92dvh;overflow:auto;overscroll-behavior:contain;
+  margin:auto auto 0;background:var(--phone-sheet);padding:14px 18px max(18px,env(safe-area-inset-bottom));border:0;
+  border-radius:24px 24px 0 0;box-shadow:0 -1px 0 var(--line);color:var(--ink)}
+:is(#phone-options,#account-details)::backdrop{background:#0008}
+:is(#phone-options,#account-details) h2{display:flex;align-items:center;justify-content:space-between;min-height:44px;
+  font-size:21px;font-weight:600;letter-spacing:-.55px;margin:0 0 14px 3px}
+#phone-options h2 button{height:44px;width:44px;background:var(--phone-button);border-radius:50%}
+#phone-options h2 svg{width:20px;height:20px}
+#phone-accounts,#phone-appearance{margin-bottom:16px;background:var(--phone-button);border-radius:16px;overflow:hidden}
+#phone-accounts{padding:10px 2px 4px}
+#phone-accounts .usage-row{font-size:15px;min-height:49px}
+#phone-accounts .usage-row:first-child{font-size:13px;min-height:24px}
+#phone-options #theme,#phone-options label,#phone-options #disconnect-phone{display:flex;justify-content:space-between;align-items:center;
+  width:100%;height:auto;min-height:52px;color:var(--ink);margin:0;padding:0 14px;font-size:16px;font-weight:400;border-radius:0}
+#phone-options #theme{border-top:1px solid var(--line)}
+#phone-options #theme::after{content:"";width:46px;height:28px;border-radius:16px;background:
+  radial-gradient(circle at 14px 14px,#fff 10px,transparent 11px),#777}
+#phone-options #theme[aria-pressed=true]::after{background:radial-gradient(circle at 32px 14px,#fff 10px,transparent 11px),#358456}
+#phone-options #font-size{max-width:none;min-height:44px;font-size:16px;text-align:right}
+#phone-options #disconnect-phone{background:var(--phone-button);border-radius:16px;color:var(--error);justify-content:center}
+#account-body{font-size:15px}
+#account-body :is(.observed,.remaining,.missing){font-size:13px}
+#account-details #account-close{width:100%;min-height:46px;border-radius:24px;font-size:16px}
+@media(min-width:650px){#phone-options,#account-details{margin:auto;border-radius:24px}}
+@media(max-width:760px){
+  #sidebar{width:min(100%,430px);padding-inline:max(12px,env(safe-area-inset-left)) max(12px,env(safe-area-inset-right))}
+  body.typing #sidebar{position:absolute;padding-top:0;padding-bottom:6px}
+  body.typing #sidebar .brand{height:48px}
+  body.typing #sidebar:has(#search:not([hidden])) :is(#draft-section,#archive-filter,.foot){display:none}
+  body.typing #sidebar .foot{padding-top:4px}
+}
+#sidebar .foot #archive-filter{width:46px;height:46px;justify-content:center;margin:0;padding:0;border-radius:50%}
+#sidebar .foot #archive-filter .twist{display:none}
+#sidebar .foot #archive-filter span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#phone-account-link{display:none}
+@media(max-height:680px){
+  #sidebar #usage{display:none}
+  #sidebar #phone-account-link{display:flex;align-items:center;min-height:48px;margin-top:6px;padding:0 12px;
+    font-size:14px;gap:7px;border-top:1px solid var(--line);border-radius:0}
+  #phone-account-link span{margin-right:auto;font-size:13px;color:var(--dim)}
+  #phone-account-link svg{width:16px;height:16px}
+  #phone-account-link svg:last-child{transform:rotate(-90deg);color:var(--dim)}
+  body.typing #sidebar #phone-account-link{display:none}
+  #sidebar .foot{padding-top:6px;gap:8px}
+}
+@media(max-height:440px){
+  #sidebar #phone-account-link{display:none}
+  #sidebar .brand{height:46px}
+  #sidebar{padding-block:4px}
+}
+@media(max-width:360px){
+  #sidebar .brand{font-size:16px;gap:6px}
+  #sidebar .foot :is(#phone-settings,#new-chat){padding-inline:10px}
+  :is(#usage,#phone-accounts) .usage-row{gap:9px;padding-inline:10px}
+}
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 body.typing{height:var(--visible-height);position:absolute;inset:var(--visible-top) 0 auto;padding-top:0}
 body.typing #main #dock{padding-bottom:6px}
@@ -639,7 +745,7 @@ body.typing #main.home #dock{padding-top:48px}
 body.typing #main #message{max-height:min(110px,calc(var(--visible-height) * .22))}
 body.typing #main header{height:44px;min-height:44px}
 #main .choices{min-width:0;width:100%;order:-1;gap:0 6px;flex-wrap:wrap}
-#main .choices select{font-size:13px;min-height:38px;max-width:100%;text-overflow:ellipsis}
+#main .choices select{font-size:14px;min-height:44px;max-width:100%;text-overflow:ellipsis}
 #main #model{flex:1 1 calc(100% - 115px);min-width:0}
 #main #effort,#main #speed{flex:0 1 auto;max-width:48%}
 #main .choices .picker{flex:none;padding-inline:0}
@@ -679,7 +785,6 @@ body.typing #main header{height:44px;min-height:44px}
   }
   window.fetch = async (path,options={})=>{
     if(typeof path!=='string' || !path.startsWith('/api/')) return request(path,options);
-    if(path==='/api/usage')return new Response('{}');
     if(path==='/api/drafts')return new Response(JSON.stringify(options.method==='POST'?{ok:true}:{drafts:[]}));
     const target=new URL(path,location.origin);
     if(target.origin!==location.origin)throw Error('Local requests only.');
@@ -718,10 +823,65 @@ body.typing #main header{height:44px;min-height:44px}
         button.disabled=false;
       }
     };
-    const search=document.getElementById('toggle-search');
-    document.getElementById('close-sidebar').before(search);
+    const byId=id=>document.getElementById(id);
+    const close=byId('close-sidebar'), search=byId('toggle-search');
+    close.before(search);
+    close.querySelector('use').setAttribute('href','#close');
     search.setAttribute('aria-controls','search');
-    document.querySelector('#sidebar .foot').append(button);
+    const settings=document.createElement('button');
+    settings.id='phone-settings';
+    settings.type='button';
+    settings.setAttribute('aria-label','Phone settings');
+    settings.setAttribute('aria-haspopup','dialog');
+    settings.append(byId('footer-settings').querySelector('svg').cloneNode(true));
+    settings.append('Settings');
+    document.querySelector('#sidebar .foot').append(settings,byId('new-chat'));
+    const dialog=document.createElement('dialog');
+    dialog.id='phone-options';
+    dialog.setAttribute('aria-labelledby','phone-options-title');
+    dialog.innerHTML='<h2><span id="phone-options-title">Phone settings</span>'+
+      '<button aria-label="Close settings"><svg><use href="#close"/></svg></button></h2>'+
+      '<section id="phone-accounts" aria-label="Mac accounts"></section>'+
+      '<div id="phone-appearance"><label for="font-size">Text size</label></div>';
+    dialog.querySelector('button').onclick=()=>dialog.close();
+    const theme=byId('theme'), size=byId('font-size');
+    theme.textContent='Dark mode';
+    size.title='Text size';
+    size.setAttribute('aria-label','Text size');
+    dialog.querySelector('label').append(size);
+    dialog.querySelector('#phone-appearance').append(theme);
+    dialog.append(button);
+    document.body.append(dialog);
+    const remote=!!document.querySelector('meta[name="kestir-remote"]');
+    byId('usage').hidden=byId('phone-accounts').hidden=!remote;
+    const archive=byId('archive-filter'), shortScreen=matchMedia('(max-height:680px)');
+    const placeArchive=()=>{
+      if(shortScreen.matches) settings.after(archive);
+      else byId('usage').before(archive);
+    };
+    shortScreen.addEventListener('change',placeArchive);
+    placeArchive();
+    if(remote){
+      const compact=document.createElement('button');
+      compact.id='phone-account-link';
+      compact.setAttribute('aria-haspopup','dialog');
+      compact.innerHTML='<span>Mac accounts</span><svg><use href="#codex"/></svg>Codex '+
+        '<svg><use href="#claude"/></svg>Claude<svg><use href="#down"/></svg>';
+      compact.onclick=()=>openAccount();
+      byId('usage').after(compact);
+      renderUsage();
+    }
+    settings.onclick=()=>{
+      dialog.showModal();
+      if(remote) loadUsage(true);
+    };
+    for(const sheet of [dialog,byId('account-details')]){
+      sheet.addEventListener('click',event=>{
+        if(event.target!==sheet) return;
+        const r=sheet.getBoundingClientRect();
+        if(event.clientX<r.left || event.clientX>r.right || event.clientY<r.top || event.clientY>r.bottom) sheet.close();
+      });
+    }
   },{once:true});
 })();
 </script>"""
@@ -760,6 +920,37 @@ def app_html(*, remote=False):
         before, closing, after = page.rpartition("</body>")
         page = before + "<script>" + script + "</script>" + closing + after
     return page.encode()
+
+
+def phone_usage(snapshot):
+    """Expose just the numeric windows understood by the phone's account view."""
+    def copy_time(source, target, key):
+        value = source.get(key)
+        if type(value) is int and 0 < value <= 8640000000000000:
+            target[key] = value
+
+    result = {}
+    for provider in ("codex", "claude"):
+        data = snapshot.get(provider)
+        if not isinstance(data, dict):
+            continue
+        account = {}
+        for period in ("session", "weekly"):
+            item = data.get(period)
+            if not isinstance(item, dict):
+                continue
+            window = {}
+            pct = item.get("usedPct")
+            if type(pct) in (int, float) and 0 <= pct <= 100:
+                window["usedPct"] = pct
+            copy_time(item, window, "resetAtMs")
+            if window:  # Claude Code can report the reset before it reports a percentage.
+                copy_time(item, window, "observedAtMs")
+                account[period] = window
+        if account:
+            copy_time(data, account, "observedAtMs")
+            result[provider] = account
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -823,6 +1014,28 @@ class Handler(BaseHTTPRequestHandler):
             raise core.Problem(400, "Invalid request.")
         return data
 
+    def remote_usage(self, remote):
+        # The desktop meter can take up to five seconds. Let concurrent requests
+        # reuse the last safe reading while keeping chat polling and revocation free.
+        with remote.lock:
+            remote.check(self.headers)
+            now = time.monotonic()
+            if now < remote.usage_until:
+                return remote.usage
+            remote.usage_until = now + 10
+        try:
+            snapshot = self.server.usage_provider()
+        except Exception:
+            snapshot = {}
+        try:
+            result = phone_usage(self.server.chat.account_usage(snapshot if isinstance(snapshot, dict) else {}))
+        except Exception:
+            result = {}
+        with remote.lock:
+            remote.check(self.headers)
+            remote.usage = result
+            return result
+
     def route(self):
         server = self.server
         logins = self.headers.get_all("Tailscale-User-Login", [])
@@ -854,6 +1067,8 @@ class Handler(BaseHTTPRequestHandler):
         server.access.check(self.headers)
         if not post and self.path == "/app":
             return app_html(remote=bool(remote)), "text/html"
+        if remote and not post and self.path == "/api/usage":
+            return self.remote_usage(remote), "application/json"
         if post and self.path == "/api/dictate":
             # Only fixed-format mono PCM, no codecs, filenames or model selection from the phone.
             if not DICTATION.acquire(blocking=False):
@@ -932,6 +1147,8 @@ class Controller:
         self.http = http = PhoneServer(("127.0.0.1", 0 if remote_access else PORT), Handler)
         http.chat = server.chat
         http.remote = remote_access is not None
+        if http.remote:
+            http.usage_provider = lambda: server.usage_provider()
         http.access = remote_access or Access()
         http.owner = owner
         http.origin = origin

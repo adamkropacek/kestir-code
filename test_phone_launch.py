@@ -56,6 +56,108 @@ class PhoneLaunch(unittest.TestCase):
             finally:
                 phone.context.close()
 
+    def test_phone_accounts_settings_and_compact_controls(self):
+        with self.paired() as (phone, service):
+            p = phone.locator
+            p("#message").fill("Keep this draft")
+            p("#open-sidebar").tap()
+            expect(p("#usage [data-provider=codex] .weekly")).to_have_text("31%")
+            expect(p("#usage [data-provider=claude] .session")).to_have_text("9%")
+            for width, height in ((320, 568), (390, 844), (430, 932)):
+                phone.set_viewport_size(dict(width=width, height=height))
+                expect(p("#phone-settings")).to_be_in_viewport()
+                expect(p("#new-chat")).to_be_in_viewport()
+                self.assertEqual(p("#sidebar").bounding_box()["width"], width)
+                if height < 680:
+                    expect(p("#phone-account-link")).to_be_visible()
+                    self.assertGreater(p("#chat-space").bounding_box()["height"], 0)
+                    p("#phone-account-link").tap()
+                    expect(p("#account-body time")).to_have_count(4)
+                    p("#account-close").tap()
+                else:
+                    p("#usage [data-provider=codex]").tap()
+                    expect(p("#account-caption")).to_have_text("Codex")
+                    expect(p("#account-body time")).to_have_count(2)
+                    p("#account-close").tap()
+                p("#phone-settings").tap()
+                expect(p("#phone-accounts [data-provider=codex] .session")).to_have_text("12%")
+                p("#phone-accounts [data-provider=claude]").tap()
+                expect(p("#account-caption")).to_have_text("Claude")
+                expect(p("#account-body")).to_contain_text("22% used")
+                expect(p("#account-close")).to_be_in_viewport()
+                p("#account-close").tap()
+                expect(p("#phone-options")).to_be_visible()
+                p("#phone-options h2 button").tap()
+            phone.route("**/api/usage", lambda r: r.fulfill(status=503, json={"error":"Unavailable"}))
+            p("#phone-settings").tap()
+            expect(p("#phone-accounts .no-reading")).to_have_count(2)
+            expect(p("#phone-accounts")).not_to_contain_text("0%")
+            phone.unroute("**/api/usage")
+            p("#phone-accounts [data-provider=codex]").tap()
+            expect(p("#account-body")).to_contain_text("31% used")
+            phone.touchscreen.tap(22, 80)
+            expect(p("#account-details")).to_be_hidden()
+            expect(p("#phone-options")).to_be_visible()
+            phone.touchscreen.tap(22, 80)
+            expect(p("#phone-options")).to_be_hidden()
+            p("#close-sidebar").tap()
+            expect(p("#message")).to_have_value("Keep this draft")
+            self.assertFalse(self.calls)
+
+    def test_first_target_tap_while_loading_and_retry(self):
+        with self.paired() as (phone, service):
+            p = phone.locator
+            stalled = []
+            # Stall the first request, then return the same failure for automatic retries.
+            phone.route("**/api/phone-options", lambda r: r.fulfill(status=503, json={"error":"Offline"}))
+            phone.route("**/api/phone-options", lambda route: stalled.append(route), times=1)
+            phone.reload()
+            expect(p("#phone-destination")).to_be_visible()
+            p("#phone-destination").tap()
+            expect(p("#phone-launch")).to_be_visible()
+            expect(p("#phone-availability")).to_contain_text("Loading computers")
+            self.assertEqual(len(stalled), 1)
+            stalled.pop().fulfill(status=503, json={"error":"Offline"})
+            expect(p("#phone-apply")).to_have_text("Try again")
+            phone.unroute("**/api/phone-options")
+            p("#phone-apply").tap()
+            expect(p("#phone-folders")).to_contain_text("Workspace")
+            p("#phone-launch h2 button").tap()
+            phone.route("**/api/phone-options", lambda route: stalled.append(route))
+            phone.reload()
+            p("#phone-destination").tap()
+            expect(p("#phone-launch")).to_be_visible()
+            self.assertEqual(len(stalled), 1)
+            stalled.pop().fallback()
+            expect(p("#phone-folders")).to_contain_text("Workspace")
+            p("#phone-launch h2 button").tap()
+            self.assertFalse(self.calls)
+
+    def test_folder_tap_during_background_refresh(self):
+        with self.paired() as (phone, service):
+            with service.lock, service.db as db:
+                db.executemany("""INSERT INTO chats(id,title,group_name,provider,updated_at,remote_enabled)
+                               VALUES (?,?,?,'codex',?,1)""",
+                               [("item", "Notes", "Studio", 3), ("other", "Other chat", "", 2)])
+            phone.evaluate("kestir.reload()")
+            p = phone.locator
+            p("#open-sidebar").tap()
+            folder = p(".custom-group .group")
+            original = folder.element_handle()
+            touch = phone.context.new_cdp_session(phone)
+            for _ in range(2):
+                previous = folder.get_attribute("aria-expanded")
+                box = folder.bounding_box()
+                touch.send("Input.dispatchTouchEvent", {"type":"touchStart", "touchPoints":[
+                    {"x":box["x"]+60, "y":box["y"]+box["height"]/2}]})
+                with service.lock, service.db as db:
+                    db.execute("UPDATE chats SET updated_at=updated_at+1 WHERE id='other'")
+                phone.evaluate("kestir.reload()")
+                self.assertTrue(original.evaluate("el=>el.isConnected"))
+                touch.send("Input.dispatchTouchEvent", {"type":"touchEnd", "touchPoints":[]})
+                expect(folder).to_have_attribute("aria-expanded", "true" if previous=="false" else "false")
+            self.assertFalse(self.calls)
+
     def test_send_directly_uses_the_displayed_mac_default(self):
         with self.paired() as (phone, service):
             p = phone.locator

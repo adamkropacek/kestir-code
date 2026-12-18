@@ -136,6 +136,85 @@ class RemoteSessions(unittest.TestCase):
         self.send("/api/chats", status=401)
         self.assertFalse(self.desktop()["paired"])
 
+    def test_usage_requires_approval_and_only_returns_numeric_windows(self):
+        now = core.now()
+        self.server.usage_provider = Mock(return_value={
+            "codex": {"observedAtMs": now, "plan": "private", "email": "hidden",
+                      "session": {"usedPct": 0, "resetAtMs": now + 8000, "tokens": 900},
+                      "weekly": {"usedPct": 45.5, "resetAtMs": "hidden", "observedAtMs": now - 1},
+                      "history": [{"usedPct": 80}]},
+            "claude": {"observedAtMs": now, "source": "hidden", "session": {"usedPct": 100}},
+            "other": {"observedAtMs": now, "session": {"usedPct": 25}}})
+        self.send("/api/usage", status=401)
+        verify = self.request_pair()
+        self.send("/api/usage", status=403)
+        self.desktop({"action": "approve", "verify": verify})
+        self.send("/api/usage", {}, status=404)
+        self.send("/api/usage", status=403, headers={"Origin": "https://wrong"})
+        self.server.usage_provider.assert_not_called()
+        expected = {"codex": {"observedAtMs": now, "session": {"usedPct": 0, "resetAtMs": now + 8000},
+                              "weekly": {"usedPct": 45.5, "observedAtMs": now - 1}},
+                    "claude": {"observedAtMs": now, "session": {"usedPct": 100}}}
+        self.assertEqual(expected, self.send("/api/usage"))
+        self.assertEqual(expected, self.send("/api/usage"))
+        self.server.usage_provider.assert_called_once_with()
+        self.desktop({"action": "renew"})
+        self.send("/api/usage", status=401)
+        self.approve()
+        self.server.usage_provider.return_value = None
+        self.assertEqual({}, self.send("/api/usage"))
+
+    def test_invalid_usage_values_are_dropped(self):
+        self.approve()
+        self.server.usage_provider = lambda: {
+            "codex": {"observedAtMs": True, "session": {"usedPct": "12", "resetAtMs": False},
+                      "weekly": {"usedPct": float("nan"), "resetAtMs": 8640000000000001}},
+            "claude": {"observedAtMs": "hidden", "session": {"usedPct": True, "resetAtMs": -1},
+                       "weekly": {"usedPct": 101, "observedAtMs": float("inf")}}}
+        self.assertEqual({}, self.send("/api/usage"))
+
+    def test_usage_meter_failure_keeps_local_claude_windows(self):
+        self.approve()
+        self.server.usage_provider = Mock(side_effect=RuntimeError("private diagnostic"))
+        now = core.now()
+        self.chat.record_limits({"unifiedWindows": {
+            "five_hour": {"resetsAt": now + 3600000, "utilization": .25},
+            "seven_day": {"resetsAt": now + 86400000}}})
+        observed = self.chat.account_usage({})["claude"]["observedAtMs"]
+        self.assertEqual({"claude": {"observedAtMs": observed,
+            "session": {"usedPct": 25, "resetAtMs": now + 3600000, "observedAtMs": observed},
+            "weekly": {"resetAtMs": now + 86400000, "observedAtMs": observed}}}, self.send("/api/usage"))
+        self.server.usage_provider = lambda: {"codex": {"session": {"usedPct": 15}, "observedAtMs": now}}
+        self.access.usage_until = 0
+        self.assertEqual({"usedPct": 15}, self.send("/api/usage")["codex"]["session"])
+
+    def test_slow_usage_allows_revocation_and_discards_result(self):
+        self.approve()
+        started, release = threading.Event(), threading.Event()
+
+        def slow():
+            started.set()
+            release.wait(3)
+            return {"codex": {"observedAtMs": core.now(), "session": {"usedPct": 50}}}
+
+        self.server.usage_provider = slow
+        result = []
+        request = threading.Thread(target=lambda: result.append(call(self.port, "/api/usage", key=self.key)))
+        request.start()
+        try:
+            self.assertTrue(started.wait(2))
+            self.assertEqual({}, self.send("/api/usage"))
+            self.assertTrue(self.access.lock.acquire(timeout=1))
+            try:
+                self.access.renew()
+            finally:
+                self.access.lock.release()
+        finally:
+            release.set()
+            request.join(4)
+        self.assertEqual([401], [status for status, _ in result])
+        self.assertNotIn("codex", result[0][1])
+
     def test_scope_and_same_thread(self):
         self.approve()
         wid = self.chat.register_workspace(self.root)["id"]

@@ -34,6 +34,10 @@ Keep the Mac awake with KESTIR CODE running. If the selected computer is offline
 
 In the sidebar, **Folders** shows your shared chats with the nesting you set on the Mac. Tap a folder to collapse it. Running chats stay visible until they finish.
 
+On an approved Remote Sessions phone, **Mac accounts** in the sidebar and **Settings** show Codex and Claude usage on the connected Mac. **Session** and **Weekly** show how much of each limit has been used. Tap a provider for reset times. On short screens, tap **Mac accounts** for both providers. A dash or **Unavailable** means there is no current reading. The summary stays on the Mac's accounts even when you choose a different computer for a chat. The phone receives only percentages and observation and reset times. Account usage is unavailable in private network mode.
+
+Open **Settings** to change the text size or dark mode. On short screens the archive button appears beside **Settings**.
+
 To continue a shared chat, open it in the sidebar. Follow its progress, send a follow-up, cancel a queued message or tap **Stop**. The chat keeps its saved computer, folder and permissions. If someone changes these on the Mac, reload the chat before sending.
 
 ## Connect over a private network
@@ -46,7 +50,7 @@ Here the QR code contains only the address. Scan it, enter the eight digits from
 
 - **Page will not open.** Check that the Mac is awake and connected to Tailscale. The first public address can take several minutes to work. Check Funnel permissions and whether another service uses the selected port. Use the address for the current mode. Never forward the desktop server through a proxy.
 - **Code expired or phone changed.** In **Connect phone**, select **New code** if available, or start the connection again. A new code revokes the previous pairing. If you want a Home Screen icon, add the page from your browser’s Share menu and open the icon before pairing. It may have separate storage from the browser tab.
-- **Disconnect.** Select **Disable access** on the Mac to revoke pairing and stop the phone service. On the phone, open the sidebar and tap **Disconnect** to revoke that phone. If the phone is lost or offline, use the Mac. Closing the Mac window leaves the app running. Quitting alone does not forget a remembered phone.
+- **Disconnect.** Select **Disable access** on the Mac to revoke pairing and stop the phone service. On the phone, open the sidebar and tap **Settings > Disconnect** to revoke that phone. If the phone is lost or offline, use the Mac. Closing the Mac window leaves the app running. Quitting alone does not forget a remembered phone.
 - **Work already submitted.** Revoking access cannot erase previously viewed information or stop accepted tasks. Stop running tasks and cancel queued messages separately on the Mac.
 
 ## Optional local phone dictation

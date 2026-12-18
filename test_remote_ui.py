@@ -277,6 +277,7 @@ class RemoteUI(unittest.TestCase):
                 mac.get_by_role("button", name="Approve phone").click()
                 expect(phone.locator("#message")).to_be_visible()
                 phone.locator("#open-sidebar").click()
+                phone.locator("#phone-settings").click()
                 phone.locator("#disconnect-phone").click()
                 expect(phone.get_by_text("Phone disconnected")).to_be_visible()
                 self.assertEqual(phone.locator("#message").count(), 0)

@@ -8,7 +8,8 @@ window.phoneLaunch = (() => {
     #phone-launch button,#phone-destination{-webkit-tap-highlight-color:transparent}
     #phone-launch button:active,#phone-destination:active{opacity:.7}
     #phone-destination{width:100%;min-height:48px;justify-content:flex-start;padding:0 10px;gap:8px;
-      font-size:15px;font-weight:500;letter-spacing:-.25px;margin-bottom:4px}
+      font-size:15px;font-weight:500;letter-spacing:-.25px;margin-bottom:8px;
+      background:var(--phone-button);border:1px solid var(--line);border-radius:15px}
     #phone-destination .truncate{font-weight:400;text-align:left;color:var(--dim);flex:1}
     #phone-destination small{font-size:13px;font-weight:450;color:var(--dim)}
     #phone-destination>svg:first-child,#phone-computers svg{width:21px;height:21px}
@@ -183,11 +184,26 @@ window.phoneLaunch = (() => {
       ...(!same && {model:'',speed:'standard',effort:'medium'})});
     dialog.close();
   }
+  async function loadPicker(){
+    const epoch=++ticket;
+    el('phone-selection').hidden=true;
+    notice.hidden=false;
+    notice.textContent='Loading computers…';
+    apply.disabled=true;
+    apply.textContent='Loading…';
+    await window.kestir.loadModels();
+    if(!dialog.open || epoch!==ticket || active || draft!==draftFor(null)) return;
+    if(catalogs.has('mac')) return inspect(draft.destination?.machine || 'mac');
+    notice.textContent='Cannot load computers. Check the connection to your Mac.';
+    apply.textContent='Try again';
+    apply.disabled=false;
+    apply.onclick=loadPicker;
+  }
   bar.onclick=()=>{
-    if(active) return;
+    if(active || dialog.open) return;
     draft=draftFor(null);
-    if(!catalogs.has('mac')){window.kestir.loadModels();return}
     dialog.showModal();
+    if(!catalogs.has('mac')) return loadPicker();
     inspect(draft.destination?.machine || 'mac');
   };
   return {
