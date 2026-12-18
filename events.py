@@ -195,6 +195,46 @@ def _path_preview(path):
     return ""
 
 
+def _file_targets(name, data):
+    """Literal operands only. Never infer a path from a progress label, output or reply."""
+    if not isinstance(data, dict):
+        return ()
+    paths = []
+    if name in ("Read", "Write", "Edit", "MultiEdit"):
+        paths.append((data.get("file_path"), "Edit" if name == "MultiEdit" else name))
+    elif name == "file_change" and isinstance(data.get("changes"), list):
+        for change in data["changes"][:64]:
+            if isinstance(change, dict) and _change_kind(change) in ("add", "update"):
+                paths.append((change.get("path"), "Write" if _change_kind(change) == "add" else "Edit"))
+    elif name in ("command_execution", "Bash"):
+        actions = data.get("command_actions", data.get("commandActions"))
+        if isinstance(actions, list):
+            paths.extend((action.get("path"), "Read") for action in actions[:64]
+                         if isinstance(action, dict) and action.get("type") == "read")
+        # CLI providers sometimes omit commandActions. Trust only a simple
+        # invocation of a known reader, with no redirection or directory change.
+        if not paths:
+            words = _tokens(_detail(name, data)) or []
+            if not words or any(token and token[0] in _PUNCT for token in words):
+                return ()
+            program, args = _prog(words[0]), words[1:]
+            if program in ("cat", "head", "tail"):
+                names = _positionals(args, ("-n", "-c", "--lines", "--bytes")) if program != "cat" else _positionals(args)
+                paths.extend((path, "Read") for path in names[:64])
+            elif program == "sed" and len(args) == 3 and args[0] == "-n" and re.fullmatch(r"[0-9,$]+p", args[1]):
+                paths.append((args[2], "Read"))
+    return tuple((path, operation) for path, operation in paths if _safe_target(path, bare=True)
+                 and ".." not in path.replace("\\", "/").split("/"))
+
+
+def file_activity(chat_id):
+    """Private desktop snapshot. The caller must bind each event to its saved turn and root."""
+    with _LOCK:
+        return [(entry["request_id"], path, operation, entry["_fact"]["status"])
+                for entry in reversed(_ACTIONS) if entry["chat_id"] == chat_id
+                for path, operation in entry.get("_files", ())]
+
+
 def _detail(name, data):
     if not isinstance(data, dict):
         return ""
@@ -1491,7 +1531,8 @@ def _progress(options, event):
             _ACTIONS.append({"request_id": rid, "chat_id": chat_id, "kind": "tool",
                              "label": state["label"], "created_at": time.time_ns() // 1_000_000,
                              "_key": key, "_finished_at": None, "_detail": _detail(name, data),
-                             "_fact": fact, "_pending": pending})
+                             "_fact": fact, "_pending": pending,
+                             "_files": _file_targets(name, data) if key else ()})
             if (codex and name == "command_execution") or (not codex and name in ("Bash", "PowerShell")):
                 _process_add(chat_id, rid, key, data, fact, _ACTIONS[-1]["created_at"])
         def settle():
@@ -1665,6 +1706,8 @@ def _progress(options, event):
                 if row and not row["_detail"]:
                     row["_detail"] = _detail(item.get("type"), item)
                 if row and row.get("_fact", {}).get("status") == "running":
+                    if files := _file_targets(item.get("type"), item):
+                        row["_files"] = files
                     _complete_codex(row, item)
                 finish(key)
         elif kind in ("turn.completed", "turn.failed"):

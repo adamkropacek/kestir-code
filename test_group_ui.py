@@ -16,6 +16,59 @@ class GroupUI(unittest.TestCase):
     provider = test_browser.BrowserTest.provider
     site = test_browser.BrowserTest.site
 
+    def test_closed_folder_shows_running_chats_only(self):
+        with self.site(self.playwright.chromium, 1440, 900) as (page, server):
+            q = page.locator
+            now = int(time.time()*1000)
+            rows = [('studio', 'Build the desktop app', None, ''),
+                    ('branch', 'Review the sidebar', 'studio', None),
+                    ('peer', 'Update the guide', None, ''),
+                    ('child', 'Check the package', 'branch', None)]
+            with server.chat.lock, server.chat.db as db:
+                db.executemany("""INSERT INTO chats(id,title,parent_id,sidebar_parent,provider,updated_at,group_name)
+                    VALUES (?,?,?,?,'codex',?,'Studio')""", [(*row, now-i) for i,row in enumerate(rows)])
+                db.executemany("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,started_at)
+                    VALUES (?,?,randomblob(32),'Check the release',0,?,?,?)""",
+                    [(cid, cid, now-572000, state, now-570000 if state=='running' else None)
+                     for cid,state in [('studio','running'), ('peer','queued'), ('branch','done')]])
+            page.reload()
+            folder = q('.custom-group[data-group="Studio"] .group')
+            main = q('.chat[data-chat-id=studio]')
+            branch = q('.chat[data-chat-id=branch]')
+            expect(folder).to_have_attribute("aria-expanded", "true")
+            expect(q("#chats .chat")).to_have_count(4)
+            page.evaluate("""() => {
+                theme('dark');
+                kestir.setSidebarAgents('studio',[{id:'one',name:'Files',status:'running'},
+                                                {id:'two',name:'Windows',status:'done'}]);
+            }""")
+            expect(q(".sidebar-agent")).to_have_count(2)
+            folder.click()
+            expect(folder).to_have_attribute("aria-expanded", "false")
+            expect(q("#chats .chat")).to_have_count(1)
+            expect(main.locator(".session-dot[data-state=running]")).to_be_visible()
+            expect(main.locator("time[data-since]")).to_be_visible()
+            expect(q(".sidebar-agent,.tree-row .toggle,.tree-row .child-count")).to_have_count(0)
+            main.click()
+            expect(q("#title")).to_have_text("Build the desktop app")
+            expect(folder).to_have_attribute("aria-expanded", "false")
+            page.mouse.move(800, 600)
+            q('#sidebar').screenshot(path=test_browser.QA/'running-folder.png', animations='disabled')
+            with server.chat.lock, server.chat.db as db:
+                db.execute("UPDATE turns SET status='running',started_at=? WHERE chat_id='branch'", (now,))
+                db.execute("UPDATE chats SET updated_at=updated_at+1")
+            page.evaluate("kestir.reload()")
+            expect(q("#chats .chat")).to_have_count(2)
+            expect(branch).to_be_visible()
+            with server.chat.lock, server.chat.db as db:
+                db.execute("UPDATE turns SET status='done',reply='Complete' WHERE status='running'")
+                db.execute("UPDATE chats SET updated_at=updated_at+1")
+            page.evaluate("kestir.reload()")
+            expect(q("#chats .chat")).to_have_count(0)
+            folder.click()
+            expect(q("#chats .chat")).to_have_count(4)
+            expect(branch).to_be_visible()
+
     def test_sidebar_webkit(self):
         self.check_sidebar(self.playwright.webkit)
 
@@ -218,6 +271,8 @@ class GroupUI(unittest.TestCase):
             expect(q('#thread')).to_contain_text('Question 0')
             q('#relatives [data-relation=parallel]').click()
             expect(q('#message')).to_have_value('Separate child draft')
+            # Draft text is restored before the selected chat finishes loading.
+            expect(q('#send')).to_be_enabled()
             q('#message').press('Enter')
             expect(q('#thread .reply')).to_have_count(2)
             self.assertEqual(self.requests[-1]['chat_id'], cid)

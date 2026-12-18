@@ -269,9 +269,30 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 .tree-pane {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-block:7px 16px}
 .tree-pane.split {flex:0 1 29%;min-height:min(65px,18dvh);border-bottom:1px solid var(--divider);padding-bottom:7px}
 #panel-content.brief-preview {flex:0 1 auto;border-top:1px solid var(--divider)}
-.file-tree {padding:0 8px;--folder-color:light-dark(#4a709e,#98bbe1);--code-color:light-dark(#925822,#dbad77)}
-.file-children {border-left:1px solid var(--divider);margin-left:13px;padding-left:3px}
-#extra-panel .file-node {display:flex;align-items:center;gap:7px;min-height:28px;width:100%;border-radius:5px;padding:3px 7px 3px 23px;text-align:left;justify-content:start;font-size:13px;line-height:20px}
+.tree-pane {--folder-color:light-dark(#4a709e,#98bbe1);--code-color:light-dark(#925822,#dbad77)}
+.file-tree,.working-list {padding:0 7px}
+.file-children {border-left:1px solid var(--divider);margin-left:13px;padding-left:2px}
+#extra-panel .tree-section>summary {cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;min-height:28px;padding:3px 12px;font-size:13px;font-weight:600}
+.tree-section>summary::-webkit-details-marker {display:none}
+.tree-section>summary:hover {background:var(--hover)}
+.tree-section>summary:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+.tree-section>summary svg {width:13px;height:13px;color:var(--dim);stroke-width:2}
+.tree-section[open]>summary svg {transform:rotate(90deg)}
+.tree-section>summary small {margin-left:auto;font-size:11px;font-weight:450;color:var(--dim)}
+.working-files {border-bottom:1px solid var(--divider);margin-bottom:4px;padding-bottom:4px}
+.working-list {max-height:clamp(72px,22vh,192px);overflow:auto;scrollbar-width:thin}
+.working-file .file-location {max-width:35%;font-size:11px;color:var(--dim)}
+.working-file .file-state {width:48px;text-align:right;font-size:11px;color:var(--dim)}
+.working-file[data-running=true] .file-state {color:var(--accent);font-weight:550}
+.file-node .git-mark {margin-left:auto;color:light-dark(#85510f,#dfb97d);font:500 11px ui-monospace,monospace}
+.file-node[data-git=U] .git-mark,.file-node[data-git=A] .git-mark {color:light-dark(#237352,#82cba5)}
+.file-node[data-git="!"] .git-mark {color:var(--error)}
+.file-node .git-mark.nested {border-radius:50%;width:6px;height:6px;margin-right:1px;background:currentColor}
+.file-node.markdownFile svg,.file-node.styleFile svg {color:light-dark(#2565a2,#82b9ea)}
+.file-node.scriptFile svg {color:light-dark(#996006,#e2c36d)}
+.file-node.dataFile svg {color:light-dark(#277457,#81cfaa)}
+.file-node.documentFile svg {color:light-dark(#ad4639,#f29589)}
+#extra-panel .file-node {display:flex;align-items:center;gap:6px;min-height:24px;width:100%;border-radius:4px;padding:2px 7px 2px 22px;text-align:left;justify-content:start;font-size:13px;line-height:20px}
 #extra-panel .file-node[aria-expanded] {padding-left:6px}
 #extra-panel .file-node[aria-current] {background:var(--selection)}
 .file-node svg {width:15px;height:15px;color:var(--dim)}
@@ -280,7 +301,7 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 .file-node.files svg:nth-child(2) {color:var(--folder-color);fill:color-mix(in srgb,currentColor 14%,transparent)}
 .file-node.codeFile svg {color:var(--code-color)}
 .file-node:is(.video,.imageFile) svg {color:var(--mac-mark)}
-.file-node span {flex:1}
+.file-node span {flex:1;min-width:0}
 .project-choices {padding:1px 10px 10px}
 #extra-panel .project-link {display:flex;align-items:center;justify-content:start;width:100%;padding:6px 7px;gap:8px;border-radius:6px;color:var(--ink);text-decoration:none;text-align:left;min-height:32px}
 .project-link:hover {background:var(--hover)}
@@ -332,6 +353,11 @@ function el(tag, cls, text) {
 const glyphs = {
   fold:'M7 3h14v14M3 7h14v14H3z M7 14h6',
   codeFile:'M8 6l-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
+  markdownFile:'M2 5h20v14H2z M5 15V9l3 3 3-3v6 M17 9v6m-2-2 2 2 2-2',
+  dataFile:'M9 3H8a2 2 0 0 0-2 2v4q0 3-3 3 3 0 3 3v4a2 2 0 0 0 2 2h1m6-18h1a2 2 0 0 1 2 2v4q0 3 3 3-3 0-3 3v4a2 2 0 0 1-2 2h-1',
+  scriptFile:'M3 3h18v18H3z M11 9v6a2 2 0 0 1-4 0M18 10c-3-3-6 1-2 3s1 6-2 3',
+  styleFile:'M10 4 6 20m12-16-4 16M5 9h16M3 15h16',
+  documentFile:'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6m-6 4h4',
   imageFile:'M3 4h18v16H3z M3 16l5-5 5 5 3-3 5 5 M15 8h1',
   folderOpen:'M3 18V5h7l2 3h8v3 M3 19l3-8h16l-3 8z',
   folderAdd:'M21 11V8H12l-2-3H3v14h9 M18 13v8m-4-4h8',
@@ -801,6 +827,7 @@ document.addEventListener('kestir:navigate',()=>{
 document.addEventListener('kestir:list',()=>{if (tab==='activity') render()});
 document.addEventListener('kestir:chat',()=>{
   workspaceChanged();
+  if (tab==='files' && tree) updateWorkingFiles(tree);
   if (tab==='outline') showOutline();
   else if (['terminal','machine'].includes(tab)) render();
 });
@@ -1084,6 +1111,11 @@ function formattedSize(bytes) {
 }
 function fileGlyph(entry) {
   if (entry.dir) return 'files';
+  if (/\.(md|mdx|markdown)$/i.test(entry.name)) return 'markdownFile';
+  if (/\.(json|jsonc|ya?ml|toml)$/i.test(entry.name)) return 'dataFile';
+  if (/\.([cm]?js|jsx)$/i.test(entry.name)) return 'scriptFile';
+  if (/\.(css|scss|less)$/i.test(entry.name)) return 'styleFile';
+  if (/\.(pdf|docx?|pptx?)$/i.test(entry.name)) return 'documentFile';
   if (/\.(mp4|mov|m4v)$/i.test(entry.name)) return 'video';
   if (/\.(png|jpe?g|gif|webp|svg|heic)$/i.test(entry.name)) return 'imageFile';
   if (/\.(py|swift|[mc]?[jt]sx?|rs|go|css|scss|json|html?|sh|c|cpp|h|java|xml|sql)$/i.test(entry.name)) return 'codeFile';
@@ -1161,8 +1193,96 @@ function selectTreeRow(path) {
   current.setAttribute('aria-current','true');
   if (current.getClientRects().length) current.scrollIntoView({block:'nearest'});
 }
+function treeSection(label,cls) {
+  const box=el('details','tree-section '+cls), summary=el('summary');
+  box.open=true;
+  summary.append(svg('right'),el('span','truncate',label));
+  box.append(summary);
+  return box;
+}
+function markChange(state,row) {
+  const path=row.dataset.entry, mark=state.changes.get(path);
+  if (!mark) return;
+  const badge=el('small','git-mark'+(mark.nested?' nested':''),mark.nested?'':mark.code);
+  badge.title=mark.nested?'Contains Git changes':mark.label;
+  row.dataset.git=mark.code;
+  row.title+=' · '+badge.title;
+  row.append(badge);
+}
+async function loadChanges(state) {
+  try {
+    const data=await app.api('explorer-status',{workspace_id:state.id});
+    if (tree!==state) return;
+    for (const change of data.changes) {
+      const label=changeName(change.status), path=change.path.replace(/\/$/,'');
+      const code=({New:'U',Conflict:'!',Added:'A',Modified:'M',Deleted:'D'})[label];
+      const parts=path.split('/');
+      parts.pop();
+      while (parts.length) {
+        const parent=parts.join('/');
+        if (state.changes.has(parent)) break;
+        state.changes.set(parent,{code,nested:true});
+        parts.pop();
+      }
+      state.changes.set(path,{code,label});
+    }
+    for (const row of state.rows.values()) markChange(state,row);
+  } catch {} // Files remains available when this folder has no supported repository.
+}
+function showWorkingFiles(state,files) {
+  const signature=JSON.stringify(files);
+  if (signature===state.signature) return;
+  state.signature=signature;
+  state.working.hidden=!files.length;
+  state.count.textContent=String(files.length);
+  const focused=state.list.contains(document.activeElement) && document.activeElement.dataset.workingPath;
+  const buttons=files.map(file=>{
+    const parts=file.path.split('/'), name=parts.pop(), type=fileGlyph({name});
+    const verb=file.running ? {Read:'Reading',Edit:'Editing',Write:'Writing'} : {Read:'Read',Edit:'Edited',Write:'Wrote'};
+    const label=verb[file.operation], row=button(name,()=>{
+      // A file can have appeared since its parent directory was expanded.
+      if (!state.rows.has(file.path)) tree=null;
+      go(file.path,true);
+    },type,'file-node working-file '+type);
+    row.title=file.path+' · '+label;
+    row.setAttribute('aria-label',row.title);
+    row.dataset.workingPath=file.path;
+    row.dataset.running=String(file.running);
+    if (parts.length) row.append(el('small','truncate file-location',parts.at(-1)));
+    row.append(el('small','file-state',label));
+    return row;
+  });
+  state.list.replaceChildren(...buttons);
+  if (focused) buttons.find(row=>row.dataset.workingPath===focused)?.focus({preventScroll:true});
+}
+async function updateWorkingFiles(state) {
+  const chat=app.active;
+  if (tab!=='files' || tree!==state || app.machine!=='mac' || !chat || app.chat?.id!==chat) return;
+  clearTimeout(state.timer);
+  if (state.loading) {state.again=true;return}
+  state.loading=true;
+  try {
+    const result=await app.api('working-files',{chat_id:chat,workspace_id:state.id});
+    if (tab==='files' && tree===state && chat===app.active) showWorkingFiles(state,result.files);
+  } catch {
+    if (tree===state) showWorkingFiles(state,[]);
+  } finally {
+    state.loading=false;
+    if (tab==='files' && tree===state && chat===app.active && (state.again || app.chat?.status==='running')) {
+      state.timer=setTimeout(()=>updateWorkingFiles(state),state.again?0:1500);
+      state.again=false;
+    }
+  }
+}
 function newTree(id) {
-  const root=el('div','file-tree'), state={root,rows:new Map(),id};
+  const root=el('div','file-tree'), project=treeSection(viewing?.name || folderName(id),'project-tree');
+  project.firstChild.title=viewing?.root || folderPath('mac',id);
+  project.append(root);
+  const working=treeSection('Working files','working-files'), list=el('div','working-list'), count=el('small');
+  working.hidden=true;
+  working.firstChild.append(count);
+  working.append(list);
+  const state={root,project,working,list,count,rows:new Map(),changes:new Map(),id};
   root.setAttribute('role','tree');
   root.setAttribute('aria-label','Project files');
   function focus(row) {
@@ -1210,6 +1330,7 @@ function newTree(id) {
       row.tabIndex=state.tabStop?-1:0;
       state.tabStop??=row;
       state.rows.set(entry.path,row);
+      markChange(state,row);
       fragment.append(row);
       if (entry.dir) {
         const children=el('div','file-children'), chevron=svg('right');
@@ -1248,11 +1369,11 @@ function newTree(id) {
       projectChoices(choices);
       if (choices.childElementCount) {
         const internal=result.entries.every(item=>item.name==='AGENTS.md' || (item.dir && /^tmp\w+$/.test(item.name)));
-        const files=el('details','default-files');
-        files.open=!internal || !!preview || !!directory;
-        files.append(el('summary','','Workspace files'),root);
-        if (!result.entries.length) treePane.replaceChildren(choices);
-        else treePane.replaceChildren(choices,files);
+        project.classList.add('default-files');
+        project.open=!internal || !!preview || !!directory;
+        if (!result.entries.length) project.replaceWith(choices);
+        else if (internal) project.before(choices);
+        else project.after(choices);
       }
     }
     if ([preview,directory].some(name=>name && name.split('/').slice(0,-1).join('/')===path)) selectTreeRow(preview || directory);
@@ -1270,14 +1391,15 @@ function showTree(id) {
   }
   if (!tree || tree.id!==id) {
     tree=newTree(id);
-    treePane.replaceChildren(tree.root);
+    treePane.replaceChildren(tree.working,tree.project);
     tree.start();
+    loadChanges(tree);
+    updateWorkingFiles(tree);
   }
   treePane.hidden=false;
   treePane.classList.toggle('split',!!preview);
   if (preview || directory) {
-    const files=treePane.querySelector('.default-files');
-    if (files) files.open=true;
+    tree.project.open=true;
     selectTreeRow(preview || directory);
   }
 }
@@ -1694,7 +1816,7 @@ function phoneSettings(target, guided=false) {
   async function refresh(command) {
     if(!area.isConnected)return;
     if(command?.enabled && !confirm('Connect over your private Tailscale network? The paired phone can read shared conversations and send read-only messages on this Mac.'))return;
-    if(command?.action==='start-remote' && !confirm('Make the pairing page public through Tailscale Funnel? Your phone needs a code and your approval to control shared chats on this Mac, PC and server. Bypass can run commands and change files without asking.'))return;
+    if(command?.action==='start-remote' && !confirm('Make the pairing page public through Tailscale Funnel? Your phone needs a code and your approval to start new chats and control shared chats on this Mac, PC and server. Bypass can run commands and change files without asking.'))return;
     if(command?.action==='renew' && last?.paired && !confirm('Disconnect the paired phone and issue a new code?'))return;
     const run=++revision;
     clearTimeout(timer);
@@ -1751,7 +1873,7 @@ function phoneSettings(target, guided=false) {
         const verify=el('strong','',current.verify);
         verify.id='phone-verify';
         area.append(verify,note(current.remember ? 'Remember this phone until disconnected. Public access resumes when KESTIR CODE reopens.' :
-          'This pairing lasts up to 12 hours.'),note('Shared chats keep their permissions. Bypass can run commands and change files without asking.'),
+          'This pairing lasts up to 12 hours.'),note('New chats start in Read-only. Your phone can select project folders and reuse shared permissions. Bypass can run commands and change files without asking.'),
           primary('Approve phone',()=>refresh({action:'approve',verify:current.verify})),button('Deny and turn off',disable));
         return;
       } else if(current.code && current.expires_at>Date.now()) {

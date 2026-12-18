@@ -70,6 +70,8 @@ This step is optional. Leave KESTIR CODE open on the Mac and keep it awake.
 4. Scan the QR code with the phone camera. The browser fills in the one-time code. If the field is empty, type the eight digits shown on the Mac. Tap **Connect**.
 5. Check that the same six digits appear on both devices. Only then select **Approve phone** on the Mac. When **Phone connected** appears, open a chat on your phone.
 
+If you built the latest source, tap **New chat** on the phone and tap the row above the message. Choose a computer, select a folder and confirm with **Use PC** or the matching button. Check the destination, keep **Read-only** selected and send a short request. [See how the phone picks a computer](MOBILE.md#start-a-chat-on-another-computer).
+
 Choose **Disable access** on the Mac to disconnect. For a private connection, a replacement phone, an expired code or a Home Screen shortcut, see the [phone guide](MOBILE.md).
 
 ## Already have a Windows PC or Linux server?

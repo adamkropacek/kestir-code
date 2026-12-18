@@ -21,6 +21,19 @@ Click the **Connect phone** icon in the top-right corner of KESTIR CODE on your 
 
 The approved phone can control shared chats with their current permissions. **Bypass** can run commands and modify files without asking, including on a connected PC or server. The Mac forwards requests to the saved destination, which must also be online.
 
+## Start a chat on another computer
+
+The computer picker is available in [builds from the latest source](DEVELOPMENT.md) with **Remote Sessions**. The 1.0.30 ZIP starts new phone chats in the default Mac folder.
+
+1. Tap **+** or **New chat**. The row above the message shows the computer, folder and permission. You can send immediately to the default Mac workspace in **Read-only**.
+2. Tap that row to choose a different computer. **PC** and **Server** appear after you [connect them on the Mac](REMOTES.md). Pick a folder under **Environment**. To add a Mac project, choose it on the desktop first. Remote choices include folders the computer suggests and folders from shared chats.
+3. Choose an available assistant and check **Permission**. New chats start in **Read-only**. Other modes require a shared chat with that permission for the same computer, folder and assistant. Claude on the server does not offer **Bypass**.
+4. Tap the button for the selected computer, such as **Use PC**. Confirm the destination above your draft, choose a model and send your first message.
+
+Keep the Mac awake with KESTIR CODE running. If the selected computer is offline, check its connection and tap **Try again**. The app keeps the draft on your phone and never sends it to a different computer automatically. After a reload, **Select again** means you need to confirm the draft's destination.
+
+To continue a shared chat, open it in the sidebar. Follow its progress, send a follow-up, cancel a queued message or tap **Stop**. The chat keeps its saved computer, folder and permissions. If someone changes these on the Mac, reload the chat before sending.
+
 ## Connect over a private network
 
 Connect both devices to Tailscale with the same account. Select **Enable private access** on the Mac and confirm. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) serves the pairing page inside your private network on port 9443.

@@ -37,10 +37,12 @@ A hatched mark means a day has prompts but no reported token usage. A measured z
 
 The ZIP downloads above contain 1.0.30. [Build from source](DEVELOPMENT.md) to try these changes before the next packaged release.
 
+- **Start a chat from your phone.** In [Remote Sessions](MOBILE.md#start-a-chat-on-another-computer), tap **New chat** and choose a Mac, connected PC or server and a project folder. Follow the response, queue another message or stop a run.
+- **Keep running chats in view.** Collapse a sidebar folder to see just its running conversations with elapsed time. Expand it to see the rest of the group and its agents.
 - **Check connected computers.** Open **More > Analytics > Machines** to see CPU, memory, disk, uptime and network activity. Select a computer to see its running and queued chats. A disk or memory warning opens the matching chart. [How machine monitoring works](REMOTES.md#check-connected-computers)
 - **Review a plan before acting.** Type a request, choose **Create plan** and read the proposed steps. Select **Run plan** to continue with the selected permissions. Use **Plan & run** when you want the assistant to proceed without a separate review.
 - **Show in Finder.** On Mac, click the folder icon next to a local link in a reply to select the file or open the linked folder. Labels ending in “in Finder” do this directly. Click a video with a play icon to start playback in **Files**. If playback is blocked, use the player controls. Other file names keep their usual preview.
-- **Browse the project.** Expand folders in **Files**, preview a file and inspect changes in **Git**. When you open a subfolder, Git can find the repository above it.
+- **Browse the project.** Open **Files > Working files** to see recent reads and edits reported by the assistant in the current local chat. Select a file to preview it, expand the project tree or inspect changes in **Git**. When you open a subfolder, Git can find the repository above it.
 - **Edit a conversation.** Use the three dots beside the chat title to change its name, group or color. Find **Activity** in **Settings**.
 
 ## In development

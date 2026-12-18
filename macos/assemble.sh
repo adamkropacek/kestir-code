@@ -21,7 +21,7 @@ fi
 cp "$here/update.py" "$here/python.sh" "$here/serve.py" "$core/core.py" "$core/providers.py" "$core/index.html" "$resources/"
 cp "$here/icon.icns" "$core/brand.png" "$core/brand@2x.png" "$resources/"
 for module in pc.py server_host.py server_worker.py extensions.py machines.py machine_local.py machines.js live_run.py schedules.py schedules.js permission.js queue.js favicon.ico workspace.py import_history.py extras.js insights.js loops.py controls.js markdown.js viewer.js \
-              starter.js provider_setup.py connections.py overview.js outputs.py output_formats.py output_preview.py sources.py events.py mobile.py phone_mic.js phone_parakeet.py bridge.py remote_sessions.py funnel.py THIRD_PARTY_NOTICES.txt; do
+              starter.js provider_setup.py connections.py overview.js outputs.py output_formats.py output_preview.py sources.py events.py mobile.py phone_targets.py phone_targets.js phone_mic.js phone_parakeet.py bridge.py remote_sessions.py funnel.py THIRD_PARTY_NOTICES.txt; do
     cp "$core/$module" "$resources/"
 done
 if [[ "${2:-}" == --standalone ]]; then

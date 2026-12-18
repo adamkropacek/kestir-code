@@ -38,6 +38,7 @@ class RemoteAccess(Access):
             self.set_deadline(15 * 60)
             self.verification = None
             self.grants = {}
+            self.target_key = secrets.token_bytes(32)
 
     def suspend(self):
         with self.lock:

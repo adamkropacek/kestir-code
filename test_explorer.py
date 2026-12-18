@@ -8,6 +8,8 @@ from unittest.mock import patch
 from playwright.sync_api import expect
 
 import test_browser
+import events
+import live_run
 from test_rail import GIT
 
 
@@ -183,6 +185,61 @@ class Explorer(unittest.TestCase):
             expect(q("#workspace")).to_have_value("default")
             q("[aria-label='Back to chat folder']").click()
             expect(q("[data-entry='notes.md']")).to_be_visible()
+
+    def test_live_files_are_scoped_clickable_and_do_not_steal_the_preview(self):
+        if GIT:
+            env = dict(PATH="/usr/bin:/bin", HOME=str(self.root), GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for args in (("init", "-q", "-b", "main"), ("add", "src/main.js", "src/ui/theme.css")):
+                subprocess.run([GIT, *args], env=env, cwd=self.project, check=True, capture_output=True, timeout=10)
+        with self.site(self.playwright.chromium, 1420, 860) as (page, server):
+            q = page.locator
+            item = server.chat.register_workspace(self.project)
+            page.reload()
+            page.evaluate("document.documentElement.dataset.theme='dark'")
+            q("#workspace").select_option(item["id"])
+            q("#message").fill(test_browser.PROMPT)
+            q("#message").press("Enter")
+            expect(q("#thread [data-status=running]")).to_be_visible()
+            opts = self.calls[0][-1]
+            q("#show-files").click()
+            root = q(".project-tree > summary")
+            expect(root).to_contain_text("Studio")
+            root.click()
+            expect(q("[data-entry=src]")).to_be_hidden()
+            root.click()
+            q("[data-entry=src]").click()
+            q("[data-entry='src/ui']").click()
+            events.progress(opts, dict(type="item.completed", item=live_run._tool(
+                dict(type="fileChange", id="edit", status="completed", changes=[
+                    dict(kind={"type":"update"}, path="src/ui/theme.css")]))))
+            events.progress(opts, {"type":"assistant", "message":{"content":[
+                dict(type="tool_use", name="Read", id="read", input=dict(file_path="src/main.js"))]}})
+            expect(q(".working-file")).to_have_count(2)
+            expect(q(".working-file").first).to_contain_text("Reading")
+            expect(q("[data-working-path='src/ui/theme.css'] .file-location")).to_have_text("ui")
+            if GIT:
+                expect(q("[data-entry='src/main.js'] .git-mark")).to_have_text("A")
+                expect(q("[data-entry='README.md'] .git-mark")).to_have_text("U")
+                expect(q("[data-entry='src'] .git-mark.nested")).to_be_visible()
+            self.proof(page, "working-tree")
+            q("[data-working-path='src/ui/theme.css']").click()
+            expect(q(".file-heading strong")).to_have_text("src/ui/theme.css")
+            expect(q("[data-entry='src/ui/theme.css']")).to_have_attribute("aria-current", "true")
+            events.progress(opts, {"type":"user", "message":{"content":[dict(type="tool_result", tool_use_id="read")]}})
+            expect(q("[data-working-path='src/main.js'] .file-state")).to_have_text("Read")
+            expect(q(".file-heading strong")).to_have_text("src/ui/theme.css")
+            expect(q("#panel-content pre")).to_have_text("Original")
+            q("#stop").click()
+            expect(q("#thread [data-status=stopped]")).to_be_visible()
+            q("#show-files").click()
+            q("#show-files").click()
+            expect(q(".working-file")).to_have_count(2)
+            page.evaluate("kestir.openChat(null)")
+            expect(q(".working-file")).to_have_count(0)
+            expect(q("[data-entry='notes.md']")).to_be_visible()
+            page.evaluate("id=>kestir.openChat(id)", opts["chat_id"])
+            expect(q(".working-file")).to_have_count(2)
+            expect(q(".file-heading strong")).to_have_count(0)
 
     def test_folder_suggestions_need_a_real_click(self):
         self.provider = lambda *a, **k: "[Demo](/Users/demo/Projects/Studio/docs/preview.html)"

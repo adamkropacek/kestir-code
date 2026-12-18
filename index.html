@@ -1047,7 +1047,7 @@ function catalog(target, engine) {
   if (target==='mac') return macModels;
   const models=remotes.get(target)?.info?.models;
   if (Array.isArray(models) && models.length) return models;
-  return target==='pc' ? macModels : [];
+  return desktop && target==='pc' ? macModels : [];
 }
 function speedChoices(settings, chosen) {
   const remote=remotes.get(settings.machine);
@@ -1067,6 +1067,7 @@ function currentSettings(d=draftFor(active), known=knownChat()) {
   for (const key of runKeys) settings[key] = d.settings?.[key] ?? known?.[key] ?? settings[key];
   // Visibility belongs to the new draft only. Existing chats have a dedicated edit.
   if (!active && d.settings?.remote_enabled===false) settings.remote_enabled=false;
+  if (!active && window.phoneLaunch) window.phoneLaunch.defaults(d,settings);
   const codex = settings.provider==='codex';
   const models = catalog(settings.machine,settings.provider);
   settings.model ||= (codex && models.find(m=>m.id===d.hostModels?.[settings.machine])?.id) || models[0]?.id || '';
@@ -1241,6 +1242,7 @@ function save(id,d,now=false) {
       ...(desktop && newKey(d.key) && d.settings && {settings:{...d.settings,
         permission:d.settings.permission==='bypass'?undefined:d.settings.permission}}),
       ...(!desktop && d.settings && {settings:{provider:d.settings.provider,model:d.settings.model,effort:d.settings.effort,speed:d.settings.speed}}),
+      ...(!desktop && newKey(d.key) && d.destination && {destination:d.destination}),
       ...(desktop && (d.parallel || d.inFlight?.delivery==='parallel') && {parallel:true}),
       request:r.request_id,afterFailure:r.held,unconfirmed:!!(d.inFlight || d.unconfirmed)}));
     else sessionStorage.removeItem(key);
@@ -2278,8 +2280,8 @@ function renderList() {
       items.push(more);
     }
   }
-  function renderRow(c,depth) {
-    const kids=children.get(c.id), agents=agentRows.under.get(c.id);
+  function renderRow(c,depth,{compact=false}={}) {
+    const kids=compact ? null : children.get(c.id), agents=compact ? null : agentRows.under.get(c.id);
     const hasChildren=!!(kids || agents), showArchive=!!c.archived && !archivedOnly;
     const origin=!c.last_sent_at && c.source_machine;
     const target = c.active_machine || origin || c.machine || 'mac';
@@ -2472,6 +2474,11 @@ function renderList() {
   function familyCount(root) {
     return 1+(children.get(root.id)||[]).reduce((sum,c)=>sum+familyCount(c),0);
   }
+  // Keep running conversations reachable without opening a collapsed folder or its agent trees.
+  function showRunning(root) {
+    if (root.status==='running') renderRow(root,1,{compact:true});
+    for (const child of children.get(root.id)||[]) showRunning(child);
+  }
   for (const name of names) {
     const key=groupKey(name), open=!!groupOpen(name), rows=groups.get(name)||[];
     const wrap=node('div','custom-group');
@@ -2503,6 +2510,7 @@ function renderList() {
       items.push(empty);
     }
     if (open) for (const root of rows) renderRow(root,1);
+    else if (closedGroups.has(key)) for (const root of rows) showRunning(root);
   }
   if (!placedSearch) listHeading.append(searchToggle);
   items.push(listHeading);
@@ -3261,7 +3269,9 @@ function update() {
   $('status').classList.toggle('working',running);
   provider.value = selection.provider;
   provider.disabled = !!(active && !chat) || settingsLocked(d) || !!known?.phone_locked || !!known?.phone_grant;
-  const settingsBlocked = syncSettings(d,known,running);
+  const modelBlocked = syncSettings(d,known,running);
+  const destinationBlocked = window.phoneLaunch?.sync(d,known,selection);
+  const settingsBlocked = modelBlocked || destinationBlocked;
   const phone=$('chat-phone');
   phone.hidden=!desktop || windowsLocal;
   if (!phone.hidden) {
@@ -3793,7 +3803,8 @@ $('composer').onsubmit = async event => {
     ...(desktop && event.submitter===$('plan-run') && {workflow:'run',...(d.proposal && {plan_from:d.proposal})}),
     ...(desktop && event.submitter===$('queue-separate') && {delivery:'queue'}),
     ...(desktop && id && (d.parallel || event.submitter===$('send-parallel')) && {delivery:'parallel'}),
-    ...(desktop ? currentSettings() : chat?.phone_grant && remotes.has(chat.machine)
+    ...(desktop ? currentSettings() : !id && window.phoneLaunch ? window.phoneLaunch.payload(d,currentSettings()) :
+      chat?.phone_grant && remotes.has(chat.machine)
       ? {permission:chat.permission,phone_grant:chat.phone_grant} : {effort:$('effort').value,speed:currentSettings().speed,
       ...(chat?.phone_grant ? {permission:chat.permission,phone_grant:chat.phone_grant} : {permission:'read-only'}),
       ...($('model').value && {model:$('model').value}),...(!id && {workspace_id:'default'})}),
@@ -3889,7 +3900,7 @@ function finishDelivery(id,d,nav,result) {
     }
   }
   d.settingsError='';
-  if (!id && !d.text) {d.settings=null;d.configured=false}
+  if (!id && !d.text) {d.settings=null;d.configured=false;delete d.destination}
   save(id,d,true);
   d.sending = false;
   if (nav===navigation && !id) {
@@ -4314,6 +4325,7 @@ function loadModels() {
     macModels=data.models || [];
     claudeModels=data.claude || [];
     claudeAliases=data.claude_aliases || [];
+    window.phoneLaunch?.start(data);
   }).catch(()=>{}).finally(()=>{
     modelsLoaded=true;
     update();

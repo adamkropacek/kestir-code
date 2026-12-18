@@ -15,6 +15,8 @@ import time
 import core
 import events
 import phone_parakeet
+import machines
+import phone_targets
 import providers
 
 TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -203,6 +205,11 @@ def eligible_turn(chat, request_id, remote=None):
 def refresh_target(chat, remote, headers, body):
     # Never hold the access or database lock while asking another computer for status.
     # chat_route checks the token, visibility and folder again after this call.
+    handle = body.get("phone_target")
+    if isinstance(handle, str) and not body.get("chat_id"):
+        if match := phone_targets.HANDLE.fullmatch(handle):
+            phone_targets.refresh(chat, match[1])
+        return
     if not body.get("chat_id") or not body.get("phone_grant"):
         return
     with remote.lock, chat.lock:
@@ -227,6 +234,8 @@ def chat_route(chat, path, body, remote=None):
     def view(record, visible_ids=None):
         visible(record)
         item = mobile_chat(record, remote.grant_for(chat, record) if remote else None)
+        if remote and "messages" in record:
+            item["phone_folder"] = phone_targets.folder_name(chat, record)
         parent = item.get("parent_id")
         if parent:
             shared = parent in visible_ids if visible_ids is not None else chat.db.execute(
@@ -245,11 +254,11 @@ def chat_route(chat, path, body, remote=None):
         if path == "/api/usage":
             return {}
         if path == "/api/phone-options":
-            # Keep the desktop catalog and any future metadata private.
-            # Only the Mac picker fields are part of the paired phone protocol.
-            def choices(rows):
-                return [{key: row[key] for key in ("id", "name", "efforts", "speeds") if key in row} for row in rows]
-            return {"models": choices(chat.models), "claude": choices(chat.claude_models)}
+            if remote:
+                return dict(phone_targets.catalog(chat, remote, "mac"), targets=list(machines.configured()))
+            return {"models": phone_targets.choices(chat.models), "claude": phone_targets.choices(chat.claude_models)}
+        if remote and (target := phone_targets.ROUTE.fullmatch(path)):
+            return phone_targets.catalog(chat, remote, target[1])
         if path == "/api/workspaces":
             return {"workspaces": [{"id": "default", "name": "Mac"}]}
         if match := core.PAGE_ROUTE.fullmatch(path):
@@ -300,19 +309,23 @@ def chat_route(chat, path, body, remote=None):
                     raise core.Problem(403, "Reload this conversation before sending.")
                 body = dict(body)
                 body.pop("phone_grant")
-            permission = record["permission"] if grant else "read-only"
-            if (body.keys() - {"request_id", "chat_id", "text", "image", "images", "provider", "permission", "effort", "workspace_id", "model", "speed"}
-                    or body.get("permission", "read-only") != permission
-                    or body.get("workspace_id", "default") != "default"
-                    or (cid is not None and "workspace_id" in body)):
-                raise core.Problem(403, "Use read-only mode in the default workspace.")
-            if grant and record["machine"] in core.REMOTE_FOLDERS:
-                # The destination, folder and model stay exactly as selected on desktop.
-                if body.keys() & {"model", "speed", "effort"}:
-                    raise core.Problem(403, "Use the settings saved on the Mac.")
-            catalog = chat.claude_models if body.get("provider") == "claude" else chat.models
-            if "model" in body and not any(row["id"] == body["model"] for row in catalog):
-                raise core.Problem(400, "Choose a model available on the Mac.")
+            if "phone_target" in body:
+                body = phone_targets.selection(chat, remote, body)
+                permission = body["permission"]
+            else:
+                permission = record["permission"] if grant else "read-only"
+                if (body.keys() - {"request_id", "chat_id", "text", "image", "images", "provider", "permission", "effort", "workspace_id", "model", "speed"}
+                        or body.get("permission", "read-only") != permission
+                        or body.get("workspace_id", "default") != "default"
+                        or (cid is not None and "workspace_id" in body)):
+                    raise core.Problem(403, "Use read-only mode in the default workspace.")
+                if grant and record["machine"] in core.REMOTE_FOLDERS:
+                    # The destination, folder and model stay exactly as selected on desktop.
+                    if body.keys() & {"model", "speed", "effort"}:
+                        raise core.Problem(403, "Use the settings saved on the Mac.")
+                catalog = chat.claude_models if body.get("provider") == "claude" else chat.models
+                if "model" in body and not any(row["id"] == body["model"] for row in catalog):
+                    raise core.Problem(400, "Choose a model available on the Mac.")
             # A Mac draft is cleared on matching request ID. Use a distinct,
             # deterministic namespace so retries survive reloads without touching it.
             rid = "phone_" + hashlib.sha256(core.identifier(body.get("request_id")).encode()).hexdigest()
@@ -630,6 +643,12 @@ def app_html(*, remote=False):
         # Keep the application scripts behind the pairing check. Script tags
         # cannot attach our token, so return them with the authenticated HTML.
         page = page.replace("</head>", '<meta name="kestir-remote" content="1"></head>', 1)
+        picker = Path(__file__).with_name("phone_targets.js")
+        if not picker.is_file() or picker.is_symlink():
+            raise core.Problem(503, "App unavailable.")
+        script = picker.read_text(encoding="utf-8").replace("</script", r"<\/script")
+        anchor = '<script src="/queue.js"></script>'
+        page = page.replace(anchor, anchor + "<script>" + script + "</script>", 1)
         # extras.js only hides desktop panels on HTTPS. Keep its desktop code off the wire.
         page = page.replace('<script src="/extras.js"></script>', '')
         for name in ("controls.js", "markdown.js", "queue.js"):
@@ -760,6 +779,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.body(core.MAX_MESSAGE_BODY if self.path == "/api/messages" else core.MAX_BODY) if post else None
         if remote and post and self.path == "/api/messages":
             refresh_target(server.chat, remote, self.headers, body)
+        if remote and not post and (target := phone_targets.ROUTE.fullmatch(self.path)):
+            phone_targets.refresh(server.chat, target[1])
         with server.access.lock:
             server.access.check(self.headers)  # Revocation during a slow upload must win.
             if post and self.path == "/api/disconnect" and not body:

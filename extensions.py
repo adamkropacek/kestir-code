@@ -193,6 +193,33 @@ def processes(chat, cid):
     return {"processes": sorted(result, key=lambda row: row["status"] != "running")}
 
 
+def working_files(chat, cid, root):
+    """Resolve relative paths in the saved execution folder, never in the current selection."""
+    with chat.lock:
+        if not chat.db.execute("SELECT 1 FROM chats WHERE id=? AND archived=0", (cid,)).fetchone():
+            raise Problem(404, "Conversation not found.")
+        rows = events.file_activity(cid)
+        if not rows:
+            return []
+        ids = {row[0] for row in rows}
+        turns = {row["request_id"]: row for row in chat.db.execute("""
+            SELECT t.request_id,t.status,w.path,json_extract(t.options,'$.workspace_id') AS wid
+            FROM turns t LEFT JOIN workspaces w ON w.id=json_extract(t.options,'$.workspace_id')
+            WHERE t.chat_id=? AND json_extract(t.options,'$.machine')='mac' AND t.request_id IN ("""
+            + ",".join("?" for _ in ids) + ")", (cid, *ids))}
+    activity = []
+    for rid, path, operation, status in rows:
+        turn = turns.get(rid)
+        if not turn or status not in ("running", "done"):
+            continue
+        if status == "running" and turn["status"] != "running":
+            continue
+        folder = providers.WORKSPACE if turn["wid"] == "default" else turn["path"]
+        if folder:
+            activity.append((Path(folder), path, operation, status == "running"))
+    return workspace.working_files(root, activity)
+
+
 def activity(chat):
     with chat.lock:
         items = chat.list_chats()
@@ -436,6 +463,17 @@ def route(server, method, path, body):
                 raise Problem(409, "History changed since the previous import. No changes were made.") from None
             except import_history.HistoryError:
                 raise Problem(400, "Invalid KESTIR history file. Use a version 1 JSON export.") from None
+    if path in ("/api/working-files", "/api/explorer-status"):
+        if not getattr(server, "capability", None):
+            raise Problem(403, "Open the desktop app.")
+        if body.keys() - {"workspace_id", "chat_id"} or not isinstance(body.get("workspace_id"), str):
+            raise Problem(400, "Invalid file request.")
+        root = Path(chat.workspace(body["workspace_id"], views=True)["path"])
+        if path == "/api/explorer-status":
+            return {"changes": workspace.explorer_status(root)}
+        if not isinstance(body.get("chat_id"), str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", body["chat_id"]):
+            raise Problem(400, "Invalid conversation.")
+        return {"files": working_files(chat, body["chat_id"], root)}
     if path == "/api/workspace":
         if body.keys() - {"action","path","workspace_id"}:
             raise Problem(400, "Invalid file request.")

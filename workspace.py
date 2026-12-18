@@ -229,6 +229,30 @@ def open_video(root, path):
         yield fd, mime, identity
 
 
+def working_files(root, activity):
+    """Verify tool paths against the currently displayed root without reading file contents."""
+    rows, seen = [], set()
+    for cwd, path, operation, running in sorted(activity, key=lambda a: not a[3]):
+        try:
+            target = Path.home() / path[2:] if path.startswith("~/") else cwd / path
+            parts = target.relative_to(root).parts
+            relative = "/".join(parts)
+            if not parts or relative in seen or ".." in parts or not _permitted(relative):
+                continue
+            seen.add(relative)
+            if len(seen) > 96:
+                break
+            with _walk(root, parts, False, pin_root=True) as file:
+                if os.fstat(file).st_nlink != 1:
+                    continue
+            rows.append(dict(path=relative, operation=operation, running=running))
+            if len(rows) == 24:
+                break
+        except (ValueError, OSError, RuntimeError):
+            continue  # Disappeared, hidden, a link, off-device or outside the view.
+    return rows
+
+
 def _list(root, parts):
     entries, truncated, deadline = [], False, time.monotonic() + LIST_SECONDS
     with _walk(root, parts, True) as folder, os.scandir(folder) as scan:
@@ -311,7 +335,19 @@ def _git(root, parts):
     raise ValueError("This folder is not a Git repository.")
 
 
-def _git_changes(root, repository, deadline):
+def explorer_status(root):
+    """Return only badges, never a diff. Do not search above the folder or recurse into other repositories."""
+    try:
+        deadline = time.monotonic() + 3
+        with _walk(root, [], True, pin_root=True):
+            if _check_repository(root / ".git", deadline):
+                return _git_changes(root, root, deadline, status_only=True)
+    except (ValueError, OSError, RuntimeError):
+        pass
+    return []
+
+
+def _git_changes(root, repository, deadline, *, status_only=False):
     binaries = GIT_BINARIES
     if os.name == "nt":
         from windows import files
@@ -392,6 +428,8 @@ def _git_changes(root, repository, deadline):
                 omitted += 1
         elif record:
             raise ValueError(GIT_FAILED)
+    if status_only:
+        return changes[:MAX_CHANGES]
     truncated = len(changes) > MAX_CHANGES
     # When a file became a folder or back, its pathspec would also match withheld files inside that folder.
     paths = [path for path in tracked[:MAX_CHANGES] if path not in folders]
