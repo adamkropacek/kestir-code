@@ -844,6 +844,7 @@ function backToChat() {
   render();
 }
 const shownFolder=()=>viewing?.id || app.workspace;
+let playTicket;
 window.kestirView=(item,target)=>{
   if (!item || shownFolder()!==item.workspace_id) resetTree();
   else tree=null; // A reply may point at a file created since the previous listing.
@@ -853,6 +854,8 @@ window.kestirView=(item,target)=>{
   directory=preview.split('/').slice(0,-1).join('/');
   if (tab==='files' || (item && !preview && projectTab())) render();
   else open('files',document.activeElement,true);
+  // Only this explicit video link can start playback. Refresh and browsing get a new ticket.
+  if (target && /\.(mp4|mov|m4v)$/i.test(target)) playTicket=version;
 };
 function go(path, file=false) {
   directory=file ? path.split('/').slice(0,-1).join('/') : path;
@@ -1034,7 +1037,9 @@ function showPreview(data,ticket) {
       folderInstead(ticket,'This video cannot be played here.'+(get('open-document')?' Open it in the default app using the arrow above.':''));
     };
     body.append(video,info);
-    video.src=data.url+'#t=0.1';
+    const play=ticket===playTicket;
+    video.src=data.url+(play?'':'#t=0.1');
+    if (play) video.play().catch(()=>{}); // The player controls stay available if WebKit requires another gesture.
     return;
   }
   if (kind==='text' && /\.(md|markdown)$/i.test(path)) {

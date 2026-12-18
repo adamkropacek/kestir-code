@@ -78,6 +78,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         config.userContentController.addUserScript(Self.microphoneClicks)
         config.userContentController.addUserScript(Self.linkClicks)
         config.userContentController.add(self, name: "openLink")
+        config.userContentController.add(self, name: "revealLink")
         config.userContentController.add(self, name: "dictate")
         config.userContentController.add(self, name: "chooseFolder")
         config.userContentController.add(self, name: "openDocument")
@@ -241,6 +242,10 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let bytes = Data(line.dropFirst("view ".count).utf8)
             let item = try? JSONSerialization.jsonObject(with: bytes) as? [String: String]
             guard origin != nil, browser.url == origin, !quitting else { return }
+            if let item, item["reveal"] == "1" {
+                if !openChecked(item) { showView(nil, target) }
+                return
+            }
             // Only the answer to this clicked link can open a page, and only the file checked here.
             if let item, item["page"] == "1",
                openChecked(item.filter { ["root", "path", "dev", "inode"].contains($0.key) }, types: ["html", "htm"],
@@ -416,13 +421,14 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
           let click = null;
           addEventListener('click', event => {
             click = null;
-            const item = event.target?.closest?.('a[data-open]');
-            if (item && event.isTrusted && event.button === 0) click = {target:item.dataset.open, at:performance.now()};
+            const item = event.target?.closest?.('a[data-open],button[data-reveal]');
+            if (!item || !event.isTrusted || event.button !== 0) return;
+            click = {target:item.dataset.reveal || item.dataset.open, reveal:!!item.dataset.reveal, at:performance.now()};
           }, true);
-          globalThis.consumeLinkClick = target => {
+          globalThis.consumeLinkClick = (target, reveal) => {
             const last = click;
             click = null;
-            return !!last && last.target === target && performance.now() - last.at < 1500;
+            return !!last && last.target === target && last.reveal === reveal && performance.now() - last.at < 1500;
           };
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
@@ -460,18 +466,21 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             }
             return
         }
-        if message.name == "openLink" {
+        if message.name == "openLink" || message.name == "revealLink" {
+            let reveal = message.name == "revealLink"
             guard let body = message.body as? [String: String], body.count == 2, let id = body["workspace_id"],
                   let target = body["target"], !target.isEmpty, target.utf8.count <= 4096 else { return }
-            browser.callAsyncJavaScript("return globalThis.consumeLinkClick(target)",
-                                        arguments: body, in: nil, in: .defaultClient) { [weak self] result in
+            browser.callAsyncJavaScript("return globalThis.consumeLinkClick(target, reveal)",
+                                        arguments: ["target": target, "reveal": reveal], in: nil, in: .defaultClient) { [weak self] result in
                 guard let self, case .success(let granted) = result, granted as? Bool == true,
                       self.trustedFrame(message.frameInfo), self.window.isKeyWindow else { return }
-                if target.lowercased().hasPrefix("http") {
-                    if !self.openWeb(target) { NSSound.beep() }
+                if target.lowercased().hasPrefix("http://") || target.lowercased().hasPrefix("https://") {
+                    if reveal || !self.openWeb(target) { NSSound.beep() }
                 } else if self.viewing == nil {
                     self.viewing = target
-                    do { try self.send(["view": target, "workspace_id": id]) } catch { self.viewing = nil }
+                    var command = ["view": target, "workspace_id": id]
+                    if reveal { command["action"] = "reveal" }
+                    do { try self.send(command) } catch { self.viewing = nil; self.showView(nil, target) }
                 }
             }
             return

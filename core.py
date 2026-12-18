@@ -1623,6 +1623,11 @@ class Chat:
         prompt = job.text
         if interactive and (mode or self.provider is native_provider):
             options["work_instructions"] = _EXECUTE if mode == "run" else _ADAPTIVE
+            if options.get("machine", "mac") == "mac" and not providers.WINDOWS:
+                options["work_instructions"] += (
+                    "For local deliverables, verify each file exists and link directly to each result using "
+                    "Markdown [name](<absolute path>). A project folder is not a substitute for a file. "
+                    "If a result is missing, say so. Only link a folder when the folder itself is relevant.\n")
         reply = self._invoke_job(job, prompt, history, options)
         if mode == "run" and isinstance(reply, str):
             reply = events.plan_reply(options, reply)

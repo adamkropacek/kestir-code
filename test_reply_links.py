@@ -53,6 +53,28 @@ class Bridge(Base):
         self.assertEqual(action, "view")
         return item
 
+    def test_finder_link_selects_exact_file_or_opens_folder_without_launching(self):
+        def reveal(path, folder="default"):
+            return self.ask(view=str(path), workspace_id=folder, action="reveal")
+
+        docs = self.project / "docs"
+        video = docs / "Night shift.mp4"
+        video.write_bytes(b"mp4")
+        page = docs / "index.html"
+        page.write_text("<p>Test</p>")
+        key = self.view(docs)["workspace_id"]
+        for file in (video, page, self.project / "core.py"):
+            expected = ("view", {"root": str(file.parent), "path": file.name, "reveal": "1"})
+            self.assertEqual(reveal(file), expected)
+        self.assertEqual(reveal("./Night shift.mp4", key), reveal(video))
+        self.assertEqual(reveal(str(video) + ":10:4"), reveal(video))
+        self.assertEqual(reveal(docs), ("view", {"root": str(docs), "path": ".", "reveal": "1"}))
+        alias = docs / "alias"
+        alias.symlink_to(video)
+        for target in (docs / "missing.mp4", self.project / ".env", alias, "/etc/hosts", "https://example.com"):
+            self.assertEqual(reveal(target), ("view", None))
+        self.assertIsNone(self.ask(view=str(video), workspace_id=key, action="launch")[1])
+
     def test_file_folder_line_number_home_and_relative(self):
         item = self.view(self.project / "core.py")
         self.assertEqual((item["name"], item["root"], item["path"]), ("project", str(self.project), "core.py"))
@@ -168,6 +190,47 @@ class Panel(Base):
         self.browser = self.enterContext(sync_playwright()).webkit.launch()  # Before HOME moves away from its cache.
         self.addCleanup(self.browser.close)
         super().setUp()
+
+    def test_finder_in_reply_requires_a_matching_click_and_leaves_preview_alone(self):
+        page = self.browser.new_page()
+        self.addCleanup(page.close)
+        root = Path(__file__).resolve().parent
+        swift = (root / "macos/KestirLocal.swift").read_text()
+        capture = swift.split('let linkClicks = WKUserScript(source: """', 1)[1].split('"""', 1)[0]
+        page.set_content('<section class="reply" data-folder="here"></section>')
+        page.add_script_tag(content=capture)
+        page.add_script_tag(content=(root / "markdown.js").read_text())
+        page.evaluate("""() => {
+            window.sent = [];
+            const post = reveal => ({postMessage: ({target, workspace_id}) => {
+                if (consumeLinkClick(target, reveal)) sent.push([target, workspace_id, reveal]);
+            }});
+            Object.defineProperty(window, 'webkit', {value:{messageHandlers:{
+                openLink:post(false), revealLink:post(true)
+            }}});
+            kestirMarkdown(document.querySelector('.reply'),
+                '[Film](<./Night shift.mp4>) [Show in Finder](./out/) [Site](https://example.org/) `~/report.md`');
+        }""")
+        self.assertEqual(page.locator('.md-finder').count(), 2)
+        self.assertEqual(page.locator('a.md-video').count(), 1)
+        self.assertEqual(page.locator('a[data-reveal] svg').count(), 1)
+        icon = page.get_by_role("button", name="Show in Finder: Film")
+        icon.evaluate("el => el.click()")
+        self.assertEqual(page.evaluate("sent"), [])
+        icon.locator('svg').click()
+        self.assertFalse(page.evaluate("consumeLinkClick('./Night shift.mp4', true)"))
+        page.get_by_role("link", name="Play video: Film").click()
+        page.get_by_role("link", name="Show in Finder").press("Enter")
+        page.locator('.md-finder').last.click()
+        self.assertEqual(page.evaluate("sent"), [
+            ["./Night shift.mp4", "here", True], ["./Night shift.mp4", "here", False],
+            ["./out/", "here", True], ["~/report.md", "here", True]])
+        page.evaluate("""() => addEventListener('click', () => {
+            window.swapped = consumeLinkClick('./Night shift.mp4', false)
+        }, {capture:true, once:true})""")
+        icon.click()
+        self.assertFalse(page.evaluate("swapped"))
+        self.assertEqual(page.evaluate("sent.length"), 4)
 
     def test_click_opens_files_with_finder_and_default_app(self):
         from playwright.sync_api import expect
@@ -288,6 +351,34 @@ class Panel(Base):
         self.assertEqual(page.evaluate("kestir.workspace"), "default")
         panel.get_by_role("button", name="Back to folder").click()
         expect(panel.locator("[data-entry='Contract.DOCX']")).to_be_visible()
+        # Request playback on a video link once, never on refresh. Keep controls if play is denied.
+        page.evaluate("""() => {
+            window.playAttempts = [];
+            Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+                set(url) { this.dataset.preview = url }
+            });
+            HTMLMediaElement.prototype.play = function() {
+                playAttempts.push(this.getAttribute("aria-label"));
+                return Promise.reject(new DOMException("User gesture required", "NotAllowedError"));
+            };
+        }""")
+        movie = self.project / "Night shift.mp4"
+        movie.write_bytes(b"test")
+        item = serve.view(chat, {"view": str(movie), "workspace_id": "default"})
+        def preview(route):
+            request = route.request.post_data_json
+            if request.get("action") == "preview" and request.get("path") == movie.name:
+                route.fulfill(json={"kind":"video", "path":movie.name, "size":4, "url":"/api/media/test"})
+            else:
+                route.continue_()
+        page.route("**/api/workspace", preview)
+        page.evaluate("item => kestirView(item, item.path)", item)
+        page.wait_for_function("() => playAttempts.length > 0", timeout=4000)
+        expect(panel.locator("video[controls]")).to_have_attribute("data-preview", "/api/media/test")
+        panel.get_by_role("button", name="Refresh panel").click()
+        expect(panel.locator("video[controls]")).to_have_attribute("data-preview", "/api/media/test#t=0.1")
+        self.assertEqual(page.evaluate("playAttempts"), [movie.name])
+        page.unroute("**/api/workspace")
         plan.unlink()
         link.nth(0).click()
         expect(panel.get_by_text("cannot be shown here")).to_be_visible()

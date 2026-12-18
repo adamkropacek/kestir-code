@@ -39,6 +39,7 @@ The ZIP downloads above contain 1.0.30. [Build from source](DEVELOPMENT.md) to t
 
 - **Check connected computers.** Open **More > Analytics > Machines** to see CPU, memory, disk, uptime and network activity. Select a computer to see its running and queued chats. A disk or memory warning opens the matching chart. [How machine monitoring works](REMOTES.md#check-connected-computers)
 - **Review a plan before acting.** Type a request, choose **Create plan** and read the proposed steps. Select **Run plan** to continue with the selected permissions. Use **Plan & run** when you want the assistant to proceed without a separate review.
+- **Show in Finder.** On Mac, click the folder icon next to a local link in a reply to select the file or open the linked folder. Labels ending in “in Finder” do this directly. Click a video with a play icon to start playback in **Files**. If playback is blocked, use the player controls. Other file names keep their usual preview.
 - **Browse the project.** Expand folders in **Files**, preview a file and inspect changes in **Git**. When you open a subfolder, Git can find the repository above it.
 - **Edit a conversation.** Use the three dots beside the chat title to change its name, group or color. Find **Activity** in **Settings**.
 

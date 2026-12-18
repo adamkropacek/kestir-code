@@ -80,6 +80,10 @@ def view(chat, command):
     if not path.exists():  # Agents often add a line number, as in core.py:42.
         path = Path(re.sub(r"(?::\d+){1,2}$", "", str(path)))
     item = chat.view(path)
+    if command.get("action") == "reveal":
+        if Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]:
+            return None
+        return document(chat, {"workspace_id": item["workspace_id"], "path": item["path"] or ".", "action": "reveal"})
     # A symlink or a file with another suffix must not silently launch an HTML target.
     if (path.suffix.lower() not in PAGES or not item["path"]
             or Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]):
@@ -99,7 +103,8 @@ def handle_selection(chat, command):
             if isinstance(path, str) and Path(path).is_absolute() and Path(path).is_dir():
                 record = chat.register_workspace(path)
                 result = {key: record[key] for key in ("id", "path", "name")}
-        elif isinstance(selection, dict) and set(selection) == {"workspace_id", "view"}:
+        elif isinstance(selection, dict) and (set(selection) == {"workspace_id", "view"} or
+                (set(selection) == {"workspace_id", "view", "action"} and selection["action"] == "reveal")):
             action = "view"
             result = view(chat, selection)
         elif isinstance(selection, dict) and set(selection) - {"action"} == {"workspace_id", "path"}:

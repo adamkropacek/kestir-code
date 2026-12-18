@@ -31,6 +31,12 @@
 .reply a.md-file {color:var(--ink); text-decoration:none; font-size:.94em; background:var(--hover); border-radius:6px; padding:.13em .38em; box-decoration-break:clone; -webkit-box-decoration-break:clone}
 .reply a.md-file:hover {background:var(--selection); text-decoration:underline}
 .reply a.md-file::before {content:''; display:inline-block; width:.67em; height:.85em; margin-right:.36em; border:1.2px solid currentColor; border-radius:2px; vertical-align:-.08em; opacity:.7; background:linear-gradient(currentColor,currentColor) center 45%/55% 1px no-repeat,linear-gradient(currentColor,currentColor) center 70%/55% 1px no-repeat}
+.reply .md-finder {display:inline-flex; align-items:center; justify-content:center; width:1.55em; height:1.45em; margin:0 0 0 .1em; padding:0; border:0; border-radius:5px; background:transparent; color:var(--dim); cursor:pointer; font:inherit; vertical-align:middle}
+.reply a.md-video::before {width:.7em; height:.8em; vertical-align:-.03em; border:none; border-radius:0; background:currentColor; clip-path:polygon(5% 0,100% 50%,5% 100%)}
+.reply a.md-file[data-reveal]::before {display:none}
+.reply .md-finder svg,.reply a.md-file[data-reveal] svg {width:1em; height:1em}
+.reply a.md-file[data-reveal] svg {vertical-align:-.13em; margin-right:.35em}
+.reply .md-finder:is(:hover,:focus-visible) {color:var(--ink); background:var(--selection)}
 .reply a.md-file:has(code) {padding:0; background:none}
 .reply a.md-file:has(code)::before {display:none}
 .reply .md-picture {display:block; max-width:100%; margin:.65em 0; line-height:1.4}
@@ -248,6 +254,32 @@
       .find(el => slug(el.textContent) === slug(target));
     heading?.scrollIntoView({block:'start'});
   }
+  function finderLink(link) {
+    if (!window.webkit?.messageHandlers?.revealLink) return;
+    // Keep an explicit Finder link a single action. Other links keep their normal preview.
+    const direct = /\b(?:in Finder|ve? Finderu)$/i.test(link.textContent.trim());
+    const button = direct ? link : add(link.parentNode, 'button', null, 'md-finder');
+    button.dataset.reveal = link.dataset.open;
+    if (!direct) {
+      button.type = 'button';
+      button.title = 'Show in Finder';
+      button.setAttribute('aria-label', 'Show in Finder: ' + link.textContent);
+      if (/\.(?:mp4|mov|m4v)$/i.test(link.dataset.open)) {
+        link.classList.add('md-video');
+        link.setAttribute('aria-label', 'Play video: ' + link.textContent);
+      }
+    }
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', 'M2.5 7V5.5a1 1 0 0 1 1-1H9l2.5 3h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-17a1 1 0 0 1-1-1V7Z M3 10h18');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.7');
+    svg.append(path);
+    button.prepend(svg);
+  }
   function fill(parent, runs) {
     if (runs.length === 1 && typeof runs[0] === 'string') {
       parent.textContent = runs[0];
@@ -279,6 +311,7 @@
         a.href = run.web ? run.link : '#';
         a.title = run.link;
         a.dataset.open = run.link;
+        if (!run.web) finderLink(a);
         if (run.web && !native()) {
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
@@ -290,6 +323,7 @@
         a.href = '#';
         a.title = a.dataset.open = run.code;
         add(a, 'code', shortPath(run.code));
+        finderLink(a);
       }
       else add(parent, 'code', run.code);
     }
@@ -297,9 +331,10 @@
   const inline = (parent, text) => fill(parent, parseInline(text));
   const native = () => window.webkit?.messageHandlers?.openLink;
   document.addEventListener('click', event => {
-    const a = event.target?.closest?.('a[data-open]');
+    const a = event.target?.closest?.('a[data-open],button[data-reveal]');
     if (!a) return;
-    if (native()) native().postMessage({target:a.dataset.open, workspace_id:a.closest('[data-folder]')?.dataset.folder || window.kestir?.workspace || 'default'});
+    const handler = a.dataset.reveal ? window.webkit?.messageHandlers?.revealLink : native();
+    if (handler) handler.postMessage({target:a.dataset.reveal || a.dataset.open, workspace_id:a.closest('[data-folder]')?.dataset.folder || window.kestir?.workspace || 'default'});
     else if (a.getAttribute('href') !== '#') return;
     event.preventDefault();
   });

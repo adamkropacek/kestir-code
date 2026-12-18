@@ -155,6 +155,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(opts["permission"],"read-only")
         self.assertNotIn("persistent",repr(self.chat.detail(cid)))
         self.assertIn("Run plan",opts["work_instructions"])
+        self.assertIn("link directly to each result", opts["work_instructions"])
         self.assertNotIn("Run plan",repr(self.chat.detail(cid)))
 
     def test_supplied_plan_and_undelivered_edits_never_replay(self):
