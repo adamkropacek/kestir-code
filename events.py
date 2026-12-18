@@ -1490,6 +1490,8 @@ def _meter(state, chat_id, model, data):
 
 def progress(options, event):
     # The desktop lock may itself read events. Never call back under _LOCK.
+    if options.get("title_hint") and isinstance(event, dict):
+        event = options["title_hint"].filter_event(event)
     _progress(options, event)
     save = options.get("on_plan")
     if save and isinstance(event, dict) and event.get("type") in (

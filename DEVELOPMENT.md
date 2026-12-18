@@ -72,7 +72,7 @@ Source updates are off by default. To opt in, use a dedicated, trusted Git clone
 - On macOS, install with `bash macos/build.sh --install --updates`.
 - On Windows, add `-Source (Get-Location).Path` to the `install.ps1 -Archive` command above. Keep Git for Windows installed.
 
-Keep the checkout and build tools available. The app checks for updates every 15 minutes. Choosing **Update** builds code from that checkout. Review upstream changes first and keep unrelated work in a separate clone. Reinstall without the source-link option to turn these checks off.
+Keep the checkout and build tools available. The app checks for updates every 15 minutes. The download icon and **Update** appear next to the logo in the sidebar. The desktop app asks for permission to restart before it builds from that checkout. Cancel to leave the app running. After confirmation, the Mac waits for queued work and drafts before restarting. Windows opens the new version from its Start menu shortcut after a safe close. If work prevents closing, choose **Restart** when ready. Review upstream changes first and keep unrelated work in a separate clone. Reinstall without the source-link option to turn these checks off.
 
 ## Source notices
 

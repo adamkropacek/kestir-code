@@ -18,7 +18,7 @@ class ProjectTitles(unittest.TestCase):
         self.assertEqual(conversation_title(["Fix filters.", "Add search in Kestir Code."], project="Orion"),
                          "Orion Filters")
         self.assertEqual(conversation_title(["Kestir Code", "Update the sidebar."]), "Kestir Code Sidebar")
-        self.assertEqual(conversation_title(intro + ["OK", "Fix search in Kestir Code."]), "Screenshot")
+        self.assertEqual(conversation_title(intro + ["OK", "Fix search in Kestir Code."]), "Search Kestir Code")
         self.assertEqual(conversation_title([]), "Chat")
 
     def test_spoken_requests_and_project_context(self):

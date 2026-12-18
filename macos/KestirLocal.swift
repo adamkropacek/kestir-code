@@ -16,25 +16,96 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var origin: URL?
     private var quitting = false
     private var applyingUpdate = false
-    private lazy var updateButton = NSButton(title: "Update", target: self, action: #selector(prepareUpdate))
+    private var update = UpdateFlow()
+    private var updateAlert: NSAlert?
+    private var updateAttempt: UUID?
 
-    @objc private func prepareUpdate() {
-        guard !quitting, server.isRunning else { return }
-        updateButton.isEnabled = false
-        updateButton.title = "Preparing…"
-        try? commands.fileHandleForWriting.write(contentsOf: Data("prepare-update\n".utf8))
+    private static let updateWorld = WKContentWorld.world(name: "KestirUpdate")
+    private static let updateConfirmation = (
+        message: "Updating requires restarting the app.",
+        detail: "Running tasks finish and drafts are saved first. Then the app restarts.",
+        confirm: "Update and Restart",
+        cancel: "Cancel")
+
+    // The page only renders the native state. It cannot start or advance an update.
+    private func publishUpdateState() {
+        guard let origin, browser.url == origin, server.isRunning else { return }
+        browser.callAsyncJavaScript("window.kestir?.updateState?.(state)", arguments: ["state": update.state.rawValue],
+                                    in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func receiveUpdate(_ line: UpdateFlow.Line) {
+        switch line {
+        case .status(let status):
+            if update.receive(status) { dismissUpdateConfirmation() }
+            if !update.requested { updateAttempt = nil }
+        case .ready:
+            if update.ready() { waitForIdle() }
+        case .busy:
+            if applyingUpdate {
+                applyingUpdate = false
+                quitting = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+            }
+            if update.busy() { retryUpdate() }
+        }
+        publishUpdateState()
+    }
+
+    // Reached only from a genuine main-frame click relayed by the isolated update world.
+    private func confirmUpdate() {
+        guard !quitting, server.isRunning, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              let token = update.beginConfirmation() else { return }
+        let text = Self.updateConfirmation
+        let alert = NSAlert()
+        alert.messageText = text.message
+        alert.informativeText = text.detail
+        // Cancel is the safe default and answers Escape. Return confirms nothing.
+        alert.addButton(withTitle: text.cancel).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: text.confirm).keyEquivalent = ""
+        updateAlert = alert
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self else { return }
+            if self.updateAlert === alert { self.updateAlert = nil }
+            let accepted = answer == .alertSecondButtonReturn && !self.quitting && self.server.isRunning
+                && self.origin != nil && self.browser.url == self.origin
+            guard self.update.finishConfirmation(token, accepted: accepted) else { return }
+            do { try self.commands.fileHandleForWriting.write(contentsOf: Data("prepare-update\n".utf8)) }
+            catch { self.update.receive(.failed) }
+            self.publishUpdateState()
+        }
+    }
+
+    private func dismissUpdateConfirmation() {
+        update.cancelConfirmation()
+        guard let alert = updateAlert else { return }
+        updateAlert = nil
+        if alert.window.sheetParent != nil { window.endSheet(alert.window, returnCode: .cancel) }
     }
 
     private func waitForIdle() {
-        guard !quitting, server.isRunning else { return }
-        updateButton.title = "Saving drafts"
+        updateAttempt = nil
+        let previous = update.state
+        guard !quitting, server.isRunning, update.prepared, update.ready() else { return }
+        if update.state != previous { publishUpdateState() }
+        let attempt = UUID()
+        updateAttempt = attempt
         browser.callAsyncJavaScript("return await window.kestir?.readyForUpdate?.()",
                                     arguments: [:], in: nil, in: .page) { [weak self] result in
-            guard let self, !self.quitting else { return }
-            if case .success(let ready) = result, ready as? Bool == true,
-               self.window.attachedSheet == nil, !self.choosing, !self.opening {
+            guard let self, self.updateAttempt == attempt, self.update.requested,
+                  !self.quitting, self.server.isRunning else { return }
+            self.updateAttempt = nil
+            // Restart only with drafts saved, an idle queue, no sheet or picker and no live dictation.
+            if case .success(let ready) = result, ready as? Bool == true, self.origin != nil,
+               self.browser.url == self.origin, self.window.attachedSheet == nil, NSApp.modalWindow == nil,
+               !self.choosing, !self.opening, !self.dictation.isActive {
                 self.applyingUpdate = true
                 NSApp.terminate(self)
+                // Consent covers only this terminate request, never a later ordinary quit.
+                if !self.quitting {
+                    self.applyingUpdate = false
+                    self.retryUpdate()
+                }
             } else {
                 self.retryUpdate()
             }
@@ -42,7 +113,16 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func retryUpdate() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in self?.waitForIdle() }
+        guard update.prepared, !quitting, server.isRunning else {
+            updateAttempt = nil
+            return
+        }
+        let attempt = UUID()
+        updateAttempt = attempt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, self.updateAttempt == attempt else { return }
+            self.waitForIdle()
+        }
     }
 
     private var choosing = false
@@ -77,6 +157,8 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         config.userContentController.addUserScript(Self.clicks)
         config.userContentController.addUserScript(Self.microphoneClicks)
         config.userContentController.addUserScript(Self.linkClicks)
+        config.userContentController.addUserScript(Self.updateClicks)
+        config.userContentController.add(self, contentWorld: Self.updateWorld, name: "appUpdate")
         config.userContentController.add(self, name: "openLink")
         config.userContentController.add(self, name: "revealLink")
         config.userContentController.add(self, name: "dictate")
@@ -99,15 +181,6 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 460, height: 520)
         window.contentView = browser
-        let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .right
-        updateButton.bezelStyle = .rounded
-        updateButton.controlSize = .small
-        updateButton.frame = NSRect(x: 0, y: 0, width: 134, height: 22)
-        updateButton.isHidden = true
-        updateButton.toolTip = "Build from the linked checkout and restart once the queue finishes and drafts are saved"
-        accessory.view = updateButton
-        window.addTitlebarAccessoryViewController(accessory)
         installEscapeHandler()
         window.center()
         window.setFrameAutosaveName("KestirLocal")
@@ -219,25 +292,9 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func receive(_ line: String) {
-        switch line {
-        case "update available", "update hidden", "update failed":
-            updateButton.isHidden = line == "update hidden"
-            updateButton.isEnabled = true
-            updateButton.title = line == "update failed" ? "Retry" : "Update"
+        if let parsed = UpdateFlow.parse(line) {
+            receiveUpdate(parsed)
             return
-        case "update waiting":
-            updateButton.title = "Waiting for queue"
-            return
-        case "update ready":
-            waitForIdle()
-            return
-        case "update busy":
-            applyingUpdate = false
-            quitting = false
-            NSApp.reply(toApplicationShouldTerminate: false)
-            retryUpdate()
-            return
-        default: break
         }
         if line.hasPrefix("view "), let target = viewing {
             viewing = nil
@@ -277,7 +334,10 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
             if alert.runModal() == .alertFirstButtonReturn {
                 quitting = false
+                applyingUpdate = false
                 NSApp.reply(toApplicationShouldTerminate: false)
+                // A requested update resumes once quitting is cancelled.
+                retryUpdate()
             } else {
                 try? commands.fileHandleForWriting.close()
             }
@@ -360,10 +420,19 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         dictation.reset()
+        // A confirmation belongs to the document that was clicked.
+        dismissUpdateConfirmation()
+    }
+
+    // Replays the current state after every main page load, including reloads.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === browser else { return }
+        publishUpdateState()
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         dictation.reset()
+        dismissUpdateConfirmation()
         if server.isRunning && !quitting { webView.reload() }
     }
 
@@ -454,9 +523,31 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
 
+    // A separate content world: the page can neither replace this listener nor reach its
+    // handler, and synthetic or programmatic clicks are not trusted events.
+    private static let updateClicks = WKUserScript(source: """
+        (() => {
+          const handler = window.webkit?.messageHandlers?.appUpdate;
+          if (!handler || window !== window.top) return;
+          addEventListener('click', event => {
+            const button = document.getElementById('app-update');
+            if (!event.isTrusted || event.button !== 0 || !button || button.tagName !== 'BUTTON' ||
+                button.type !== 'button' || button.hidden || button.disabled || !(event.target instanceof Node) ||
+                !button.contains(event.target)) return;
+            handler.postMessage({});
+          }, true);
+        })();
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: updateWorld)
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.webView === browser, trustedFrame(message.frameInfo),
               window.isKeyWindow, window.attachedSheet == nil, !choosing, !opening else { return }
+        if message.name == "appUpdate" {
+            guard message.world.name == Self.updateWorld.name, message.frameInfo.isMainFrame,
+                  (message.body as? [String: Any])?.isEmpty == true else { return }
+            confirmUpdate()
+            return
+        }
         if message.name == "dictate" {
             guard (message.body as? [String: Any])?.isEmpty == true else { return }
             browser.callAsyncJavaScript("return globalThis.consumeDictationClick()",
@@ -675,6 +766,8 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         dictation.reset(notify: true)
+        // Quitting is never consent: an open confirmation is cancelled, not accepted.
+        dismissUpdateConfirmation()
         guard server.isRunning else { return .terminateNow }
         if !quitting {
             quitting = true
@@ -696,12 +789,17 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func requestStop(_ request: UUID) {
         guard awaitingFlush == request, quitting, server.isRunning else { return }
         awaitingFlush = nil
-        do { try commands.fileHandleForWriting.write(contentsOf: Data((applyingUpdate ? "apply-update\n" : "quit\n").utf8)) }
+        // apply-update only for the terminate started by waitForIdle after an explicit confirmation.
+        let apply = applyingUpdate && update.prepared
+        do { try commands.fileHandleForWriting.write(contentsOf: Data((apply ? "apply-update\n" : "quit\n").utf8)) }
         catch { try? commands.fileHandleForWriting.close() }
     }
 
     private func serverExited(_ code: Int32) {
         dictation.reset()
+        dismissUpdateConfirmation()
+        update = UpdateFlow()
+        updateAttempt = nil
         origin = nil
         browser.stopLoading()
         window.orderOut(nil)

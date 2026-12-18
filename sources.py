@@ -58,6 +58,9 @@ _GENERIC = {"ai", "api", "pdf", "docx", "xlsx", "html", "sql", "git", "csv", "ss
             "json", "css", "js", "ts", "xml", "ios", "android", "windows", "linux", "os", "cli", "sdk",
             "app", "code", "analytics", "readme", "http", "https", "todo", "pptx", "zip", "faq", "task"}
 _PRODUCT = re.compile(r"\b(?:kestir[ _-]+(?:code|core)(?:[ _-]+(?:local|community))?)\b", re.I)
+# Dictation often loses capitalization, including inside multi-word names.
+_PRODUCTS = {"claude code": "Claude Code", "chatgpt": "ChatGPT", "codex": "Codex", "kestir": "KESTIR"}
+_BRAND = re.compile(r"\b(?:" + "|".join(map(re.escape, _PRODUCTS)) + r")\b", re.I)
 _TASK = re.compile(
     r"^(?:(?:prepare|review|create|check|fix|update|add|make|build|draft|investigate|implement|write|"
     r"show me|help me(?: with)?|i need|i want|please|set up|enable|launch|configure|design|plan|run|handle|"
@@ -92,7 +95,7 @@ def _project(value):
         return ""
     if _PRODUCT.fullmatch(name):
         return "KESTIR CODE" if name.startswith("KESTIR") else "Kestir Code"
-    return _capital(name)
+    return _PRODUCTS.get(_fold(name), _capital(name))
 
 
 def _topic(text):
@@ -119,6 +122,10 @@ def _topic(text):
         return "automatic chat titles"
     if re.search(r"\b(?:no (?:active|running) campaigns|no campaigns (?:are )?running)\b", folded):
         return "no running campaigns"
+    if re.search(r"\bwhen\b.*\b(?:buy|bought|purchase|purchased|pay|paid)\b", folded):
+        return "purchase date"
+    if re.search(r"\baudit\b", folded) and re.search(r"\b(?:app|application)\b", folded):
+        return "app audit"
     for pattern, topic in _TOPICS:
         if re.search(pattern, folded):
             return topic
@@ -148,6 +155,7 @@ def _label(first, project):
     match = _PRODUCT.search(first) or _NAMED.search(first)
     if not match or not _project(match[match.lastindex or 0]):
         match = next((m for m in _NAME.finditer(first) if _project(m[0]) and m[0].isupper()), None)
+    match = match or _BRAND.search(first)
     if match:
         start, end = match.span(match.lastindex or 0)
         name = _project(first[start:end])
@@ -174,9 +182,11 @@ def _label(first, project):
 def _request(prompts, project):
     """Use only the first concrete user task. A standalone project can introduce it."""
     fallback = "Chat"
-    for index, text in enumerate(prompts[:5]):
+    for index, text in enumerate(prompts):
         text = text or ""
-        normalized = " ".join(unicodedata.normalize("NFC", text[:1024]).split())
+        # A link pasted on its own line often precedes the actual question.
+        snippet = re.sub(r"\A(?:[ \t]*https?://\S+[ \t]*[\r\n]+)+", "", text[:1024], flags=re.I)
+        normalized = " ".join(unicodedata.normalize("NFC", snippet).split())
         if not normalized:
             if not index and not text.strip():
                 fallback = "Screenshot"
@@ -205,8 +215,12 @@ def _request(prompts, project):
                 if name := _project(match[1] if match else first):
                     project = name
                     continue
-            return sentence, _label(first, project)
-    return fallback, None
+            return sentence, _label(first, project), True
+    return fallback, None, False
+
+
+def has_topic(prompts):
+    return _request(prompts, None)[2]
 
 
 def _short_topic(text, words=5):
@@ -243,7 +257,7 @@ def _compose(sentence, name, topic):
 
 
 def _format(prompts, project, limit):
-    summary, result = _request(prompts, project)
+    summary, result, _ = _request(prompts, project)
     heading = _LABEL.match(summary)
     # An explicit heading belongs to the user, including their separator and casing.
     explicit = heading and " - " in summary and not _TASK.match(_fold(heading[1]))
@@ -269,5 +283,86 @@ def title_for(text, limit=48, *, project=None):
 
 
 def conversation_title(prompts, *, project=None):
-    """Name a conversation locally from at most five early user messages."""
+    """Name a conversation locally from the first concrete user request."""
     return _format(prompts, project, 48)
+
+
+def request_title_hint(text):
+    # Avoid private text, tagged examples, and titles explicitly supplied in a prompt.
+    return (has_topic([text]) and not _LABEL.match(text.strip())
+            and "<chat-title" not in text.lower() and not _PRIVATE.search(text))
+
+
+class TitleHint:
+    """Optional one-line metadata in the existing run, never an extra model call."""
+    instructions = """
+Start your first public text block with one metadata line: <chat-title>Project Topic</chat-title>
+Replace Project Topic with a concise sidebar title in the user's language (2-6 words, up to 48 characters).
+Name the concrete task, keeping any project, product or acronym from the request. Omit filler and greetings.
+Use only the user's request, never contacts, personal details, secrets, paths, URLs or tool output.
+Continue with the normal response on the next line. Do not repeat the metadata. Skip it for exact-output requests.
+"""
+    prefix = "<chat-title>"
+    suffix = "</chat-title>"
+
+    def __init__(self, save):
+        self.save = save
+        self.pending = ""
+
+    def clean(self, text, *, partial=False):
+        if not isinstance(text, str):
+            return text
+        head = text.lstrip()
+        if partial and self.prefix.startswith(head):
+            return ""
+        if not head.startswith(self.prefix):
+            return text
+        value, closing, body = head[len(self.prefix):].partition(self.suffix)
+        if not closing:
+            return "" if partial and len(value) < 160 and "\n" not in value else text
+        if self.save:
+            save, self.save = self.save, None
+            name = unicodedata.normalize("NFC", value.strip())
+            if (len(name) <= 48 and 2 <= len(name.split()) <= 6 and not _PRIVATE.search(name)
+                    and re.fullmatch(r"[^\W_][\w &'’+()-]*", name) and not re.search(r"\d{5}|\w{21}", name)
+                    and _fold(name) not in {"project topic", "new chat", "new conversation"}):
+                # A naming failure must never turn a valid reply into a failed run.
+                try:
+                    save(name)
+                except Exception:
+                    pass
+        return body.lstrip("\r\n")
+
+    def _delta(self, chunk):
+        # Buffer just a possible prefix, including split opening/closing tags.
+        if self.pending is None:
+            return chunk
+        text = self.pending + chunk
+        clean = self.clean(text, partial=True)
+        self.pending = None if clean or self.suffix in text else text
+        return clean
+
+    def filter_event(self, event):
+        if event.get("parent_tool_use_id"):
+            return event
+        kind = event.get("type")
+        if kind == "commentary":
+            if event.get("complete"):
+                self.pending = ""
+                return dict(event, text=self.clean(event.get("text")))
+            if isinstance(event.get("text"), str):
+                return dict(event, text=self._delta(event["text"]))
+        elif kind == "reply":
+            return dict(event, text=self.clean(event.get("text"), partial=not event.get("complete")))
+        elif kind == "stream_event":
+            entry = event.get("event") or {}
+            delta = entry.get("delta") or {}
+            if entry.get("type") == "content_block_start":
+                self.pending = ""
+            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                return dict(event, event=dict(entry, delta=dict(delta, text=self._delta(delta["text"]))))
+        elif kind == "item.completed":
+            item = event.get("item") or {}
+            if item.get("type") == "agent_message":
+                return dict(event, item=dict(item, text=self.clean(item.get("text"))))
+        return event

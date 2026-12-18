@@ -1138,7 +1138,33 @@ class Chat:
     def _new_title(self, text, settings, parent=None):
         return initial_title(text, self._title_project(settings, parent))
 
-    def _suggest_title(self, chat, *, recent=False):
+    def _title_hint(self, job):
+        # Ask only on the first substantive local run. A heading or an explicit
+        # rename belongs to the user, even if an old response arrives later.
+        from sources import TitleHint, has_topic, request_title_hint
+        with self.lock:
+            row = self.db.execute("SELECT title FROM chats WHERE id=? AND title=generated_title",
+                                  (job.cid,)).fetchone()
+            if not row or not request_title_hint(job.text):
+                return None
+            first = job.merged[0] if job.merged else job.rid
+            earlier = self.db.execute("""SELECT substr(text,1,1024) FROM turns WHERE chat_id=?
+                AND seq < (SELECT seq FROM turns WHERE request_id=?) ORDER BY seq""", (job.cid, first))
+            # Stop reading at the first topic, even after a long preamble.
+            if has_topic(r[0] for r in earlier):
+                return None
+
+        def save(title):
+            with self.lock:
+                if self.closed or job.cancel.is_set() or self.executing.get(job.cid) is not job:
+                    return
+                with self.db:
+                    self.db.execute("""UPDATE chats SET title=?,generated_title=NULL,updated_at=max(updated_at+1,?)
+                                       WHERE id=? AND title=? AND generated_title=title""",
+                                    (title, now(), job.cid, row[0]))
+        return TitleHint(save)
+
+    def _suggest_title(self, chat, *, recent=False, latest=None):
         # Use only user prompts in this conversation. Avoid persisting prompts,
         # assistant output, or paths in the naming metadata.
         order = "DESC" if recent else "ASC"
@@ -1148,8 +1174,11 @@ class Chat:
         if not prompts:
             return None
         try:
-            from sources import conversation_title
+            from sources import conversation_title, has_topic
             project = self._title_project(chat)
+            if not recent and len(prompts) == 5 and not has_topic(prompts) and latest:
+                # A long setup or a string of screenshots may precede the task.
+                prompts.append(latest[:1024])
             # Never restyle an existing title merely because a newer formatter is installed.
             if not recent and len(prompts) > 1 and conversation_title(prompts[:-1], project=project) != chat["title"]:
                 return chat["title"]
@@ -1301,11 +1330,9 @@ class Chat:
                     # The first useful prompt can arrive after an attachment, a
                     # greeting or a live follow-up. Stop revisiting mature titles.
                     automatic = new_conversation or self.db.execute(
-                        """SELECT 1 FROM chats WHERE id=? AND title=generated_title
-                           AND NOT EXISTS (SELECT 1 FROM turns WHERE chat_id=? LIMIT 1 OFFSET 5)""",
-                        (cid, cid)).fetchone()
+                        "SELECT 1 FROM chats WHERE id=? AND title=generated_title", (cid,)).fetchone()
                     if automatic:
-                        title = self._suggest_title(chat) or chat["title"]
+                        title = self._suggest_title(chat, latest=text) or chat["title"]
                         self.db.execute("UPDATE chats SET title=?,generated_title=? WHERE id=?", (title, title, cid))
                 # Promote a follow-up atomically. Phone sends never consume Mac drafts.
                 if not rid.startswith(("phone_", "schedule_")):
@@ -1628,7 +1655,18 @@ class Chat:
                     "For local deliverables, verify each file exists and link directly to each result using "
                     "Markdown [name](<absolute path>). A project folder is not a substitute for a file. "
                     "If a result is missing, say so. Only link a folder when the folder itself is relevant.\n")
+        hint = None
+        if target == "mac" and not job.rid.startswith("schedule_") and self.provider is native_provider:
+            try:
+                hint = self._title_hint(job)
+            except Exception:
+                pass  # The local fallback is already stored.
+            if hint:
+                options["title_hint"] = hint
+                options["work_instructions"] = options.get("work_instructions", "") + hint.instructions
         reply = self._invoke_job(job, prompt, history, options)
+        if hint:
+            reply = hint.clean(reply)
         if mode == "run" and isinstance(reply, str):
             reply = events.plan_reply(options, reply)
         return reply

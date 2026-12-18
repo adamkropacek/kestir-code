@@ -19,7 +19,7 @@ The Mac app is ad hoc signed without Apple notarization. The Windows app is unsi
 ## What you can do today
 
 - **Work across projects.** Pick a folder, provider, model and permission level. New chats start in Read-only. Attach screenshots, queue another request, branch a conversation or start an independent parallel chat.
-- **Find a conversation again.** KESTIR CODE names chats locally from the first meaningful request. Click the title to edit it or choose **Auto-name** to use recent messages. Pin chats, group them by project and drag related conversations under a parent.
+- **Find a conversation again.** A local title appears as soon as you send a request. Claude or Codex can refine it from the first meaningful task during the same local run, without an extra model call. Manual names stay in place, even if you rename a chat while it is running. Remote runs keep the local title. Click the title to edit it or choose **Auto-name** to use recent messages. Pin chats, group them by project and drag related conversations under a parent.
 - **Follow work as it happens.** See the current plan, file reads, edits and line counts. Open a background process to inspect its status. The sidebar shows subagents with status dots and elapsed time. Select one to read the public result when its provider returns one.
 - **Inspect model usage.** Compare prompt counts and input, output or total tokens over seven days, thirty days or your full history. Select a bar to see the models and conversations for that period. The account panel shows available quota information.
 - **Keep outputs with the chat.** Preview files, zoom into images and create Markdown pages, Word documents, presentations, spreadsheets and local HTML sites. Use scheduled tasks for recurring work.

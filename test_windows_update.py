@@ -310,9 +310,45 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('print(', desktop.replace('print(*words', ''))
         cs = self.read('KestirLocal.cs')
         self.assertEqual(cs.count('WriteLine("prepare-update")'), 1)
-        message = cs[cs.index('private void Message('):cs.index('private async void Loaded(')]
-        self.assertNotIn('update', message)
         self.assertIn('readyForUpdate', cs)
+        # A page message can only ask for the native prompt; it never builds, closes or restarts.
+        message = cs[cs.index('private void Message('):cs.index('private async void Loaded(')]
+        self.assertIn('if (message == "app-update") { if (!smoke) BeginInvoke(new Action(UpdateRequested)); return; }', message)
+        for word in ('prepare-update', 'ReadyForUpdate', 'Restart', 'restart', 'consent', 'updating', 'Relaunch', 'SetState'):
+            self.assertNotIn(word, message)
+        self.assertEqual(cs.count('UpdateRequested'), 2)
+        self.assertNotIn('new Button', cs)
+        self.assertIn("e.isTrusted&&e.target instanceof Element&&e.target.closest('#app-update')", cs)
+        created = cs[cs.index('AddScriptToExecuteOnDocumentCreatedAsync('):cs.index('Stage("webview-ready")')]
+        self.assertIn("if (window===top && location.href==='\" + origin + \"')", created)
+        self.assertNotIn('prepare-update', created)
+        # Update needs the native prompt (default Cancel) before readyForUpdate and the pipe command.
+        asked = cs[cs.index('private async void UpdateRequested('):cs.index('private void AskRestart(')]
+        prompt = asked.index('MessageBoxDefaultButton.Button2) == DialogResult.OK')
+        self.assertLess(asked.index('prompting = true'), prompt)
+        self.assertLess(prompt, asked.index('if (!yes ||'))
+        self.assertLess(asked.index('if (!yes ||'), asked.index('await ReadyForUpdate()'))
+        self.assertLess(asked.index('await ReadyForUpdate()'), asked.index('WriteLine("prepare-update")'))
+        self.assertEqual(cs.count('consent = true'), 1)
+        self.assertIn('consent = true', asked)
+        restart = cs[cs.index('private void AskRestart('):cs.index('private void Restart(')]
+        self.assertIn('MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes', restart)
+        # Only fixed state names reach the page.
+        self.assertIn('new Regex("^(hidden|available|preparing|waiting|saving|failed|restart)$")', cs)
+        self.assertEqual(cs.count('window.kestir.updateState('), 1)
+        self.assertIn('if (!smoke) { deadline.Stop(); SetState(state); return; }', cs)
+        # Relaunch only the verified Start entry, after a clean update close and after the mutex is released.
+        self.assertEqual(cs.count('relaunch = '), 1)
+        self.assertIn('if (closing) { Stage("clean-exit"); relaunch = restart && installed && !smoke; End(0); }', cs)
+        self.assertEqual(cs.count('restart = true'), 1)
+        self.assertIn('again = !smoke && code == 0 && app.relaunch;', cs)
+        self.assertLess(cs.index('single.ReleaseMutex();'), cs.index('if (again) Relaunch();'))
+        self.assertIn('Path.Combine(menu, "KESTIR CODE.lnk")', cs)
+        self.assertIn('Environment.GetFolderPath(Environment.SpecialFolder.Programs)', cs)
+        self.assertIn("$link = Join-Path $menu 'KESTIR CODE.lnk'", self.read('install.ps1'))
+        self.assertEqual(cs.count('Process.Start('), 2)
+        for denied in ('MessageBox.Show(this, "A task is running.', 'if (smoke) { Fail("drafts"); return; }'):
+            self.assertIn('restart = false;', cs[cs.index(denied) - 200:cs.index(denied) + 200])
 
 
 if __name__ == '__main__':

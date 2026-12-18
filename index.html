@@ -42,6 +42,24 @@ svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.75;
 #theme {margin-left:auto}
 .brand {display:flex; align-items:center; gap:10px; height:40px; padding-left:11px; font-size:14px; font-weight:700; letter-spacing:-.32px; flex:none}
 .brand .mark {flex:none; border-radius:6px}
+.brand:has(#app-update:not([hidden])) {gap:8px;white-space:nowrap}
+#app-update {height:29px;gap:5px;padding:0 7px;font-size:12px;font-weight:600;letter-spacing:-.1px;
+  color:var(--accent);border-radius:7px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
+#app-update:enabled:hover {background:color-mix(in srgb,var(--accent) 18%,transparent)}
+#app-update:disabled {background:none;color:var(--dim)}
+#app-update[data-state=failed] {color:var(--error)}
+#app-update svg {width:15px;height:15px;stroke-width:1.9}
+@container (max-width:300px) {
+  .brand:has(#app-update:not([hidden])) {display:grid;height:auto;grid-template-columns:31px 1fr 34px;
+    grid-template-rows:23px 30px;row-gap:0;padding-top:3px}
+  .brand:has(#app-update:not([hidden])) .mark {grid-row:1/3}
+  .brand:has(#app-update:not([hidden])) #close-sidebar {grid-area:1/3/3/4}
+  #app-update {grid-area:2/2;justify-self:start;margin-left:-6px}
+}
+@media (pointer:coarse) {
+  #app-update {position:relative}
+  #app-update::after {content:"";position:absolute;inset:-8px 0}
+}
 #close-sidebar,#theme {margin-left:auto}
 #new-chat {height:37px; justify-content:start; padding:0 12px; margin:7px 0 8px; font-weight:500; gap:11px}
 #new-chat svg {width:18px; height:18px}
@@ -769,7 +787,11 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
   <symbol id="claude" viewBox="0 0 24 24"><g stroke="currentColor" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5c1.2 6.4 3.6 8.3 9.5 9.5-5.9 1.2-8.3 3.1-9.5 9.5C10.8 15.1 8.4 13.2 2.5 12 8.4 10.8 10.8 8.9 12 2.5Z"/><path d="M19.5 2v5M17 4.5h5"/></g></symbol>
 </svg>
 <aside id="sidebar" aria-label="Sidebar" hidden>
-  <div class="brand"><img class="mark" src="/brand.png" srcset="/brand@2x.png 2x" width="31" height="31" alt="" draggable="false">KESTIR CODE
+  <div class="brand"><img class="mark" src="/brand.png" srcset="/brand@2x.png 2x" width="31" height="31" alt="" draggable="false"><span>KESTIR CODE</span>
+    <button id="app-update" type="button" aria-live="polite" hidden disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+      <span></span>
+    </button>
     <button id="close-sidebar" class="icon" aria-label="Close sidebar" title="Close sidebar"><svg><use href="#panel"/></svg></button>
   </div>
   <button id="new-chat"><svg><use href="#plus"/></svg>New chat</button>
@@ -4278,6 +4300,18 @@ function flushAllDrafts() {
   return Promise.all([prefsWrites,...Array.from(drafts,([id,d])=>Promise.all([flushDraft(id,d),d.settingsWrite]))]);
 }
 window.kestir = {
+  // Presentation only. The desktop host owns trusted clicks and restart consent.
+  updateState(state) {
+    const button=$('app-update');
+    const labels={available:'Update',preparing:'Preparing…',waiting:'Waiting…',
+      saving:'Saving…',failed:'Retry',restart:'Restart'};
+    button.hidden=!Object.hasOwn(labels,state);
+    button.disabled=button.hidden || !['available','failed','restart'].includes(state);
+    button.dataset.state=button.hidden ? 'hidden' : state;
+    button.querySelector('span').textContent=button.hidden ? '' : labels[state];
+    button.title=({waiting:'Waiting for running tasks to finish',saving:'Waiting for drafts and open dialogs',
+      failed:'Update failed. Try again.'})[state] || button.textContent.trim();
+  },
   async readyForUpdate() {
     await flushAllDrafts();
     return !window.kestir.setupBusy && !dictating && !titleEdit && !document.querySelector('dialog[open]') &&

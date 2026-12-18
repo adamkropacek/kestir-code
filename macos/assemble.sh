@@ -43,6 +43,6 @@ fi
 /usr/bin/nice -n 15 /usr/bin/swiftc -j 1 -num-threads 1 -parse-as-library \
     -target "$(/usr/bin/uname -m)-apple-macosx13.0" -framework AppKit -framework WebKit \
     -framework Speech -framework AVFoundation \
-    "$here/KestirLocal.swift" "$here/FullScreen.swift" "$here/Dictation.swift" -o "$app/Contents/MacOS/KESTIR CODE"
+    "$here/KestirLocal.swift" "$here/UpdateFlow.swift" "$here/FullScreen.swift" "$here/Dictation.swift" -o "$app/Contents/MacOS/KESTIR CODE"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
 /usr/bin/codesign --verify --deep --strict "$app"

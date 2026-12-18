@@ -49,7 +49,7 @@ def main(smoke=False):
         say("ready", server.server_port, key)
         updates = None
         if not smoke:
-            # Only the native update button writes prepare-update. A check never runs code from the checkout.
+            # Only the native host writes prepare-update after confirmation. A check never runs code from the checkout.
             updates = update.Updates(Path(__file__).resolve().parents[2], say)
             stack.callback(updates.stop)
             updates.start()

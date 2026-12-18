@@ -2,7 +2,7 @@
 
 The checkout is linked only locally by install.ps1 -Source, never by the archive. A check only hashes
 source files and, for a clean trusted Git checkout, asks Git at most once per CHECK_EVERY. Nothing from
-the checkout runs until the native button is pressed. Output lines are fixed words without paths.
+the checkout runs until the native confirmation is accepted. Output lines are fixed words without paths.
 """
 import hashlib
 import importlib.util

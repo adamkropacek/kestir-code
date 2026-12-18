@@ -19,24 +19,46 @@ internal sealed class KestirLocal : Form {
     private readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private readonly System.Windows.Forms.Timer deadline = new System.Windows.Forms.Timer();
-    // Native only. No page can start an update; desktop.py builds only after this button and readyForUpdate().
-    private readonly Button update = new Button();
-    private string origin;
-    private bool launched, quit, closing, ready, picking, checking, updating, installed;
+    // The page only shows the state. A trusted click may ask for the native prompt; only the native
+    // prompt (default Cancel) and readyForUpdate() can start an update, and only a clean close after it restarts.
+    private static readonly Regex States = new Regex("^(hidden|available|preparing|waiting|saving|failed|restart)$");
+    private string origin, state = "hidden", idle = "hidden";
+    private bool launched, quit, closing, ready, picking, checking, updating, installed, prompting, consent, restart, relaunch;
     private int result = 1;
 
     [STAThread]
     public static int Main(string[] args) {
         bool smoke = args.Length == 1 && args[0] == "--self-test";
-        bool first;
+        bool first, again;
+        int code;
         using (var single = new Mutex(true, smoke ? null : @"Local\KESTIR.CODE.Local.Desktop", out first)) {
             if (!first) return 73;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             using (var app = new KestirLocal(smoke)) {
                 Application.Run(app);
-                return app.result;
+                code = app.result;
+                again = !smoke && code == 0 && app.relaunch;
             }
+            single.ReleaseMutex();
+        }
+        if (again) Relaunch();
+        return code;
+    }
+
+    // Only the fixed Start menu entry that install.ps1 verified, never a path from the page or the backend.
+    private static void Relaunch() {
+        try {
+            var menu = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            if (!Path.IsPathRooted(menu)) throw new IOException();
+            var link = Path.Combine(menu, "KESTIR CODE.lnk");
+            if (!File.Exists(link) || (File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+            var start = new ProcessStartInfo(link);
+            start.UseShellExecute = true;
+            start.WorkingDirectory = menu;
+            using (Process.Start(start)) {}
+        } catch (Exception) {
+            MessageBox.Show("The update is installed. Open KESTIR CODE from the Start menu.", Title);
         }
     }
 
@@ -53,12 +75,6 @@ internal sealed class KestirLocal : Form {
         if (smoke) { Opacity = 0; ShowInTaskbar = false; }
         browser.Dock = DockStyle.Fill;
         Controls.Add(browser);
-        update.Dock = DockStyle.Top;
-        update.Height = 34;
-        update.Visible = false;
-        update.Click += UpdateClicked;
-        Controls.Add(update);
-        browser.BringToFront();
         deadline.Interval = 45000;
         deadline.Tick += delegate { Fail("start-timeout"); };
         Shown += Start;
@@ -160,6 +176,9 @@ internal sealed class KestirLocal : Form {
                 "if (window===top && location.href==='" + origin + "') {" +
                 "window.kestirWindows=true;" +
                 "window.webkit={messageHandlers:{chooseFolder:{postMessage:()=>chrome.webview.postMessage('choose')}}};" +
+                // A real user click on the update button only asks for the native prompt. It authorizes nothing.
+                "document.addEventListener('click',function(e){var b=e.isTrusted&&e.target instanceof Element&&e.target.closest('#app-update');" +
+                "if(b&&!b.hidden&&!b.disabled)chrome.webview.postMessage('app-update')},true);" +
                 "}");
             Stage("webview-ready");
             web.Navigate(origin);
@@ -172,7 +191,7 @@ internal sealed class KestirLocal : Form {
             var line = await server.StandardOutput.ReadLineAsync();
             if (quit) return;
             if (line == null) {
-                if (closing) { Stage("clean-exit"); End(0); }
+                if (closing) { Stage("clean-exit"); relaunch = restart && installed && !smoke; End(0); }
                 else Fail("backend-stopped");
                 return;
             }
@@ -182,49 +201,98 @@ internal sealed class KestirLocal : Form {
             } else if (line == "busy") {
                 closing = false;
                 if (smoke) { Fail("still-busy"); return; }
+                restart = false;
+                if (installed) SetState("restart");
                 MessageBox.Show(this, "A task is running. Wait for it to finish or stop it before closing.", Title);
             } else if (line == "update available") {
                 if (smoke || updating || installed) continue;
-                update.Text = "Update";
-                update.Enabled = true;
-                update.Visible = true;
+                idle = "available";
+                if (!prompting && !checking) SetState(idle);
             } else if (line == "update hidden" || line == "update failed") {
                 if (installed) continue;
                 bool failed = updating && line == "update failed";
                 updating = false;
-                update.Visible = false;
-                if (failed) MessageBox.Show(this, "The update could not be built, verified or installed. Check the linked checkout and try again.", Title);
+                consent = false;
+                idle = failed ? "failed" : "hidden";
+                if (!prompting && !checking) SetState(idle);
+                if (failed) MessageBox.Show(this, "The update could not be built, verified or installed. Your current installation is unchanged. You can try again.", Title);
             } else if (line == "update ready") {
+                if (smoke || installed || !updating) continue;
                 updating = false;
                 installed = true;
-                update.Text = "Update ready. Close KESTIR CODE";
-                update.Enabled = true;
-                update.Visible = true;
-                if (MessageBox.Show(this, "The update is in a separate folder. Your previous version is still available. Close now and reopen KESTIR CODE from Start?",
-                                    Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) Close();
+                idle = "restart";
+                // Consent to update and restart was given in the native prompt. No second prompt.
+                if (consent) { consent = false; Restart(); } else SetState(idle);
             }
         }
     }
 
-    private async void UpdateClicked(object sender, EventArgs e) {
-        if (smoke || quit || closing || picking || checking || updating || !ready) return;
-        if (installed) { Close(); return; }
+    // Only a fixed state name reaches the page.
+    private async void SetState(string next) {
+        if (!States.IsMatch(next ?? "")) return;
+        state = next;
+        if (smoke || quit || !ready) return;
+        try {
+            await browser.CoreWebView2.ExecuteScriptAsync(
+                "window.kestir&&window.kestir.updateState&&window.kestir.updateState('" + state + "')");
+        } catch (Exception) {}
+    }
+
+    // Reached only from a trusted click message. The native prompt below is the only authorization.
+    private async void UpdateRequested() {
+        if (smoke || quit || closing || picking || checking || prompting || updating || !ready) return;
+        if (idle == "restart") { AskRestart(); return; }
+        if (idle != "available" && idle != "failed") return;
+        prompting = true;
+        SetState("waiting");
+        bool yes;
+        try {
+            yes = MessageBox.Show(this, "An update for KESTIR CODE is available. Install it now and restart KESTIR CODE when it is ready?\n\n" +
+                                  "Your drafts are saved first. The previous version stays installed.", Title,
+                                  MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+        } finally { prompting = false; }
+        if (quit) return;
+        if (!yes || closing || picking || checking || updating || (idle != "available" && idle != "failed")) { SetState(idle); return; }
         checking = true;
-        update.Enabled = false;
+        SetState("saving");
         try {
             if (await ReadyForUpdate()) {
+                if (quit || closing || installed || (idle != "available" && idle != "failed")) { SetState(idle); return; }
                 updating = true;
-                update.Text = "Preparing update…";
+                consent = true;
+                SetState("preparing");
                 server.StandardInput.WriteLine("prepare-update");
                 return;
             }
+            SetState(idle);
             MessageBox.Show(this, "Close any dialogs, send or remove attachments and make sure your drafts are saved.", Title);
         } catch (Exception) {
             updating = false;
+            consent = false;
+            if (!quit) { idle = "failed"; SetState(idle); }
         } finally {
             checking = false;
-            if (!updating) update.Enabled = true;
         }
+    }
+
+    private void AskRestart() {
+        prompting = true;
+        SetState("waiting");
+        bool yes;
+        try {
+            yes = MessageBox.Show(this, "The update requires restarting the app. Restart KESTIR CODE now?", Title,
+                                  MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        } finally { prompting = false; }
+        if (quit) return;
+        if (yes) Restart(); else SetState("restart");
+    }
+
+    // The usual safe close (drafts, dialogs, running tasks). Only its clean end relaunches.
+    private void Restart() {
+        if (quit || closing || picking || checking || prompting || !installed) { SetState("restart"); return; }
+        restart = true;
+        SetState("saving");
+        Close();
     }
 
     // ExecuteScriptAsync does not await a JavaScript Promise. Poll only its settled boolean.
@@ -248,6 +316,8 @@ internal sealed class KestirLocal : Form {
         if (smoke && Regex.IsMatch(message ?? "", "^test-error-(init|cookie|send|reply|switch)$")) {
             Fail(message); return;
         }
+        // Exact message only. It can open the native prompt but never authorizes anything itself.
+        if (message == "app-update") { if (!smoke) BeginInvoke(new Action(UpdateRequested)); return; }
         if (message != "choose" || picking || smoke) return;
         picking = true;
         using (var picker = new FolderBrowserDialog()) {
@@ -270,7 +340,7 @@ internal sealed class KestirLocal : Form {
             if (ok != "true") { Fail("page"); return; }
             ready = true;
             Stage("page-ready");
-            if (!smoke) { deadline.Stop(); return; }
+            if (!smoke) { deadline.Stop(); SetState(state); return; }
             await browser.CoreWebView2.ExecuteScriptAsync(@"(async()=>{
                 let phase='init';
                 try {
@@ -306,13 +376,15 @@ internal sealed class KestirLocal : Form {
     private async void RequestClose(object sender, FormClosingEventArgs e) {
         if (quit) return;
         e.Cancel = true;
-        if (closing || picking || checking) return;
+        if (closing || picking || checking || prompting) return;
         closing = true;
         if (!ready) { BeginInvoke(new Action(() => End(0))); return; }
         try {
             if (await ReadyForUpdate()) { server.StandardInput.WriteLine("quit"); return; }
             closing = false;
             if (smoke) { Fail("drafts"); return; }
+            restart = false;
+            if (installed) SetState("restart");
             MessageBox.Show(this, "Close any dialogs, send or remove attachments and make sure your drafts are saved.", Title);
         } catch (Exception) { if (!quit) Fail("close"); }
     }
