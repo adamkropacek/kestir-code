@@ -1,8 +1,11 @@
 """Application endpoints. Workspace authority comes from the native folder picker."""
+import base64
 import os
 import re
 import json
 import secrets
+import subprocess
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -337,6 +340,36 @@ def _reply_image(server, body):
     raise Problem(404, workspace.UNAVAILABLE)
 
 
+_pdf_slots = threading.BoundedSemaphore(2)
+
+
+def _pdf_page(root, path, number):
+    # Reuse the same bounded, no-symlink read as every Files preview. The
+    # renderer receives only bytes on stdin and never opens a user-supplied path.
+    if (type(number) is not int or not 1 <= number <= 2**31 - 1
+            or not isinstance(path, str) or not path.lower().endswith(".pdf")):
+        raise ValueError("Invalid PDF page.")
+    if not _pdf_slots.acquire(timeout=2):
+        raise ValueError("The PDF reader is busy. Try again.")
+    try:
+        doc = workspace.get_workspace(root, "preview", path)
+        if doc["kind"] != "pdf":
+            raise ValueError("Invalid PDF.")
+        try:
+            result = subprocess.run([Path(__file__).with_name("pdf-page"), str(number)],
+                                    input=base64.b64decode(doc["content"]), stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"}, timeout=10, check=True)
+            count, _, png = result.stdout.partition(b"\n")
+            if not count.isdigit() or not number <= int(count) <= 2**31 - 1 or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise ValueError("Could not display this PDF page. The file may be locked or damaged.") from None
+        return dict(path=doc["path"], kind="pdf-page", page=number, pages=int(count),
+                    mime="image/png", content=base64.b64encode(png).decode("ascii"))
+    finally:
+        _pdf_slots.release()
+
+
 def _video_preview(server, record, path):
     try:
         with workspace.open_video(Path(record["path"]), path) as (_, mime, identity):
@@ -391,7 +424,7 @@ def route(server, method, path, body):
                                (key == "theme" and value in ("light","dark")) or
                                (key == "font" and value in ("14","15","17","20")) or
                                (key == "width" and type(value) is int and 240 <= value <= 480) or
-                               (key in ("agentsWidth","toolWidth") and type(value) is int and
+                               (key in ("agentsWidth","toolWidth","previewWidth") and type(value) is int and
                                 (value == 0 or 314 <= value <= 16384)) or
                                (key == "accent" and value in ("green","slate","indigo","sand")))
                     if not allowed:
@@ -475,6 +508,16 @@ def route(server, method, path, body):
             raise Problem(400, "Invalid conversation.")
         return {"files": working_files(chat, body["chat_id"], root)}
     if path == "/api/workspace":
+        if body.get("action") == "pdf-page":
+            if sys.platform != "darwin" or not getattr(server, "capability", None):
+                raise Problem(403, "Open the Mac app to read this PDF.")
+            if set(body) != {"action", "path", "workspace_id", "page"} or not isinstance(body["workspace_id"], str):
+                raise Problem(400, "Invalid PDF request.")
+            root = Path(chat.workspace(body["workspace_id"], views=True)["path"])
+            try:
+                return _pdf_page(root, body["path"], body["page"])
+            except ValueError as exc:
+                raise Problem(400, str(exc)) from None
         if body.keys() - {"action","path","workspace_id"}:
             raise Problem(400, "Invalid file request.")
         record = chat.workspace(body.get("workspace_id"), views=True)

@@ -123,7 +123,9 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             else { return event }
             // WebKit sends unhandled key downs back through NSApplication.
             if self.forwardedEscapes.contains(event) { return nil }
-            guard (event.window ?? NSApp.keyWindow) === self.window,
+            // WebKit moves the view into its own window for element fullscreen.
+            guard let target = event.window ?? NSApp.keyWindow,
+                  target === self.window || (target === self.browser.window && self.browser.fullscreenState != .notInFullscreen),
                   self.window.attachedSheet == nil, NSApp.modalWindow == nil else { return event }
             guard !event.isARepeat, let origin = self.origin, self.browser.url == origin,
                   self.server.isRunning, !self.quitting else { return nil }
@@ -660,7 +662,8 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func windowDidResignKey(_ notification: Notification) {
         // AppKit briefly transfers focus to an attached picker or confirmation sheet.
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.window.isKeyWindow, self.window.attachedSheet == nil else { return }
+            guard let self, !self.window.isKeyWindow, self.window.attachedSheet == nil,
+                  self.browser.fullscreenState == .notInFullscreen else { return }
             self.dictation.finishIfRecording()
         }
     }

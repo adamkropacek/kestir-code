@@ -89,8 +89,12 @@ img[data-preview] {cursor:zoom-in}
   const full = control('Enter full screen',toggleFull,'full');
   full.className = 'viewer-full';
   const close = control('Close preview',dismiss,'close');
+  let inViewerFullscreen = false;
   function fullscreenState() {
     const active = document.fullscreenElement === shell;
+    // Some hosts handle Escape themselves and only send fullscreenchange.
+    if (inViewerFullscreen && !active && dialog.open && !sheet) dismiss();
+    inViewerFullscreen = active;
     full.title = active ? 'Exit full screen' : 'Enter full screen';
     full.setAttribute('aria-label',full.title);
     full.querySelector('path').setAttribute('d',active ? icons.exit : icons.full);
@@ -98,12 +102,22 @@ img[data-preview] {cursor:zoom-in}
   document.addEventListener('fullscreenchange',fullscreenState);
   async function toggleFull() {
     try {
-      if (document.fullscreenElement === shell) await document.exitFullscreen();
-      else await shell.requestFullscreen();
-    } catch {full.hidden = true} // The window-sized viewer remains usable in restricted hosts.
+      if (document.fullscreenElement === shell) {
+        inViewerFullscreen = false; // The toolbar button keeps the preview open.
+        await document.exitFullscreen();
+      } else await shell.requestFullscreen();
+    } catch {fullscreenState()} // The window-sized viewer remains usable in restricted hosts.
   }
   function dismiss() {
-    if (document.fullscreenElement === shell) document.exitFullscreen().catch(()=>{});
+    if (!dialog.open) return;
+    inViewerFullscreen = false;
+    const restore=opener;
+    if (document.fullscreenElement === shell) {
+      // The fullscreen top layer is still active until the exit completes.
+      document.exitFullscreen().catch(()=>{}).then(()=>{
+        if (!dialog.open && document.activeElement===document.body) restore?.focus({preventScroll:true});
+      });
+    }
     dialog.close();
     if (sheet) {
       stage.replaceChildren(picture);
@@ -114,13 +128,13 @@ img[data-preview] {cursor:zoom-in}
     gallery = [];
     drag = backdropPress = null;
     stage.classList.remove('panning');
-    opener?.focus({preventScroll:true});
     opener = null;
     dialog.remove();
+    restore?.focus({preventScroll:true});
   }
   function escape() {
     if (!dialog.open) return false;
-    if (document.fullscreenElement === shell) toggleFull();
+    if (sheet && document.fullscreenElement === shell) toggleFull();
     else dismiss();
     return true;
   }
@@ -193,20 +207,34 @@ img[data-preview] {cursor:zoom-in}
     zoom(null);
     stage.scrollTop = stage.scrollLeft = 0;
   }
-  stage.addEventListener('click',event=>{
+  // Empty toolbar space belongs to the backdrop too. Controls, the picture
+  // itself and a drag that ends outside the picture must never dismiss it.
+  function outsideImage(target) {
+    return target===stage || target===bar || target===title || target===position || target===shell || target===dialog;
+  }
+  dialog.addEventListener('pointerdown',event=>{
+    backdropPress = !sheet && event.isPrimary && event.button===0 && outsideImage(event.target)
+      ? {x:event.clientX,y:event.clientY} : null;
+  },true);
+  dialog.addEventListener('pointermove',event=>{
+    if (backdropPress && Math.hypot(event.clientX-backdropPress.x,event.clientY-backdropPress.y)>6) backdropPress=null;
+  },true);
+  dialog.onpointercancel = ()=>{backdropPress=null};
+  dialog.addEventListener('click',event=>{
     if (sheet && event.target.closest('a[data-open]')) queueMicrotask(dismiss);
     // Pointer capture can retarget an image click or the end of a pan to the stage.
     const start = backdropPress;
     backdropPress = null;
-    if (!sheet && start && event.button===0 && event.target===stage &&
-        Math.hypot(event.clientX-start.x,event.clientY-start.y)<=4 &&
-        document.elementFromPoint(event.clientX,event.clientY)===stage) dismiss();
+    if (!sheet && start && event.button===0 && outsideImage(event.target) &&
+        Math.hypot(event.clientX-start.x,event.clientY-start.y)<=6 &&
+        outsideImage(document.elementFromPoint(event.clientX,event.clientY))) dismiss();
   });
   function open(image) {
     if (!image.naturalWidth || dialog.open) return;
     const group = image.closest('.reply,#attachment');
     gallery = group ? [...group.querySelectorAll('img[data-preview]')].filter(el=>el.naturalWidth) : [image];
-    show(image,'Image preview');
+    const input = document.getElementById('message');
+    show(document.activeElement===input ? input : image,'Image preview');
     select(gallery.indexOf(image));
   }
   function bind(image) {
@@ -215,6 +243,10 @@ img[data-preview] {cursor:zoom-in}
     image.setAttribute('role','button');
     image.setAttribute('aria-label','Preview image: '+image.alt);
     image.title = 'Preview image';
+    // Keep an active text insertion point for ongoing system dictation.
+    image.addEventListener('mousedown',event=>{
+      if (event.button===0 && document.activeElement===document.getElementById('message')) event.preventDefault();
+    });
     image.onclick = ()=>open(image);
     image.onkeydown = event=>{
       if (event.key==='Enter' || event.key===' ') {
@@ -249,16 +281,12 @@ img[data-preview] {cursor:zoom-in}
   });
   picture.ondblclick = event=>zoom(fitting ? Math.max(1,scale*2) : null,event.clientX,event.clientY);
   stage.onpointerdown = event=>{
-    backdropPress = !sheet && event.isPrimary && event.button===0 && event.target===stage
-      ? {x:event.clientX,y:event.clientY} : null;
     if (sheet || event.button!==0 || !stage.classList.contains('can-pan')) return;
     drag = {x:event.clientX+stage.scrollLeft,y:event.clientY+stage.scrollTop};
     stage.setPointerCapture(event.pointerId);
     stage.classList.add('panning');
   };
-  stage.onpointercancel = ()=>{backdropPress=null};
   stage.onpointermove = event=>{
-    if (backdropPress && Math.hypot(event.clientX-backdropPress.x,event.clientY-backdropPress.y)>4) backdropPress=null;
     if (!drag || !stage.hasPointerCapture(event.pointerId)) return;
     stage.scrollLeft = drag.x-event.clientX;
     stage.scrollTop = drag.y-event.clientY;

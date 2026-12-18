@@ -232,6 +232,9 @@ body.loops-open #extra-panel {
     position:relative; flex:0 1 var(--split-width,auto); min-width:314px
   }
   body.tool-open #extra-panel {--split-width:var(--toolWidth,auto)}
+  body.tool-open #extra-panel.previewing {
+    --split-width:var(--previewWidth,max(var(--toolWidth,0px),clamp(460px,42vw,920px)))
+  }
   body.agents-open:not(.agents-zoom) #extra-panel {--split-width:var(--agentsWidth,auto); min-width:340px}
   body:is(.tool-open,.agents-open):not(.agents-zoom) #panel-resize {
     display:block; position:absolute; inset-block:0; left:-4px; width:10px; z-index:2;
@@ -242,6 +245,7 @@ body.loops-open #extra-panel {
 #panel-resize:is(:hover,:focus-visible)::before,.panel-resizing #panel-resize::before {background:var(--focus)}
 body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-user-select:none; user-select:none}
 .panel-resizing .x-frame {pointer-events:none}
+.panel-resizing #messages {overflow-anchor:none}
 /* A compact project strip leaves the vertical space for the actual tree. */
 #panel-environment {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 15px;min-height:42px}
 #panel-environment .env-label {order:2;min-width:0;max-width:42%;margin-left:auto}
@@ -311,6 +315,14 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 .default-files>summary {margin:0 12px;color:var(--dim);font-size:12px;border-top:1px solid var(--line);font-weight:550}
 #extra-panel .file-heading {background:var(--panel-bg);position:sticky;top:-11px;z-index:1;margin:-11px -12px 9px;padding:4px 8px}
 #extra-panel .file-heading .x-cluster {flex-wrap:nowrap}
+#extra-panel .pdf-page {display:block;width:100%;height:auto;background:white;border-radius:3px}
+#extra-panel .pdf-count {font-variant-numeric:tabular-nums;color:var(--dim);font-size:12px;white-space:nowrap;margin-right:6px}
+#extra-panel .pdf-prev svg {transform:rotate(180deg)}
+#extra-panel.previewing .tree-pane.split {flex:0 1 auto;max-height:clamp(100px,19vh,208px)}
+#extra-panel .file-heading button:disabled {opacity:.35}
+@media (max-width:760px) {
+  #extra-panel.previewing .tree-pane.split {display:none}
+}
 #extra-panel .file-heading strong {white-space:nowrap;font-size:13px;direction:rtl;unicode-bidi:plaintext;text-align:left}
 #extra-panel pre.source-code {white-space:pre;overflow-x:auto;tab-size:4;scrollbar-width:thin}
 .source-code .xml-tag {color:light-dark(#814493,#bfabdd)}
@@ -626,6 +638,13 @@ document.addEventListener('keydown',event=>{
   if (popup.getAttribute('aria-expanded')==='true') {menu(false); popup.focus()}
   else if (tab) close();
 });
+// An image can also be viewed directly in Files without opening the modal.
+document.addEventListener('click',event=>{
+  if (tab!=='files' || !preview || event.button!==0 || !body.querySelector('.x-image') ||
+      document.querySelector('dialog[open]')) return;
+  if (event.target===body || get('main').contains(event.target) &&
+      !event.target.closest('button,a,input,select,[data-preview],[role=button]')) go(directory);
+},true);
 window.addEventListener('pagehide',revoke);
 const picker=el('select','truncate'), createFolder=button('Choose a folder',selectFolder,'files','icon');
 picker.id='workspace'; picker.setAttribute('aria-label','Workspace');
@@ -1036,6 +1055,51 @@ function textPreview(path,content) {
   }
   block.append(content.slice(start));
   return block;
+}
+async function showPdf(id,path,ticket) {
+  const row=body.querySelector('.file-heading .x-cluster');
+  const prev=button('Previous page',()=>load(current-1),'right','icon');
+  prev.classList.add('pdf-prev');
+  const count=el('span','pdf-count');
+  count.setAttribute('aria-live','polite');
+  const next=button('Next page',()=>load(current+1),'right','icon');
+  const expand=button('Expand preview',()=>window.kestirViewer.expand(image,expand,path),'expand','icon');
+  let current=0, image;
+  row.append(prev,count,next,expand);
+  const output=el('div');
+  body.append(output);
+  async function load(page) {
+    prev.disabled=next.disabled=expand.disabled=true;
+    count.textContent='Loading…';
+    body.scrollTop=0;
+    try {
+      const data=await app.api('workspace',{workspace_id:id,action:'pdf-page',path,page});
+      if (ticket!==version) return;
+      if (data.kind!=='pdf-page' || data.page!==page || data.mime!=='image/png') throw Error();
+      const pageImage=el('img','pdf-page');
+      pageImage.alt='Page '+page+' of '+data.pages;
+      pageImage.src='data:image/png;base64,'+data.content;
+      await pageImage.decode();
+      if (ticket!==version) return;
+      current=page;
+      image=pageImage;
+      window.kestirViewer?.bind(image);
+      output.replaceChildren(image);
+      count.textContent=page+' / '+data.pages;
+      prev.disabled=page<=1;
+      next.disabled=page>=data.pages;
+      expand.disabled=!window.kestirViewer;
+      body.scrollTop=0;
+    } catch (issue) {
+      if (ticket!==version) return;
+      count.textContent='Page '+page;
+      const message=issue.message || 'This PDF page cannot be displayed.';
+      output.replaceChildren(error(message+(get('open-document')?' Use the arrow above to open it in the default app.':'')),
+        button('Try again',()=>load(page),'refresh','x-link x-action'));
+      if (current && current!==page) output.append(button('Back to page '+current,()=>load(current),'back','x-link x-action'));
+    }
+  }
+  await load(1);
 }
 function showPreview(data,ticket) {
   const {kind,content,mime,path}=data;
@@ -1964,6 +2028,7 @@ function showAbout() {
 }
 async function render(loopAction) {
   const ticket=++version, current=tab, id=projectTab()?shownFolder():app.workspace;
+  panel.classList.toggle('previewing',current==='files' && !!preview && !missing);
   treePane.hidden=true;
   body.hidden=false;
   body.classList.remove('brief-preview');
@@ -1990,6 +2055,7 @@ async function render(loopAction) {
     showTree(id);
     body.hidden=!preview;
     if (!preview) return;
+    if (!window.kestirWindows && /\.pdf$/i.test(preview)) return showPdf(id,preview,ticket);
   }
   if (current==='phone') {phoneSettings(body,true);return}
   if (current==='more' || current==='settings') {settings();return}
@@ -2035,7 +2101,8 @@ separator.setAttribute('aria-label','Resize panel');
 separator.setAttribute('aria-controls',panel.id);
 separator.setAttribute('aria-orientation','vertical');
 panel.prepend(separator);
-const widths={}, panelKey=()=>tab==='agents' ? 'agentsWidth' : 'toolWidth';
+const widths={}, panelKey=()=>tab==='agents' ? 'agentsWidth' :
+  panel.classList.contains('previewing') ? 'previewWidth' : 'toolWidth';
 let drag=null;
 function setPanelWidth(key,value,save=false) {
   if (value) panel.style.setProperty('--'+key,value+'px');
@@ -2046,7 +2113,7 @@ function setPanelWidth(key,value,save=false) {
   }
 }
 app.preferences.then(p=>{
-  for (const key of ['agentsWidth','toolWidth']) {
+  for (const key of ['agentsWidth','toolWidth','previewWidth']) {
     if (key in widths) continue;
     widths[key]=p[key] || 0;
     if (drag?.key!==key) setPanelWidth(key,widths[key]);

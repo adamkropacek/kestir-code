@@ -31,6 +31,10 @@ fi
     -target "$(/usr/bin/uname -m)-apple-macosx13.0" -framework CoreImage \
     "$here/PhoneQR.swift" -o "$resources/phone-qr"
 /usr/bin/codesign --force --sign - --timestamp=none "$resources/phone-qr"
+/usr/bin/nice -n 15 /usr/bin/swiftc -j 1 -num-threads 1 \
+    -target "$(/usr/bin/uname -m)-apple-macosx13.0" \
+    "$here/PDFPage.swift" -o "$resources/pdf-page"
+/usr/bin/codesign --force --sign - --timestamp=none "$resources/pdf-page"
 meter="$core/.build/usage-meter"
 if [[ ! -x "$meter" || "$core/meter/kestir_usage.rs" -nt "$meter" || "$core/usage-meter.rs" -nt "$meter" || "$core/meter/Cargo.toml" -nt "$meter" || "$core/build-meter.sh" -nt "$meter" || "$core/meter/Cargo.lock" -nt "$meter" ]]; then
     /bin/zsh "$core/build-meter.sh"

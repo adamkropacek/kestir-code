@@ -73,11 +73,13 @@ class PanelResize(unittest.TestCase):
             frame = q(".x-frame")
             expect(frame).to_be_visible()
             frame_url = frame.get_attribute("src")
-            drag(-125)
+            expanded = panel.bounding_box()["width"]
+            self.assertGreater(expanded, default + 150)
+            drag(-40)
             expect(frame).to_have_css("pointer-events", "none")
             page.mouse.up()
             files = panel.bounding_box()["width"]
-            self.assertAlmostEqual(files, default + 125, delta=1)
+            self.assertAlmostEqual(files, expanded + 40, delta=1)
             drag(62)
             page.mouse.up()
             self.assertAlmostEqual(panel.bounding_box()["width"], files - 62, delta=1)
@@ -125,11 +127,18 @@ class PanelResize(unittest.TestCase):
             self.assertFalse(self.calls)
 
         # New browser profile, new loopback port, same temporary database.
-        with self.site(engine, 1440, 820) as (page, _):
+        with self.site(engine, 1440, 820, previews=True) as (page, _):
             q = page.locator
             grip, panel = q("#panel-resize"), q("#extra-panel")
-            q("#show-terminal").click()
+            q("#show-files").click()
+            self.assertAlmostEqual(panel.bounding_box()["width"], default, delta=1)
+            q("[data-entry='review.html']").click()
             expect(panel).to_have_css("width", f"{files}px")
+            q('[aria-label="Back to folder"]').click()
+            self.assertAlmostEqual(panel.bounding_box()["width"], default, delta=1)
+            grip.press("ArrowLeft")
+            q("#show-terminal").click()
+            expect(panel).to_have_css("width", f"{round(default + 12)}px")
             grip.dblclick()
             self.assertAlmostEqual(panel.bounding_box()["width"], default, delta=1)
             q("#show-agents").click()

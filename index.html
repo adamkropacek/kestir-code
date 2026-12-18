@@ -3204,17 +3204,20 @@ $('load-earlier').onclick = async () => {
 // composer or reflows the reply. A reader higher in the thread keeps control.
 {
   const feed=$('messages');
-  let follow=true, width=0;
+  let follow=true, width=0, height=0;
   const nearEnd=()=>feed.scrollHeight-feed.scrollTop-feed.clientHeight<5;
   feed.addEventListener('scroll',()=>{
-    if (feed.clientWidth===width) follow=nearEnd();
+    if (feed.clientWidth===width && feed.clientHeight===height) follow=nearEnd();
   },{passive:true});
   new ResizeObserver(()=>{
     if (!feed.clientWidth || !feed.clientHeight) return;
-    // Queue expansion and draft changes manage their own vertical position.
-    if (width && width!==feed.clientWidth && follow && !loadingEarlier)
+    // A rewrapped composer can shrink the feed a frame after a width change.
+    // The reader may already have scrolled before the next scroll event arrives.
+    const rewrapped=height>feed.clientHeight && feed.scrollHeight-feed.scrollTop-height<5;
+    if (width && (width!==feed.clientWidth || rewrapped) && follow && !loadingEarlier)
       feed.scrollTop=feed.scrollHeight;
     width=feed.clientWidth;
+    height=feed.clientHeight;
     follow=nearEnd();
   }).observe(feed);
 }

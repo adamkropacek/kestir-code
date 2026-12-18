@@ -44,7 +44,9 @@ Use **+** to attach a screenshot or create a document from a reply. Select an im
 
 Open **More > Analytics > Machines** to check this computer and any [connected computers](REMOTES.md). Select a machine to see its charts and open a running or queued chat. Use **Usage** to return to prompt and token counts.
 
-In **Files**, expand a folder and select a file to preview it. **Open folder…** changes the project for your next message. Use **Git** to check the branch and changed files. Press **Escape** or select the arrow on the panel edge to close it.
+In **Files**, expand a folder and select a file to preview it. On a wide screen the panel expands. Drag its edge to set a separate preview width. Select the back arrow next to the file name to return to the folder. On Mac, use the arrows next to the page count to read a PDF. Click an image or PDF page to zoom, then click outside the image or press **Escape** to close the enlarged view. This keeps built-in dictation running.
+
+**Open folder…** changes the project for your next message. Use **Git** to check the branch and changed files. Press **Escape** or select the arrow on the panel edge to close it.
 
 To try planning, type “Find the sections of the README that need clearer examples.” Choose **Create plan** to get a read-only proposal. Check the steps, workspace and permissions, then select **Run plan**. If **Edit plan** appears during a run, change the remaining steps and select **Send changes**. The assistant will receive the revision while it works.
 
