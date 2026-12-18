@@ -121,6 +121,13 @@ def check_folder(path):
     return valid_path(path) and _query(action="folder", path=path) is True
 
 
+def metrics():
+    data = _query(action="metrics")
+    if not isinstance(data, dict):
+        raise ServerError(_OFFLINE)
+    return data
+
+
 def status():
     empty = dict(online=False, providers=[], models=[], folders=[])
     try:

@@ -624,7 +624,7 @@ body.typing #main header{height:44px;min-height:44px}
 
 def app_html(*, remote=False):
     page = core.INDEX.read_text(encoding="utf-8")
-    for script in ("starter.js", "schedules.js", "permission.js", "insights.js", "overview.js", "viewer.js"):
+    for script in ("starter.js", "schedules.js", "permission.js", "insights.js", "machines.js", "overview.js", "viewer.js"):
         page = page.replace(f'<script src="/{script}"></script>', '')
     if remote:
         # Keep the application scripts behind the pairing check. Script tags

@@ -1,11 +1,15 @@
 """One isolated Linux worker, run from the signed app over the existing SSH session."""
 
 import base64
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
+import re
 import select
+import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -57,6 +61,78 @@ def status():
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return dict(providers=names, default_folder=str(DEFAULT), folders=[str(p) for p in choices if folder(str(p))], models=models)
+
+
+def _cpu_times():
+    # Guest ticks are included in user/nice. I/O waits are idle time.
+    with Path("/proc/stat").open() as stream:
+        fields = stream.readline().split()
+    if len(fields) < 9 or fields[0] != "cpu":
+        raise ValueError
+    ticks = [int(value) for value in fields[1:9]]
+    return sum(ticks), ticks[3] + ticks[4]
+
+
+def _network_bytes():
+    counters = {}
+    for line in Path("/proc/net/dev").read_text().splitlines():
+        name, sep, values = line.rpartition(":")
+        name = name.strip()
+        if sep and name and name != "lo":
+            fields = values.split()
+            counters[name] = int(fields[0]), int(fields[8])
+    # Count hardware (including VM devices) once, outside bridges, VLANs
+    # and tunnels. Containers may only have a virtual default interface.
+    selected = {name for name in counters if (Path("/sys/class/net") / name / "device").exists()}
+    if not selected:
+        for line in Path("/proc/net/route").read_text().splitlines():
+            route = line.split()
+            if len(route) >= 8 and route[1] == route[7] == "00000000" and route[0] in counters:
+                selected.add(route[0])
+    if selected:
+        return {key: sum(counters[name][i] for name in selected)
+                for i, key in enumerate(("rx_bytes", "tx_bytes"))}
+    return {}
+
+
+def metrics():
+    """Read host counters independently so unavailable measurements stay absent."""
+    data = {}
+    with suppress(OSError):
+        name = socket.gethostname().split(".")[0]
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,63}", name):
+            data["name"] = name
+    with suppress(OSError):
+        cores = os.cpu_count()
+        if cores:
+            data["cores"] = cores
+    with suppress(OSError, ValueError):
+        before, idle_before = _cpu_times()
+        time.sleep(0.25)
+        after, idle_after = _cpu_times()
+        total, idle = after - before, idle_after - idle_before
+        if total > 0 and 0 <= idle <= total:
+            data["cpu"] = round(100 * (total - idle) / total, 1)
+    with suppress(OSError, ValueError, IndexError, KeyError):
+        memory = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key in ("MemTotal", "MemAvailable"):
+                memory[key] = int(value.split()[0]) * 1024
+        if memory["MemTotal"] > 0:
+            data["memory_total"] = memory["MemTotal"]
+            if 0 <= memory["MemAvailable"] <= memory["MemTotal"]:
+                data["memory_used"] = memory["MemTotal"] - memory["MemAvailable"]
+    with suppress(OSError):
+        disk = shutil.disk_usage("/")
+        data.update(disk_total=disk.total, disk_used=disk.used)
+    with suppress(OSError, ValueError, IndexError, OverflowError):
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        if uptime >= 0:
+            data["uptime"] = int(uptime)
+    with suppress(OSError, ValueError, IndexError):
+        data.update(_network_bytes())
+    return data
 
 
 def workspace(value):
@@ -151,6 +227,8 @@ def main():
     signal.alarm(0)
     if request["action"] == "status":
         print(json.dumps(status()))
+    elif request["action"] == "metrics":
+        print(json.dumps(metrics()))
     elif request["action"] == "folder":
         print(json.dumps(folder(request["path"])))
     elif request["action"] == "run":

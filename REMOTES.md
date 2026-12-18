@@ -22,6 +22,16 @@ Installing an assistant on your Mac only sets it up on that Mac. A Windows assis
 
 Start in **Read-only**. The Linux Claude connection also supports **Workspace write**. When you send a message, the app transfers the prompt, relevant history, attachments and folder selection over SSH. The provider runs on that computer with the remote account's access. Its changes stay on that computer. A failed connection stops the request without sending it elsewhere.
 
+## Check connected computers
+
+In a desktop build from the latest source, open **More > Analytics > Machines**. The first card is this computer. The Mac app also shows the Windows PC and Linux server you configured. Use **Add computer** to set up a missing destination. Restart the app after saving a connection.
+
+Select a card to inspect CPU, memory, system disk and network history for the last hour, day, week or 30 days. Choose a running or queued conversation to open it. A warning at the top links to the affected machine and resource. **Offline** means the app could not get a reading over SSH. Check the connection and use **Refresh** to retry.
+
+While Machines is visible, the app checks each computer independently every 30 seconds. It uses the existing SSH connection settings and reads operating system counters without starting an assistant or installing a service. Network rates need two readings. Missing samples leave gaps. History starts when you first open Machines.
+
+The local chat database stores numeric samples under a device identifier. The app prunes samples older than 30 days when you use this view. The sample table contains no SSH addresses, credentials or conversation text. The paired phone has no access to this view.
+
 ## If the connection fails
 
 - **Test and save fails.** Verify that the host is reachable and that SSH works without a password prompt. Check the [SSH settings](#check-ssh-in-terminal) below. The app cannot accept a new host key on your behalf.

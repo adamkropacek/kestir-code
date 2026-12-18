@@ -377,6 +377,15 @@ def route(server, method, path, body):
             if not getattr(server, "capability", None):
                 raise Problem(403, "Open the desktop app.")
             return processes(chat, match[1])
+        if path == "/api/machines" or path.startswith("/api/machines/"):
+            from core import native_provider
+            if not getattr(server, "capability", None) or chat.provider is not native_provider:
+                raise Problem(403, "Open the desktop app.")
+            import machines
+            with chat.lock:
+                if not hasattr(server, "machines"):
+                    server.machines = machines.Monitor(chat)
+            return server.machines.read(path)
         if path == "/api/analytics":
             return analytics(chat)
         if match := re.fullmatch(r"/api/subagents/([a-zA-Z0-9_-]{1,100})", path):

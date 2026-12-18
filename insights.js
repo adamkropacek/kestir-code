@@ -119,6 +119,14 @@ body.agents-open.agents-zoom #extra-panel {position:fixed; z-index:6; inset:0; w
 #extra-panel .insight-empty strong {color:var(--ink); font-size:16px; font-weight:550}
 /* Analytics uses the same workspace geometry and back action as Loops. */
 body.analytics-open #extra-panel {container:analytics / inline-size}
+.analytics-open #panel-heading {margin-right:10px}
+.analytics-modes {display:flex; gap:3px; margin-right:auto}
+.analytics-modes button {padding:8px 13px; font-size:13px; color:var(--dim); font-weight:500}
+@container analytics (max-width:560px) {
+  .analytics-open #extra-panel .x-bar {height:auto; flex-wrap:wrap; padding-block:12px 9px; gap:7px}
+  .analytics-open #panel-heading {margin-right:auto; font-size:18px}
+  .analytics-modes {order:4; flex-basis:100%}
+}
 .analytics-open #panel-content {padding:14px var(--gutter) 40px}
 .metrics {max-width:980px; margin:auto; font-variant-numeric:tabular-nums; --series-a:var(--mac-mark); --series-b:var(--pc-mark)}
 .metrics h2,.metrics h3,.metrics p {margin:0}
@@ -228,7 +236,28 @@ function zoom(on) {
   expand.replaceChildren(svg(on?'shrink':'expand'));
   if (!on) app.readVisibleReply();
 }
+const machines=window.kestirMachines({app,el,svg,button,body,close});
+const modes=el('div','analytics-modes');
+modes.setAttribute('role','group');
+modes.setAttribute('aria-label','Analytics view');
+let showMachines=false;
+for (const label of ['Usage','Machines']) {
+  const item=button(label,()=>{
+    if (showMachines===(label==='Machines')) return;
+    showMachines=label==='Machines';
+    if (!showMachines) machines.stop();
+    body.scrollTop=0;
+    analytics();
+  });
+  item.dataset.view=label.toLowerCase();
+  modes.append(item);
+}
 function layout(next) {
+  modes.remove();
+  if (next!=='analytics') {
+    machines.stop();
+    showMachines=false;
+  }
   if (next) dismissAgent(false);
   const agent=next==='agents';
   document.body.classList.toggle('agents-open',agent);
@@ -241,6 +270,7 @@ function layout(next) {
     heading.textContent='Subagents';
   } else {
     bar.insertBefore(heading,refresh);
+    if (next==='analytics') heading.after(modes);
     refresh.after(dismiss);
   }
   if (document.body.classList.contains('agents-zoom')) zoom(false);
@@ -853,6 +883,9 @@ function drawStats() {
 }
 async function analytics() {
   const ticket=++reportTicket;
+  for (const item of modes.children)
+    item.setAttribute('aria-pressed',String((item.dataset.view==='machines')===showMachines));
+  if (showMachines) return machines.show();
   if (!metrics.isConnected) body.replaceChildren(el('p','x-note','Loading…'));
   try {
     const data=await app.api('analytics');
@@ -866,7 +899,10 @@ async function analytics() {
   }
 }
 document.addEventListener('kestir:list',()=>{
-  if (current()==='analytics') analytics();
+  if (current()==='analytics') {
+    if (showMachines) machines.updateJobs();
+    else analytics();
+  }
   // Removing the final parallel chat must also clear its count.
   if (app.active && (agents.some(a=>a.chat_id) || app.chats.some(c=>c.is_subsession && c.parent_id===app.active))) syncAgents();
   if (current()==='agents' && tree.getAttribute('aria-pressed')==='true') showAgents();

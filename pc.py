@@ -140,6 +140,57 @@ if ($names -contains 'codex') {
     default_folder="$env:LOCALAPPDATA\KESTIR Core\Workspace"} | ConvertTo-Json -Compress -Depth 5))
 """
 
+# Independent of CLI discovery, sign-in state and workspace selection.
+_METRICS = r"""
+$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+$WarningPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$m=@{}
+try {
+    $name=[Environment]::MachineName.Split('.')[0]
+    if ($name -cmatch '\A[A-Za-z0-9_-]{1,63}\z') {$m.name=$name}
+} catch {}
+try { $m.cores=[Environment]::ProcessorCount } catch {}
+try {
+    $c=Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -Property PercentProcessorTime
+    $v=$c.PercentProcessorTime
+    if ($null -ne $v -and $v -ge 0 -and $v -le 100) {$m.cpu=[double]$v}
+} catch {}
+try {
+    $os=Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize,FreePhysicalMemory,LastBootUpTime
+    if ($os.TotalVisibleMemorySize -gt 0) {
+        $m.memory_total=[long]$os.TotalVisibleMemorySize * 1024
+        if ($null -ne $os.FreePhysicalMemory -and $os.FreePhysicalMemory -le $os.TotalVisibleMemorySize) {
+            $m.memory_used=$m.memory_total - [long]$os.FreePhysicalMemory * 1024
+        }
+    }
+    if ($os.LastBootUpTime) {
+        $s=([DateTime]::UtcNow - $os.LastBootUpTime.ToUniversalTime()).TotalSeconds
+        if ($s -ge 0) {$m.uptime=[long][math]::Floor($s)}
+    }
+} catch {}
+try {
+    $d=[IO.DriveInfo]::new($env:SystemDrive)
+    $m.disk_total=$d.TotalSize
+    $m.disk_used=$d.TotalSize - $d.TotalFreeSpace
+} catch {}
+try {
+    $stats=Get-NetAdapter -Physical | Get-NetAdapterStatistics
+    $rx=$tx=0L
+    $found=$false
+    foreach ($a in $stats) {
+        if ($null -ne $a.ReceivedBytes -and $null -ne $a.SentBytes) {
+            $rx+=[long]$a.ReceivedBytes
+            $tx+=[long]$a.SentBytes
+            $found=$true
+        }
+    }
+    if ($found) {$m.rx_bytes=$rx; $m.tx_bytes=$tx}
+} catch {}
+[Console]::WriteLine(($m | ConvertTo-Json -Compress))
+"""
+
 _CHECK = _COMMON + r"""
 $path=[Console]::ReadLine() | ConvertFrom-Json
 try { $null=Folder $path.directory; [Console]::WriteLine('true') }
@@ -263,6 +314,14 @@ def check_folder(path):
         return False
     payload = json.dumps(dict(directory=ntpath.normpath(path))).encode("ascii") + b"\n"
     return _query(_CHECK, payload) is True
+
+
+def metrics():
+    # Loading the Windows performance counters can take longer on a cold PC.
+    data = _query(_METRICS, timeout=12)
+    if not isinstance(data, dict):
+        raise PCError(_OFFLINE)
+    return data
 
 
 def status():

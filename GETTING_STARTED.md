@@ -42,6 +42,8 @@ Use **+** to attach a screenshot or create a document from a reply. Select an im
 
 ### If you built the latest source
 
+Open **More > Analytics > Machines** to check this computer and any [connected computers](REMOTES.md). Select a machine to see its charts and open a running or queued chat. Use **Usage** to return to prompt and token counts.
+
 In **Files**, expand a folder and select a file to preview it. **Open folder…** changes the project for your next message. Use **Git** to check the branch and changed files. Press **Escape** or select the arrow on the panel edge to close it.
 
 To try planning, type “Find the sections of the README that need clearer examples.” Choose **Create plan** to get a read-only proposal. Check the steps, workspace and permissions, then select **Run plan**. If **Edit plan** appears during a run, change the remaining steps and select **Send changes**. The assistant will receive the revision while it works.

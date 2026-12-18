@@ -1660,7 +1660,7 @@ STATIC = {
     "/brand@2x.png": (INDEX.with_name("brand@2x.png"), "image/png"),
     "/THIRD_PARTY_NOTICES.txt": (INDEX.with_name("THIRD_PARTY_NOTICES.txt"), "text/plain"),
     **{"/" + name: (INDEX.with_name(name), "application/javascript")
-       for name in ("starter.js", "extras.js", "insights.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
+       for name in ("starter.js", "extras.js", "insights.js", "machines.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
                     "schedules.js", "permission.js", "queue.js")},
 }
 
