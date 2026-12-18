@@ -2218,7 +2218,7 @@ function renderList() {
   archive.querySelector('span').textContent = 'Archived ('+count+')';
   archive.setAttribute('aria-expanded',String(archivedOnly));
   $('conversations-label').hidden = archivedOnly;
-  $('conversations-label').textContent = query ? 'Search results' : 'Latest chats';
+  $('conversations-label').textContent = query ? 'Search results' : desktop ? 'Latest chats' : 'Recents';
   $('active-filter').hidden = !archivedOnly;
   // Search across both lists by default. An explicit archive filter narrows the search.
   const visible = archivedOnly ? chats.filter(c=>c.archived) : query ? chats : chats.filter(c=>!c.archived);
@@ -2302,7 +2302,7 @@ function renderList() {
       items.push(more);
     }
   }
-  function renderRow(c,depth,{compact=false}={}) {
+  function renderRow(c,depth,{compact=false,inFolder=false}={}) {
     const kids=compact ? null : children.get(c.id), agents=compact ? null : agentRows.under.get(c.id);
     const hasChildren=!!(kids || agents), showArchive=!!c.archived && !archivedOnly;
     const origin=!c.last_sent_at && c.source_machine;
@@ -2381,6 +2381,7 @@ function renderList() {
       entry.row.removeAttribute('draggable');
       entry.row.removeAttribute('aria-keyshortcuts');
     }
+    if (!desktop) entry.wrap.toggleAttribute('data-folder-member', inFolder);
     const unread=!!c.unread_request_id && !busy(c.status) && location.protocol!=='https:';
     const dot=entry.row.querySelector('.session-dot');
     const state=busy(c.status)?'running':c.status==='done'?(c.ends_in_question?'question':'done'):
@@ -2413,12 +2414,12 @@ function renderList() {
     items.push(entry.wrap);
     if (focused === c.id) nextFocus = entry.row;
     if (hasChildren && !collapsed.has(c.id)) {
-      if (kids) for (const k of kids) if (k.is_subsession) renderRow(k,depth+1);
+      if (kids) for (const k of kids) if (k.is_subsession) renderRow(k,depth+1,{inFolder});
       if (agents) renderAgents(c.id,agents,depth+1);
-      if (kids) for (const k of kids) if (!k.is_subsession) renderRow(k,depth+1);
+      if (kids) for (const k of kids) if (!k.is_subsession) renderRow(k,depth+1,{inFolder});
     }
   }
-  let placedSearch=false;
+  let placedSearch=!desktop;
   function sectionHeader(key,label) {
     const wrap=node('div','list-heading');
     const bar=disclosure('group',label,!closedGroups.has(key),()=>toggle(closedGroups,key));
@@ -2501,6 +2502,7 @@ function renderList() {
     if (root.status==='running') renderRow(root,1,{compact:true});
     for (const child of children.get(root.id)||[]) showRunning(child);
   }
+  if (!desktop && names.length) items.push(node('div','folder-heading','Folders'));
   for (const name of names) {
     const key=groupKey(name), open=!!groupOpen(name), rows=groups.get(name)||[];
     const wrap=node('div','custom-group');
@@ -2531,10 +2533,12 @@ function renderList() {
       empty.dataset.group=name;
       items.push(empty);
     }
-    if (open) for (const root of rows) renderRow(root,1);
+    if (open) for (const root of rows) renderRow(root,1,{inFolder:true});
     else if (closedGroups.has(key)) for (const root of rows) showRunning(root);
   }
   if (!placedSearch) listHeading.append(searchToggle);
+  // Keep the search and archive controls in the DOM for the next render.
+  if (!desktop) listHeading.hidden=normal && names.length>0 && latest.every(root=>moved.has(root.id));
   items.push(listHeading);
   if (agentRows.folders.has('')) renderAgents(groupKey(''),agentRows.folders.get(''),1);
   let previousDay='';
@@ -2542,7 +2546,10 @@ function renderList() {
     if (moved.has(root.id)) continue;
     if (!query) {
       const label=dayBucket(familyActivity(root));
-      if (previousDay!==label) {items.push(node('div','day',label)); previousDay=label}
+      if (previousDay!==label) {
+        if (desktop || label!=='Today') items.push(node('div','day',label));
+        previousDay=label;
+      }
     }
     renderRow(root,0);
   }
@@ -3703,6 +3710,8 @@ function changeSettings(patch) {
   d.savedAt=null;
   d.settings={...currentSettings(),...patch};
   d.settings=currentSettings();
+  // Keep a lower permission when switching back from a more restricted provider.
+  if (!id && window.phoneLaunch && d.destination && 'provider' in patch) d.destination.permission=d.settings.permission;
   d.provider=d.settings.provider;
   if (!d.unconfirmed) d.request=null;
   d.error='';

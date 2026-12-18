@@ -10,8 +10,8 @@
   <key>CFBundleName</key><string>KESTIR CODE</string>
   <key>CFBundleDisplayName</key><string>KESTIR CODE</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0.36</string>
-  <key>CFBundleVersion</key><string>38</string>
+  <key>CFBundleShortVersionString</key><string>1.0.37</string>
+  <key>CFBundleVersion</key><string>39</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>

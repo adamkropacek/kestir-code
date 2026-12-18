@@ -37,7 +37,6 @@ window.phoneLaunch = (() => {
     #phone-folders button svg:first-child{color:var(--dim);width:19px;height:19px}
     #phone-launch label{display:flex;align-items:center;margin:0 3px;min-height:50px;justify-content:space-between;
       color:var(--ink);font-size:16px;gap:8px}
-    #phone-launch label+label{border-top:1px solid var(--line)}
     #phone-launch select{font-size:16px;min-height:44px;text-align:right;color:var(--dim)}
     #phone-launch p{margin:1px 4px 16px;font-size:14px;line-height:1.4}
     #phone-launch #phone-availability{margin:24px 4px 18px;font-size:16px}
@@ -77,7 +76,6 @@ window.phoneLaunch = (() => {
       <h3 id="phone-env-title">Environment</h3>
       <div id="phone-folders" role="group" aria-labelledby="phone-env-title"></div>
       <div id="phone-settings-list">
-        <label>Assistant<select id="phone-provider"></select></label>
         <label>Permission<select id="phone-permission"></select></label>
       </div>
       <p id="phone-permission-help"></p>
@@ -85,12 +83,12 @@ window.phoneLaunch = (() => {
     <button id="phone-apply" class="primary"></button>`;
   document.body.append(dialog);
   const computers=el('phone-computers'), folders=el('phone-folders'), apply=el('phone-apply');
-  const assistant=el('phone-provider'), access=el('phone-permission'), notice=el('phone-availability');
+  const access=el('phone-permission'), notice=el('phone-availability');
   const modes={'bypass':'Bypass','workspace-write':'Workspace write','read-only':'Read-only'};
   const help={'bypass':'Can run commands and change files outside this folder without asking.',
     'workspace-write':'Can make changes in this folder.','read-only':'Can inspect files without changing them.'};
   const catalogs=new Map();
-  let selected, draft, ticket=0, choice, folder;
+  let selected, draft, ticket=0, choice, folder, engine;
   dialog.querySelector('h2 button').onclick=()=>dialog.close();
   dialog.onclick=e=>{
     if(e.target!==dialog) return;
@@ -107,11 +105,11 @@ window.phoneLaunch = (() => {
     return 'read-only';
   }
   function showPermission(){
-    const options=folder.permissions[assistant.value];
-    const value=permissionFor(folder,assistant.value,choice);
+    const options=folder.permissions[engine];
+    const value=permissionFor(folder,engine,choice);
     setOptions(access,options.map(k=>[k,modes[k]]),value);
     access.disabled=options.length<2;
-    el('phone-permission-help').textContent=choice==='bypass' && selected.machine==='server' && assistant.value==='claude'
+    el('phone-permission-help').textContent=choice==='bypass' && selected.machine==='server' && engine==='claude'
       && !options.includes('bypass') ? 'Claude on this server does not support Bypass. '+help[value] : help[value];
   }
   function pick(item){
@@ -119,7 +117,6 @@ window.phoneLaunch = (() => {
     for(const row of folders.children) row.setAttribute('aria-pressed',String(row.dataset.id===item.id));
     showPermission();
   }
-  assistant.onchange=showPermission;
   access.onchange=()=>{choice=access.value;showPermission()};
   async function inspect(target) {
     const epoch=++ticket;
@@ -136,7 +133,8 @@ window.phoneLaunch = (() => {
     apply.disabled=false;
     if(!data?.online || !data.providers.length || !data.environments.length) {
       notice.textContent=!data?.online ? hostNames[target]+' is offline. Check its connection and try again.' :
-        'No assistant is available. Check the installation and sign-in on '+hostNames[target]+'.';
+        !data.providers.length ? 'Sign in to Codex or Claude Code on '+hostNames[target]+', then try again.' :
+        'No folders are available on '+hostNames[target]+'. Check folder access on the Mac.';
       apply.textContent='Try again';
       apply.onclick=()=>inspect(target);
       return;
@@ -145,10 +143,11 @@ window.phoneLaunch = (() => {
     notice.hidden=true;
     el('phone-selection').hidden=false;
     const settings=currentSettings();
-    choice=draft.destination?.permission || data.default_permission;
-    setOptions(assistant,data.providers.map(p=>[p,modelName(p)]),
-      data.providers.includes(settings.provider)?settings.provider:data.providers[0]);
-    assistant.disabled=data.providers.length<2;
+    // The composer owns the provider. Preview any required switch before applying the target.
+    engine=data.providers.includes(settings.provider) ? settings.provider : data.providers[0];
+    const switched=engine!==settings.provider;
+    if(switched) apply.textContent+=' with '+modelName(engine);
+    choice=switched ? 'read-only' : draft.destination?.permission || data.default_permission;
     folders.replaceChildren();
     for(const item of data.environments){
       const row=node('button');
@@ -177,10 +176,10 @@ window.phoneLaunch = (() => {
     if(!selected || active || draft!==draftFor(null) || settingsLocked(draft)) return;
     const old=currentSettings();
     remember(selected);
-    const same=old.machine===selected.machine && old.provider===assistant.value &&
-      (!old.model || catalog(selected.machine,assistant.value).some(m=>m.id===old.model));
+    const same=old.provider===engine &&
+      ((!old.model && old.machine===selected.machine) || catalog(selected.machine,engine).some(m=>m.id===old.model));
     draft.destination={machine:selected.machine,id:folder.id,name:folder.name,permission:access.value};
-    changeSettings({machine:selected.machine,permission:access.value,provider:assistant.value,
+    changeSettings({machine:selected.machine,permission:access.value,provider:engine,
       ...(!same && {model:'',speed:'standard',effort:'medium'})});
     dialog.close();
   }

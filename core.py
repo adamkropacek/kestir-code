@@ -737,8 +737,16 @@ class Chat:
             rows = self.db.execute(SUMMARY + where + " ORDER BY c.updated_at DESC, c.rowid DESC")
             result = {"chats": [_summary(row) for row in rows]}
             if phone:
+                visible_ids = {chat["id"] for chat in result["chats"]}
                 for chat in result["chats"]:
-                    chat.pop("sidebar_parent")
+                    if chat["parent_id"] and chat["parent_id"] not in visible_ids:
+                        chat.pop("parent_id")
+                        chat.pop("parent_request_id")
+                    if chat["sidebar_parent"] is None:
+                        chat.pop("sidebar_parent")
+                    elif chat["sidebar_parent"] not in visible_ids:
+                        # A hidden manual parent must not fall back to the original branch.
+                        chat["sidebar_parent"] = ""
             else:
                 result["sidebar_groups"] = self._sidebar_groups()
             return result

@@ -236,13 +236,20 @@ def chat_route(chat, path, body, remote=None):
         item = mobile_chat(record, remote.grant_for(chat, record) if remote else None)
         if remote and "messages" in record:
             item["phone_folder"] = phone_targets.folder_name(chat, record)
+
+        def shared(cid):
+            if visible_ids is not None:
+                return cid in visible_ids
+            return chat.db.execute("SELECT 1 FROM chats WHERE id=? AND remote_enabled=1", (cid,)).fetchone()
+
         parent = item.get("parent_id")
-        if parent:
-            shared = parent in visible_ids if visible_ids is not None else chat.db.execute(
-                "SELECT 1 FROM chats WHERE id=? AND remote_enabled=1", (parent,)).fetchone()
-            if not shared:
-                item.pop("parent_id", None)
-                item.pop("parent_request_id", None)
+        if parent and not shared(parent):
+            item.pop("parent_id", None)
+            item.pop("parent_request_id", None)
+        # Keep manual placement distinct from branch history, even at the folder root.
+        placement = record.get("sidebar_parent")
+        if placement is not None:
+            item["sidebar_parent"] = placement if placement and shared(placement) else ""
         return item
 
     def detail(cid, *page):
@@ -542,7 +549,89 @@ PHONE = META + """<style>
 #main:has(#status.working) .turn[data-status=running] .queue-state,
 #dock:has(#composer:not([hidden])) #mobile-note{display:none!important}
 #disconnect-phone{font-size:13px;font-weight:500;min-height:42px;padding:0 10px;margin-left:auto}
-#sidebar{padding-top:max(8px,env(safe-area-inset-top))}
+#sidebar{
+  --row-size:clamp(17px,calc(var(--text-size,15px) + 2px),21px);--row-height:max(50px,calc(var(--row-size) * 2.7));
+  padding-top:max(8px,env(safe-area-inset-top))
+}
+#sidebar .brand{height:50px;gap:6px;white-space:nowrap}
+#sidebar #toggle-search,#sidebar #close-sidebar{width:44px;height:44px}
+#sidebar #close-sidebar{margin-left:0}
+#sidebar #search{flex:none;padding:0 14px;min-height:46px;font-size:17px;border-radius:14px;margin:6px 0}
+#sidebar #chat-space{border:0;flex:1 1 0;min-height:0}
+#sidebar #chats,#sidebar #draft-section{overscroll-behavior:contain;scrollbar-width:none;overflow-x:hidden}
+#sidebar #draft-section{padding:0;border-top:0;max-height:28dvh}
+#sidebar .list-heading,#sidebar #conversation-heading,#sidebar .group,#sidebar .day{
+  height:46px;font-size:15px;line-height:1.25;color:var(--dim);font-weight:500;
+}
+#sidebar :is(#conversation-heading,.group,.day){padding:0 12px}
+#sidebar :is(.list-heading,#conversation-heading,.day):not(:first-child){height:54px;padding-top:8px}
+#sidebar .group .twist{width:18px;height:18px;margin-left:auto}
+#sidebar .group[aria-expanded=true] .twist{transform:rotate(180deg)}
+#sidebar #active-filter{height:44px}
+#sidebar #archive-filter,#sidebar .custom-group .group{font-size:var(--row-size);font-weight:400;height:var(--row-height);color:var(--ink);gap:13px;border-radius:13px}
+#sidebar :is(#archive-filter,.custom-group .group) svg:not(.twist){width:21px;height:21px}
+#sidebar .group-count,#sidebar #draft-section .draft-count{font-size:14px}
+/* Keep folder names on the same axis as chats, with a separate trailing count and arrow. */
+#sidebar .folder-heading{height:46px;display:flex;align-items:center;padding:0 12px;color:var(--dim);font-size:15px;font-weight:500}
+#sidebar .folder-heading:not(:first-child){height:54px;padding-top:8px}
+#sidebar #chats .custom-group{border-radius:13px}
+#sidebar .custom-group .group{font-weight:500;text-align:left}
+@media(hover:none){
+  #sidebar #chats .custom-group,#sidebar .custom-group .group:not(:active){background:transparent}
+}
+#sidebar .custom-group .group .truncate{flex:1}
+#sidebar .custom-group .group-count{font-weight:400;flex:none}
+#sidebar .custom-group .group .twist{order:1;margin-left:-6px;color:var(--dim)}
+#sidebar .custom-group .group[aria-expanded=true] .twist{transform:none}
+#sidebar .custom-group .group svg:not(.twist){color:var(--dim)}
+#sidebar .tree-row .chat,#sidebar .draft-open,#sidebar .draft-row{
+  font-size:var(--row-size);height:var(--row-height);line-height:1.25;letter-spacing:-.2px;
+  color:var(--ink);border-radius:14px;margin:0;gap:13px;
+}
+#sidebar .chat{padding:0 12px}
+#search:not(:placeholder-shown) ~ #chat-space .tree-row .chat{height:auto;min-height:var(--row-height);padding-block:7px}
+#search:not(:placeholder-shown) ~ #chat-space .chat .truncate{
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:anywhere;
+}
+#sidebar .draft-open{padding:0 48px 0 12px}
+#sidebar .draft-delete{width:44px;height:44px;right:0}
+#sidebar :is(.draft-delete,.draft-open,.chat) svg:first-child{width:21px;height:21px}
+:root #sidebar #chats .chat[aria-current=true]{background:var(--selection)}
+#sidebar .chat time:not([data-since]),#sidebar .chat[data-machine=mac] .host-mark{display:none}
+#sidebar .chat time[data-since],#sidebar .chat .small{font-size:14px}
+#sidebar .chat .host-mark{width:18px;height:18px}
+#sidebar .chat .draft-mark{width:16px;height:16px}
+#sidebar .tree-row[data-child]{--indent:min(36px,var(--tree-offset))!important}
+#sidebar .tree-row[data-folder-member]{--indent:min(62px,calc(var(--tree-offset) + 17px))!important}
+#sidebar .tree-row[data-child]::before{display:none}
+#sidebar .tree-row[data-folder-member]::before{
+  content:"";display:block;position:absolute;left:22px;top:0;bottom:0;width:0;height:auto;
+  border:0;border-left:1px solid color-mix(in srgb,var(--ink) 16%,transparent);pointer-events:none
+}
+#sidebar .tree-row[data-folder-member]:not(:has(+ .tree-row[data-folder-member]))::before{bottom:50%}
+#sidebar .tree-row .toggle{height:44px;width:44px;border-radius:50%}
+#sidebar .tree-row .toggle svg{width:18px;height:18px}
+#sidebar .tree-row:not([data-folder-member]) .toggle+.chat{padding-left:46px}
+#sidebar .tree-row:not([data-folder-member]) .toggle+.chat svg:first-child{display:none}
+/* The 44px disclosure target ends where the chat icon starts. */
+#sidebar .tree-row[data-folder-member] .toggle{left:calc(var(--indent) - 32px)}
+#sidebar .tree-row[data-folder-member] .toggle svg{background:var(--side);box-shadow:0 0 0 3px var(--side)}
+#sidebar .tree-row[data-folder-member] .toggle+.chat{padding-left:12px}
+#sidebar .tree-row[data-folder-member] .chat{gap:10px}
+#sidebar .tree-row[data-folder-member] .chat time[data-since]{margin-left:-4px}
+/* A long timer and the computer icon must not squeeze the title down to one letter. */
+@container (max-width:290px){
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]){
+    display:grid;grid-template-columns:21px 8px max-content auto 1fr;grid-template-rows:auto auto;
+    align-content:center;column-gap:7px;row-gap:2px;min-height:54px
+  }
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]) svg:first-child{grid-row:1/3}
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]) .truncate{grid-column:2/-1;grid-row:1}
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]) .session-dot{grid-column:2;grid-row:2}
+  #sidebar .tree-row[data-child] .chat time[data-since]{grid-column:3;grid-row:2;margin:0;color:var(--dim);font-size:13px}
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]) .host-mark{grid-column:4;grid-row:2;width:15px;height:15px}
+  #sidebar .tree-row[data-child] .chat:has(time[data-since]) .draft-mark{grid-column:5;grid-row:2}
+}
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left)}
 body.typing{height:var(--visible-height);position:absolute;inset:var(--visible-top) 0 auto;padding-top:0}
 body.typing #main #dock{padding-bottom:6px}
@@ -629,6 +718,9 @@ body.typing #main header{height:44px;min-height:44px}
         button.disabled=false;
       }
     };
+    const search=document.getElementById('toggle-search');
+    document.getElementById('close-sidebar').before(search);
+    search.setAttribute('aria-controls','search');
     document.querySelector('#sidebar .foot').append(button);
   },{once:true});
 })();

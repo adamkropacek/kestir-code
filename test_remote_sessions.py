@@ -242,6 +242,47 @@ class RemoteSessions(unittest.TestCase):
         with self.assertRaises(core.Problem):
             self.chat.submit(dict(draft, request_id="bad", chat_id=cid, remote_enabled=True))
 
+    def test_sidebar_placement_respects_phone_visibility(self):
+        self.approve()
+        with self.chat.lock, self.chat.db as db:
+            db.executemany("""INSERT INTO chats(id,title,provider,updated_at,group_name,parent_id,parent_request_id)
+                            VALUES (?,?,'codex',1,'Shared',?,?)""",
+                           [("original", "Original", None, None), ("destination", "Destination", None, None),
+                            ("child", "Child", "original", "branch-point")])
+        self.chat.sidebar(dict(action="create", name="Desktop only"))
+
+        def check(placement, *, hidden=()):
+            for path in (None, "/api/chats", "/api/chats/child", "/api/chats/child/page/40"):
+                with self.subTest(path=path, placement=placement, hidden=hidden):
+                    data = self.send(path) if path else self.chat.list_chats(phone=True)
+                    self.assertNotIn("sidebar_groups", data)
+                    for value in ("Desktop only", *hidden):
+                        self.assertNotIn(value, json.dumps(data))
+                    row = next(c for c in data["chats"] if c["id"] == "child") if "chats" in data else data
+                    if placement is None:
+                        self.assertNotIn("sidebar_parent", row)
+                    else:
+                        self.assertEqual(row["sidebar_parent"], placement)
+                    if "original" in hidden:
+                        self.assertNotIn("parent_id", row)
+                        self.assertNotIn("parent_request_id", row)
+                    else:
+                        self.assertEqual(row["parent_id"], "original")
+                        self.assertEqual(row["parent_request_id"], "branch-point")
+
+        check(None)
+        self.chat.sidebar(dict(action="move", chat_id="child", parent_id="destination"))
+        check("destination")
+        self.chat.edit("destination", {"remote_enabled": False})
+        check("", hidden=("destination",))
+        self.assertEqual(self.chat.detail("child")["sidebar_parent"], "destination")
+        self.chat.edit("destination", {"remote_enabled": True})
+        self.chat.edit("original", {"remote_enabled": False})
+        check("destination", hidden=("original", "branch-point"))
+        self.chat.edit("original", {"remote_enabled": True})
+        self.chat.sidebar(dict(action="move", chat_id="child", group="Shared"))
+        check("")
+
     def test_expired_request_never_approved(self):
         verify = self.request_pair()
         self.access.until = 0

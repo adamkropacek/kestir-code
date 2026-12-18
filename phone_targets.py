@@ -122,7 +122,7 @@ def selection(chat, remote, body):
     folder, permissions = mapping[handle]
     provider = body.get("provider")
     if provider not in data["providers"]:
-        raise core.Problem(409, "Choose an available assistant on this computer.")
+        raise core.Problem(409, "Select the computer again to check whether Codex or Claude Code is available.")
     if body.get("permission") not in permissions[provider]:
         raise core.Problem(403, "Check the access for this environment on the Mac.")
     models = data["claude" if provider == "claude" else "models"]

@@ -1,5 +1,6 @@
 """Approved phone, real loopback requests, isolated storage and synthetic assistants."""
 from contextlib import contextmanager
+import time
 import unittest
 from unittest.mock import patch
 
@@ -129,6 +130,146 @@ class PhoneLaunch(unittest.TestCase):
                                       options["model"], options["chat_id"]), (host, path, mode, model, cid))
                 p("#quick-new").tap()
 
+    def test_phone_folder_alignment_and_nested_running_chat(self):
+        with self.paired() as (phone, service):
+            now = int(time.time() * 1000)
+            rows = [("root", "Build", "Studio", ""), ("child", "Check the package", "Studio", "root"),
+                    ("sibling", "Documentation", "Studio", ""), ("short", "Notes", "AI", ""),
+                    ("long", "Copy", "A long folder name that does not fit on a small phone", "")]
+            with service.lock, service.db as db:
+                db.executemany("""INSERT INTO chats(id,title,group_name,sidebar_parent,provider,updated_at,remote_enabled)
+                               VALUES (?,?,?,?,'codex',?,1)""", [(*row, now-i) for i, row in enumerate(rows)])
+                db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,started_at)
+                           VALUES ('job','child',randomblob(32),'Check',0,?,'running',?)""", (now-60000, now-59000))
+            phone.evaluate("kestir.reload()")
+            p = phone.locator
+            p("#open-sidebar").tap()
+            buttons = p("#chats .custom-group .group")
+            studio = p('[data-group="Studio"] .group')
+            child = p('[data-chat-id="child"]')
+            root = p('[data-chat-id="root"]')
+            expect(buttons).to_have_count(3)
+            expect(studio).to_have_attribute("aria-expanded", "true")
+            expect(studio.locator(".group-count")).to_have_text("3")
+            expect(p("#chats .chat")).to_have_count(5)
+            expect(p("#conversation-heading")).to_be_hidden()
+            for width in (320, 390, 430):
+                phone.set_viewport_size(dict(width=width, height=844))
+                self.assertTrue(buttons.evaluate_all("""rows => {
+                  const box=(r,s)=>r.querySelector(s).getBoundingClientRect();
+                  const left=box(rows[0],'.truncate').left;
+                  return rows.every(row=>{
+                    const r=row.getBoundingClientRect(), icon=box(row,'svg:not(.twist)'), label=box(row,'.truncate'),
+                      count=box(row,'.group-count'), arrow=box(row,'.twist');
+                    return r.height>=44 && r.right<=innerWidth && row.scrollWidth<=row.clientWidth+1 &&
+                      Math.abs(left-label.left)<1 && icon.left-r.left<16 && icon.right<label.left &&
+                      label.width>80 && label.right<count.left && count.right<arrow.left && arrow.right<=r.right;
+                  });
+                }"""), width)
+                child_title = child.locator(".truncate").bounding_box()
+                self.assertGreater(child_title["x"], root.locator(".truncate").bounding_box()["x"])
+                self.assertGreater(child_title["width"], 80)
+                self.assertTrue(root.evaluate("""chat=>{
+                  const icon=chat.querySelector('svg').getBoundingClientRect();
+                  const toggle=chat.previousElementSibling.getBoundingClientRect();
+                  return icon.width>0 && toggle.width>=44 && toggle.right<=icon.left;
+                }"""), width)
+            studio.tap()
+            expect(studio).to_have_attribute("aria-expanded", "false")
+            expect(root).to_have_count(0)
+            expect(child.locator("time[data-since]")).to_be_visible()
+            expect(child).to_have_count(1)
+            p("#toggle-search").tap()
+            p("#search").fill("Documentation")
+            expect(p("#chats .chat")).to_have_count(1)
+            expect(p("#chats .chat")).to_have_attribute("data-chat-id", "sibling")
+            p("#toggle-search").tap()
+            expect(studio).to_have_attribute("aria-expanded", "false")
+            expect(root).to_have_count(0)
+            with service.lock, service.db as db:
+                db.execute("UPDATE turns SET status='done',reply='Complete' WHERE request_id='job'")
+                db.execute("UPDATE chats SET updated_at=updated_at+1 WHERE id='child'")
+            phone.evaluate("kestir.reload()")
+            expect(child).to_have_count(0)
+            studio.tap()
+            expect(child).to_have_count(1)
+            p(".tree-row:has([data-chat-id=root]) .toggle").tap()
+            expect(child).to_have_count(0)
+            p(".tree-row:has([data-chat-id=root]) .toggle").tap()
+            child.tap()
+            expect(p("#sidebar")).to_be_hidden()
+            expect(p(".reply")).to_contain_text("Complete")
+            self.assertFalse(self.calls)
+
+    def test_composer_is_the_only_provider_picker(self):
+        with self.paired() as (phone, service):
+            p = phone.locator
+            p("#message").fill("Check this folder")
+            p("#provider").select_option("claude")
+            p("#phone-destination").tap()
+            p('#phone-computers [data-machine=server]').tap()
+            p("#phone-folders button").filter(has_text="Website").tap()
+            expect(p("#phone-launch select")).to_have_count(1)
+            expect(p("#phone-launch")).not_to_contain_text("Assistant")
+            expect(p("#phone-permission option[value=bypass]")).to_have_count(0)
+            mode = "workspace-write" if phone_targets.DEFAULT_PERMISSION == "bypass" else "read-only"
+            expect(p("#phone-permission")).to_have_value(mode)
+            p("#phone-apply").tap()
+            expect(p("#provider")).to_have_value("claude")
+            p("#provider").select_option("codex")
+            expect(p("#phone-destination")).not_to_contain_text("Bypass")
+            p("#send").tap()
+            expect(p(".reply")).to_have_count(1)
+            call, = self.calls
+            self.assertEqual((call[0], call[4]["machine"], call[4]["permission"]), ("codex", "server", mode))
+
+    def test_changed_availability_retry_and_cancel(self):
+        with self.paired() as (phone, service):
+            p = phone.locator
+            p("#message").fill("Keep this draft")
+            service.pc_info["providers"] = []
+            p("#phone-destination").tap()
+            p('#phone-computers [data-machine=pc]').tap()
+            expect(p("#phone-availability")).to_contain_text("Codex or Claude Code")
+            expect(p("#phone-selection")).to_be_hidden()
+            service.pc_info["providers"] = ["claude"]
+            p("#phone-apply").tap()
+            expect(p("#phone-apply")).to_have_text("Use PC with Claude")
+            expect(p("#phone-permission")).to_have_value("read-only")
+            p("#phone-launch h2 button").tap()
+            expect(p("#provider")).to_have_value("codex")
+            expect(p("#phone-destination")).to_contain_text("MacBook")
+            expect(p("#message")).to_have_value("Keep this draft")
+            self.assertFalse(self.calls)
+            p("#phone-destination").tap()
+            p('#phone-computers [data-machine=pc]').tap()
+            p("#phone-folders button").filter(has_text="Studio").tap()
+            p("#phone-apply").tap()
+            expect(p("#provider")).to_have_value("claude")
+            expect(p("#provider option[value=codex]")).to_be_disabled()
+            expect(p("#phone-destination")).to_contain_text("Read-only")
+            p("#send").tap()
+            expect(p(".reply")).to_have_count(1)
+            call, = self.calls
+            self.assertEqual((call[0], call[4]["machine"], call[4]["permission"]), ("claude", "pc", "read-only"))
+
+    def test_same_model_keeps_effort_on_another_machine(self):
+        with self.paired() as (phone, service):
+            service.pc_info["models"] = online("Windows", [])["models"] + service.models
+            p = phone.locator
+            p("#message").fill("Review the project")
+            p("#effort").select_option("high")
+            p("#phone-destination").tap()
+            p('#phone-computers [data-machine=pc]').tap()
+            p("#phone-folders button").filter(has_text="Studio").tap()
+            p("#phone-apply").tap()
+            expect(p("#model")).to_have_value("mac-model")
+            expect(p("#effort")).to_have_value("high")
+            p("#send").tap()
+            expect(p(".reply")).to_have_count(1)
+            call, = self.calls
+            self.assertEqual((call[4]["machine"], call[4]["model"], call[4]["effort"]), ("pc", "mac-model", "high"))
+
     def test_offline_retry_cancel_and_stop(self):
         with self.paired() as (phone, service):
             p = phone.locator
@@ -150,10 +291,10 @@ class PhoneLaunch(unittest.TestCase):
             p("#phone-launch h2 button").tap()
             expect(p("#phone-destination")).to_contain_text("MacBook")
             expect(p("#message")).to_have_value(test_browser.PROMPT)
+            p("#provider").select_option("claude")
             p("#phone-destination").tap()
             p('#phone-computers [data-machine=pc]').tap()
             p("#phone-folders button").filter(has_text="Studio").tap()
-            p("#phone-provider").select_option("claude")
             if p("#phone-permission").is_enabled():
                 p("#phone-permission").select_option("read-only")
             expect(p("#phone-permission")).to_have_value("read-only")

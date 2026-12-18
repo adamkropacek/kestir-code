@@ -27,10 +27,12 @@ The computer picker is available in [builds from the latest source](DEVELOPMENT.
 
 1. Tap **+** or **New chat**. The row above the message shows the computer, folder and permission. You can send immediately to the default Mac workspace in **Read-only**.
 2. Tap that row to choose a different computer. **PC** and **Server** appear after you [connect them on the Mac](REMOTES.md). Pick a folder under **Environment**. To add a Mac project, choose it on the desktop first. Remote choices include folders the computer suggests and folders from shared chats.
-3. Choose an available assistant and check **Permission**. New chats start in **Read-only**. Other modes require a shared chat with that permission for the same computer, folder and assistant. Claude on the server does not offer **Bypass**.
-4. Tap the button for the selected computer, such as **Use PC**. Confirm the destination above your draft, choose a model and send your first message.
+3. Check **Permission**. New chats start in **Read-only**. If your choice of Codex or Claude Code is unavailable, the button names the available option. Other modes require a shared chat with that permission for the same computer, folder and provider. Claude on the server does not offer **Bypass**.
+4. Tap the button for the selected computer, such as **Use PC**. Choose Codex or Claude Code and a model below your draft. Check the destination and permission above the message before sending.
 
 Keep the Mac awake with KESTIR CODE running. If the selected computer is offline, check its connection and tap **Try again**. The app keeps the draft on your phone and never sends it to a different computer automatically. After a reload, **Select again** means you need to confirm the draft's destination.
+
+In the sidebar, **Folders** shows your shared chats with the nesting you set on the Mac. Tap a folder to collapse it. Running chats stay visible until they finish.
 
 To continue a shared chat, open it in the sidebar. Follow its progress, send a follow-up, cancel a queued message or tap **Stop**. The chat keeps its saved computer, folder and permissions. If someone changes these on the Mac, reload the chat before sending.
 
