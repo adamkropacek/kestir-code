@@ -8,7 +8,6 @@ import stat
 from pathlib import Path
 import shlex
 import subprocess
-import time
 
 import providers
 import server_worker as worker
@@ -90,7 +89,7 @@ _FOLDER = "Choose an existing absolute folder on the server without symbolic lin
 _CLI = "The server returned no reply. Check the selected CLI and its sign-in on the server."
 CLAUDE_ROOT = "Claude cannot use Bypass on the server. Choose Read-only or Workspace write."
 _ERRORS = {255: _OFFLINE, worker.INVALID_FOLDER: _FOLDER, worker.MISSING: "The selected CLI is missing on the server.",
-           worker.TIMEOUT: "The server stopped the run after a timeout. Check for changes before retrying.",
+           worker.TIMEOUT: "The server lost its connection to this computer. Check for changes before retrying.",
            worker.UNSUPPORTED: CLAUDE_ROOT}
 valid_path = worker.valid_path
 
@@ -158,8 +157,8 @@ def _invoke(payload, cancel, options):
     with subprocess.Popen(_command(), cwd="/", env=_ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True) as process:
         try:
-            return providers._stream(process, payload, options, time.monotonic() + providers.LOCAL_TIMEOUT,
-                                     cancel, idle_timeout=providers.LOCAL_IDLE_TIMEOUT, heartbeat=5)
+            return providers._stream(process, payload, options, cancel,
+                                     idle_timeout=providers.LOCAL_IDLE_TIMEOUT, heartbeat=5)
         except providers.ProviderError:
             if process.poll() in _ERRORS:
                 raise ServerError(_ERRORS[process.returncode]) from None

@@ -59,7 +59,8 @@ class PC(unittest.TestCase):
             self.assertEqual(call.call_args.kwargs["input"], b"")
         for script in (pc._RUN, pc._STOP, pc._PULSE, pc._STATUS, pc._CHECK):
             self.assertLess(len(pc._command(script)[-1]), 8000)
-        self.assertIn(f"$now -ge {providers.LOCAL_TIMEOUT}", pc._RUN)
+        self.assertNotIn("KESTIR_DEADLINE", pc._RUN)
+        self.assertNotIn("__MAX_SECONDS__", pc._RUN)
         self.assertIn(f"$now - $last -ge {pc._LINK_TIMEOUT}", pc._RUN)
 
     def test_offline(self):
@@ -164,12 +165,11 @@ assert sys.stdin.buffer.readline()==b'END\\n'
 assert sys.stdin.buffer.read()==b''
 print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'résumé'}}),flush=True)
 """
-        with patch("pc._command", return_value=[sys.executable, "-B", "-c", fixture]), \
-                patch.object(providers, "LOCAL_TIMEOUT", 3):
+        with patch("pc._command", return_value=[sys.executable, "-B", "-c", fixture]):
             self.assertEqual(pc.run("codex", "x"*200000, [], None, threading.Event(), options={"request_id":"pc-stream"}), "résumé")
             self.assertEqual(events.read("pc-stream")["text"], "résumé")
         for message, code, error in (("KESTIR_INVALID_FOLDER", 1, "folder"), ("KESTIR_MISSING_CLI", 1, "Install"),
-                                    ("KESTIR_LINK_LOST", 1, "SSH"), ("KESTIR_DEADLINE", 1, "time limit"),
+                                    ("KESTIR_LINK_LOST", 1, "SSH"),
                                     ("KESTIR_LAUNCH_FAILED", 1, "could not start"),
                                     ("not public", 255, "SSH"), ("not public", 1, "without a final reply")):
             cmd = [sys.executable, "-B", "-c", f"print({message!r});raise SystemExit({code})"]
@@ -215,16 +215,21 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
     def test_windows_run_limits(self):
         # A CLI event at minute 20 must allow another 20 minutes of work.
         # Noise and transport heartbeats do not count as provider activity.
+        # Steady output keeps a run alive well past the former 2 h total limit.
         answer = b'{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'
+        steady = b'{"type":"turn.started"}\n' * 8 + answer
         for data, end, reason in ((answer, 40, None), (b'{"noise":1}\n', 30, "idle"),
-                                  (answer, 50, "idle"), (answer, 120, "deadline")):
+                                  (answer, 50, "idle"), (steady, 200, None), (steady, 210, "idle")):
             with self.subTest(end=end), patch("pc.subprocess.Popen") as popen, \
-                    patch("pc._query") as signal, patch("providers.time") as clock, patch("pc.time", clock):
+                    patch("pc._query") as signal, patch("providers.time") as clock:
                 clock.monotonic.return_value = 0
                 output = io.BytesIO(data)
+                lines = iter(range(1, 100))
                 def read(limit):
-                    clock.monotonic.return_value = 20 * 60
-                    return output.readline(limit)
+                    line = output.readline(limit)
+                    if line:
+                        clock.monotonic.return_value = next(lines) * 20 * 60
+                    return line
                 def wait(timeout):
                     clock.monotonic.return_value = end * 60
                     proc.wait.side_effect = None
@@ -344,7 +349,7 @@ $result.hasBash=[IO.File]::Exists($env:CLAUDE_CODE_GIT_BASH_PATH)
             self.assertIn("$now - $last -ge 5", script)
         header = dict(provider="probe", workspace=path, args=subprocess.list2cmdline(["-e", js]))
         payload = b"\n".join((json.dumps(header).encode("ascii"), base64.b64encode("A café menu\n".encode()), b"", b"END\n"))
-        with patch.object(pc, "_RUN", script), patch.object(providers, "LOCAL_TIMEOUT", 12):
+        with patch.object(pc, "_RUN", script):
             return pc._invoke(payload, cancel or threading.Event(), {})
 
     def test_watchdog(self):

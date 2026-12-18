@@ -319,14 +319,6 @@ class WindowsProcessTest(unittest.TestCase):
         self.assertEqual("idle", caught.exception.reason)
         self.assert_tree_ended(self.pids())
 
-    def test_deadline_ends_descendants(self):
-        self.mode = "progress"
-        self.enterContext(patch.object(providers, "LOCAL_TIMEOUT", 2))
-        with self.assertRaises(providers.ProviderError) as caught:
-            self.run_codex(threading.Event())
-        self.assertEqual("deadline", caught.exception.reason)
-        self.assert_tree_ended(self.pids())
-
 
 @unittest.skipUnless(WINDOWS, "real Windows file system")
 class WindowsFileSystemTest(unittest.TestCase):

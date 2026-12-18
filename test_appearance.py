@@ -188,6 +188,7 @@ class Appearance(unittest.TestCase):
             expect(q("#permission-menu")).to_be_hidden()
             expect(q("#permission")).to_have_value("read-only")
             q("#toggle-search").click()
+            q('#footer-settings').click()
             q("#show-activity").click()
             p.evaluate("window.kestir.escape()")
             expect(q("#extra-panel")).to_be_hidden()

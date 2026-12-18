@@ -119,14 +119,14 @@ def run(request):
             return FAILED
         process = subprocess.Popen(args, stdin=prompt, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         try:
-            deadline = time.monotonic() + 7200
+            # No total time limit: only a missing heartbeat, EOF or a signal ends the run.
             last = time.monotonic()
             while process.poll() is None:
                 if select.select([0], [], [], .2)[0]:
                     if not os.read(0, 4096):
                         return FAILED
                     last = time.monotonic()
-                if time.monotonic() >= deadline or time.monotonic() - last > 30:
+                if time.monotonic() - last > 30:
                     return TIMEOUT
             return FAILED if process.returncode else 0
         finally:

@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 import tempfile
 import threading
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -307,8 +306,16 @@ class Protocol(unittest.TestCase):
     def test_dead_stream_and_cancel_are_bounded(self):
         proc=SimpleNamespace(stdin=io.BytesIO(),stdout=io.BytesIO())
         with self.assertRaises(providers.ProviderError):
-            live_run.run(proc,"codex",("hello",None),self.opts,time.monotonic()+2,threading.Event())
+            live_run.run(proc,"codex",("hello",None),self.opts,threading.Event())
         cancel=threading.Event()
         cancel.set()
         with self.assertRaises(InterruptedError):
-            live_run.run(proc,"codex",("hello",None),self.opts,time.monotonic()+2,cancel)
+            live_run.run(proc,"codex",("hello",None),self.opts,cancel)
+
+    def test_no_total_limit_only_idle(self):
+        # Simulated clock: three hours after start with recent output is fine; 30 silent minutes are not.
+        with patch.object(providers.time,"monotonic",return_value=3*60*60):
+            providers._check_timeout(3*60*60-29*60,providers.LOCAL_IDLE_TIMEOUT)
+            with self.assertRaises(providers.ProviderError) as caught:
+                providers._check_timeout(3*60*60-providers.LOCAL_IDLE_TIMEOUT,providers.LOCAL_IDLE_TIMEOUT)
+        self.assertEqual("idle",caught.exception.reason)

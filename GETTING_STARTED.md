@@ -40,6 +40,12 @@ Edit the draft if you like. Press **Enter** or click the up arrow to send. **Shi
 
 Use **+** to attach a screenshot or create a document from a reply. Select an image to zoom, drag or view it full screen. Click outside the image to close it. **Escape** closes the current view one layer at a time and leaves in-app dictation running.
 
+### If you built the latest source
+
+In **Files**, expand a folder and select a file to preview it. **Open folder…** changes the project for your next message. Use **Git** to check the branch and changed files. Press **Escape** or select the arrow on the panel edge to close it.
+
+To try planning, type “Find the sections of the README that need clearer examples.” Choose **Create plan** to get a read-only proposal. Check the steps, workspace and permissions, then select **Run plan**. If **Edit plan** appears during a run, change the remaining steps and select **Send changes**. The assistant will receive the revision while it works.
+
 ## 5. Come back to your work
 
 | I want to… | What to do |

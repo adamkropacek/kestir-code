@@ -143,7 +143,7 @@ class BrowserTest(unittest.TestCase):
             if (node.offsetWidth && node.scrollWidth>node.clientWidth+2)
               bad.push(id+' overflow '+node.scrollWidth+' / '+node.clientWidth);
           }
-          for (const id of ['send','message','stop','provider','model','speed','effort','permission','open-sidebar','quick-new','branch','cancel-next']) {
+          for (const id of ['send','message','stop','provider','model','speed','effort','permission','open-sidebar','quick-new','branch','edit-chat','cancel-next']) {
             const node = document.getElementById(id);
             if (!node.getClientRects().length) continue;
             const r = node.getBoundingClientRect();
@@ -160,6 +160,77 @@ class BrowserTest(unittest.TestCase):
     @staticmethod
     def snap(page, name):
         page.screenshot(path=QA / f"{name}.png", animations="disabled")
+
+    def conversation_settings(self, engine):
+        with self.site(engine, 1280, 800) as (page, _):
+            q = page.locator
+            expect(q("#header-more, #header-activity")).to_have_count(0)
+            expect(q("#edit-chat")).to_be_hidden()
+            expect(q("#branch")).to_be_hidden()
+            q("#message").fill(QUESTION)
+            q("#send").click()
+            expect(q("#thread .reply")).to_have_count(1)
+            edit = page.get_by_role("button", name="Edit conversation", exact=True)
+            edit.press("Enter")
+            expect(page.get_by_role("dialog", name="Edit conversation")).to_be_visible()
+            expect(q("#extra-panel")).to_be_hidden()
+            expect(q("#edit-title")).to_be_focused()
+            expect(q("#clear-color")).to_have_attribute("aria-pressed", "true")
+            q('#swatches [aria-label="Blue"]').press("Space")
+            expect(q("#color-name")).to_have_text("Blue")
+            expect(q("#clear-color")).to_have_attribute("aria-pressed", "false")
+            page.keyboard.press("Escape")
+            expect(edit).to_be_focused()
+            edit.click()
+            expect(q("#color-name")).to_have_text("No color")
+            q("#edit-title").fill("Release checklist")
+            q("#edit-group").fill("Product")
+            q("#edit-color").fill("#38546a")
+            expect(q("#color-name")).to_have_text("#38546A")
+            q("#edit-save").click()
+            expect(q("#title")).to_have_text("Release checklist")
+            expect(q("#edit-dialog")).to_be_hidden()
+            self.snap(page, "conversation-header-" + engine.name)
+            edit.click()
+            expect(q("#edit-color")).to_have_value("#38546a")
+            expect(q("#custom-color.selected")).to_be_visible()
+            expect(q("#swatches [aria-pressed=true]")).to_have_count(0)
+            q('#swatches [aria-label="Green"]').click()
+            expect(q("#custom-color.selected")).to_have_count(0)
+            expect(q("#swatches [aria-pressed=true]")).to_have_count(1)
+            self.snap(page, "conversation-settings-" + engine.name)
+            q("#edit-save").click()
+            expect(q("#edit-dialog")).to_be_hidden()
+            page.set_viewport_size({"width": 320, "height": 640})
+            expect(q("#sidebar")).to_be_hidden()
+            self.guard_view(page)
+            edit.click()
+            expect(q("#color-name")).to_have_text("Green")
+            shapes = q("#swatches > *").evaluate_all("""els => els.map(el => {
+                const r=el.getBoundingClientRect();
+                return [r.width, r.height, r.top, getComputedStyle(el).borderRadius];
+            })""")
+            self.assertEqual(len(shapes), 7)
+            self.assertTrue(all(shape == shapes[0] for shape in shapes))
+            self.assertEqual(shapes[0][0], shapes[0][1])
+            self.assertEqual(shapes[0][3], "50%")
+            self.assertTrue(q("#edit-dialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+            q("#clear-color").click()
+            self.snap(page, "conversation-compact-" + engine.name)
+            q("#edit-save").click()
+            expect(q("#edit-dialog")).to_be_hidden()
+            edit.click()
+            expect(q("#clear-color")).to_have_attribute("aria-pressed", "true")
+            q("#edit-cancel").click()
+            q("#quick-new").click()
+            expect(q("#edit-chat")).to_be_hidden()
+            expect(q("#branch")).to_be_hidden()
+
+    def test_conversation_settings_chromium(self):
+        self.conversation_settings(self.playwright.chromium)
+
+    def test_conversation_settings_webkit(self):
+        self.conversation_settings(self.playwright.webkit)
 
     def test_desktop(self):
         with self.site(self.playwright.chromium, 1360, 850, lose_ack=True) as (page, server):

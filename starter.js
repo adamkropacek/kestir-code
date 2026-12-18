@@ -79,12 +79,14 @@ function show(view,title,description) {
   if (!guide.open) guide.showModal();
   guide.scrollTop=0;h.focus({preventScroll:true});
 }
-guide.addEventListener('close',()=>{
+// The native close event can arrive after flushDrafts() and an immediate
+// reload. Record the change of open state before the next browser task.
+new MutationObserver(()=>{
   if (guide.open) return;
   generation++;
   stopWatching();
   if (first) {app.savePreference({welcomeSeen:true});first=false}
-});
+}).observe(guide,{attributes:true,attributeFilter:['open']});
 function selectDefault(key) {
   defaultProvider=key;
   const d=drafts.get(null);

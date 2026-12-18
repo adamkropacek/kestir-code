@@ -524,7 +524,7 @@ REMOTE_LOGIN = (LOGIN.replace(b"Connect to your Mac", b"Remote Sessions")
 
 PHONE = META + """<style>
 #panel-entry,#extra-panel,#footer-settings,#footer-machine,#footer-analytics,
-#header-activity,#header-more,#header-agents,#usage,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
+#header-agents,#usage,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
 #dock .meta,#dock:has(#composer[hidden]) #queued,main:has(#composer[hidden]) :is(.cancel-turn,.recover-prompt),
 #main:has(#status.working) .turn[data-status=running] .queue-state,
 #dock:has(#composer:not([hidden])) #mobile-note{display:none!important}

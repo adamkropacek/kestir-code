@@ -15,7 +15,7 @@ import test_history_view
 import workspace
 
 GIT = next((item for item in workspace.GIT_BINARIES if os.access(item, os.X_OK)), None)
-TOP = ["Files", "Git", "Agents", "Activity"]
+TOP = ["Files", "Git", "Agents"]
 BOTTOM = ["Outline", "Review", "Terminal"]
 CANARY = "synthetic-command-canary"
 RECTS = """els => els.map(el => {
@@ -66,8 +66,8 @@ class Rail(unittest.TestCase):
                 self.assertEqual((item["height"], item["icon"], item["font"]), (58, [19, 19], "11px"), item)
                 self.assertAlmostEqual(item["gap"], 4, delta=.6)
                 self.assertLess(max(item["offsets"]), 1, item)
-            self.assertEqual([item["top"] for item in items[:4]], [63, 121, 179, 237])
-            self.assertEqual([item["bottom"] for item in items[4:]], [734, 792, 850])
+            self.assertEqual([item["top"] for item in items[:len(TOP)]], [63, 121, 179])
+            self.assertEqual([item["bottom"] for item in items[len(TOP):]], [734, 792, 850])
             page.evaluate("document.documentElement.dataset.theme='dark'")
             style = q("#extra-tools").evaluate("el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).borderLeft]")
             self.assertEqual(style[0], "rgb(16, 16, 16)")
@@ -357,20 +357,23 @@ class Rail(unittest.TestCase):
             q('[data-loop="drafts"] input').uncheck()
             expect(q("#loops-count")).to_have_text("3 Active")
             self.assertFalse(next(x for x in server.maintenance.status()["loops"] if x["id"] == "drafts")["enabled"])
-            for control, heading, text in (("footer-settings", "Settings", "Accent color"),
-                                           ("footer-analytics", "Analytics", "All conversations"),
-                                           ("header-activity", "Activity", "No recent activity"),
-                                           ("header-more", "More", "Analytics"),
+            for control, heading, text in (("footer-analytics", "Analytics", "All conversations"),
+                                           ("footer-settings", "Settings", "Accent color"),
+                                           ("show-more", "More", "Analytics"),
                                            ("footer-machine", "This Mac", "Running now")):
                 # Analytics occupies the workspace until the user returns to the chat.
-                if control=="header-activity":
+                if control=="footer-settings":
                     expect(q("#main")).to_be_hidden()
                     q("#close-panel").click()
                 q("#" + control).click()
                 expect(q("#panel-heading")).to_have_text(heading)
                 expect(q("#panel-content")).to_contain_text(text)
                 expect(q("#" + control)).to_have_attribute("aria-pressed", "true")
-                expect(q("[id^=footer-][aria-pressed=true], [id^=header-][aria-pressed=true]")).to_have_count(1)
+                expect(q("[id^=footer-][aria-pressed=true], #extra-nav [aria-pressed=true]")).to_have_count(1)
+                if control=="footer-settings":
+                    q("#panel-content #show-activity").click()
+                    expect(q("#panel-heading")).to_have_text("Activity")
+                    expect(q("#panel-content")).to_contain_text("No recent activity")
             q("[data-workspace=second]").click()
             expect(q("[data-workspace=second]")).to_have_attribute("aria-pressed", "true")
             expect(q("#workspace")).to_have_value("second")
@@ -436,7 +439,7 @@ class Rail(unittest.TestCase):
             phone.route("https://phone.test/**", local)
             phone.goto("https://phone.test/")
             for name in ("extra-tools", "panel-entry", "extra-nav", "footer-settings", "footer-machine", "footer-analytics",
-                         "header-activity", "header-more", "header-agents"):
+                         "edit-chat", "branch", "header-agents"):
                 expect(phone.locator("#" + name)).to_be_hidden()
 
 

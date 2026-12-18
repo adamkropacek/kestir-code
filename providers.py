@@ -27,7 +27,6 @@ else:
     _HOST = "this Mac"
 PROVIDER_ROOT = WORKSPACE.parent / "Providers"
 LOCAL_IDLE_TIMEOUT = 30 * 60
-LOCAL_TIMEOUT = 2 * 60 * 60
 INITIAL_EFFORT = "medium"
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh")
 
@@ -38,8 +37,8 @@ class ProviderError(RuntimeError):
         "workspace": f"The workspace is unavailable. Choose an accessible folder on {_HOST}.",
         "missing": f"The selected CLI was not found on {_HOST}. Check its installation.",
         "launch": f"The selected CLI could not start on {_HOST}. Check its installation and permissions.",
+        "persistent": "Codex did not confirm Persistent mode. Check the CLI or use normal Send.",
         "idle": f"Timed out after {LOCAL_IDLE_TIMEOUT // 60} minutes without provider output. Check for file changes before retrying.",
-        "deadline": f"The run reached the {LOCAL_TIMEOUT // 60}-minute time limit. Check for file changes before retrying.",
         "output": "The provider returned an unreadable or oversized response. Check for file changes before retrying.",
         "empty": "The provider finished without a final reply. Check for file changes before retrying.",
         "failed": "The provider failed before completing the run. Check for file changes before retrying.",
@@ -76,15 +75,13 @@ def _failure_reason(record):
     return _ERROR_CODES.get(error) if isinstance(error, str) else None
 
 
-def _check_timeout(deadline, last_activity, idle_timeout):
-    now = time.monotonic()
-    if now >= deadline:
-        raise ProviderError("deadline")
-    if now - last_activity >= idle_timeout:
+def _check_timeout(last_activity, idle_timeout):
+    # Runs have no total time limit. Only output silence, Stop or a lost transport ends them.
+    if time.monotonic() - last_activity >= idle_timeout:
         raise ProviderError("idle")
 
 
-def _stream(process, payload, options, deadline, cancel, *, idle_timeout, heartbeat=None):
+def _stream(process, payload, options, cancel, *, idle_timeout, heartbeat=None):
     # Independent pipes prevent a large PNG from blocking progress notifications or Stop.
     done = threading.Event()
     lines = []
@@ -146,7 +143,7 @@ def _stream(process, payload, options, deadline, cancel, *, idle_timeout, heartb
     threading.Thread(target=read, daemon=True).start()
     try:
         while not cancel.is_set():
-            _check_timeout(deadline, last_activity, idle_timeout)
+            _check_timeout(last_activity, idle_timeout)
             if done.wait(.1):
                 if failure:
                     raise failure
@@ -154,7 +151,7 @@ def _stream(process, payload, options, deadline, cancel, *, idle_timeout, heartb
                     code = process.wait(timeout=.1)
                 except subprocess.TimeoutExpired:
                     continue
-                _check_timeout(deadline, last_activity, idle_timeout)
+                _check_timeout(last_activity, idle_timeout)
                 if code:
                     raise ProviderError("failed")
                 if not lines:
@@ -241,16 +238,15 @@ def _invoke(args, payload, cancel, cwd, options, *, provider=None):
         raise ProviderError("missing" if isinstance(exc, FileNotFoundError) else "launch") from None
     with child as process:
         last_activity = time.monotonic()
-        deadline = last_activity + LOCAL_TIMEOUT
         try:
             if options.get("live_input"):
                 import live_run
-                return live_run.run(process, provider, payload, options, deadline, cancel)
+                return live_run.run(process, provider, payload, options, cancel)
             if options.get("request_id"):
-                return _stream(process, payload, options, deadline, cancel, idle_timeout=LOCAL_IDLE_TIMEOUT)
+                return _stream(process, payload, options, cancel, idle_timeout=LOCAL_IDLE_TIMEOUT)
             received = 0
             while not cancel.is_set():
-                _check_timeout(deadline, last_activity, LOCAL_IDLE_TIMEOUT)
+                _check_timeout(last_activity, LOCAL_IDLE_TIMEOUT)
                 try:
                     output, _ = process.communicate(payload, timeout=.2)
                     if process.returncode:
@@ -357,6 +353,13 @@ def codex_pngs(name, image):
     return b",".join(base64.b64encode(data) for data in image_parts(image)) if name == "codex" else b""
 
 
+def persistent_run(name, options):
+    # Persistent is a per-run mode, independent of the chat's normal effort picker.
+    return (name == "codex" and options.get("workflow") == "run"
+            and options.get("machine") == "mac" and not WINDOWS
+            and options.get("model") == "gpt-6.3-astra")
+
+
 def provider_request(name, text, history, image, options):
     """All hosts get identical model options. Only the host resolves its own paths."""
     if name not in ("codex", "claude"):
@@ -375,6 +378,8 @@ def provider_request(name, text, history, image, options):
         raise ValueError("Invalid Codex model")
     images = image_parts(image)
     prompt = text.strip() or ("Describe the attached screenshots." if len(images) > 1 else "Describe the attached screenshot.")
+    if options.get("work_instructions") and not options.get("live_input"):
+        prompt = options["work_instructions"] + "\nUser message:\n" + prompt
     if history:
         transcript = [{"user": user, "assistant": reply} for user, reply in history]
         prompt = ("Previous messages in this chat as JSON:\n"
@@ -395,6 +400,8 @@ def provider_request(name, text, history, image, options):
             args.extend(["-c", "features.shell_tool=false", "-c", "features.unified_exec=false"])
         if permission != "bypass":
             args.extend(["-c", 'web_search="disabled"'])
+        if persistent_run(name, options):
+            effort = "persistent"
         args.extend(["-c", 'model_reasoning_effort="' + effort + '"'])
         if options.get("request_id"):
             args.append("--json")
@@ -482,6 +489,7 @@ def native_provider(name, text, history, image, cancel, *, options=None):
             args.extend(["--replay-user-messages", "--append-system-prompt",
                          "For multi-step work, keep a short task list updated with the available task tools. "
                          "When delegating, name each subagent after its topic in one or two words."])
+            args[-1] += "\n" + options.get("work_instructions", "")
         return _invoke([*_command(name), *args], payload, cancel, cwd, options, provider=name)
     args[:0] = _command(name)
     if name == "codex":

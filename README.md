@@ -33,6 +33,14 @@ The chart counts user messages once, including follow-ups. A single model run ca
 
 A hatched mark means a day has prompts but no reported token usage. A measured zero appears as **0**. Imported conversations and older runs can have missing measurements. The table shows **N/A** where no measurement exists. Totals reflect measured runs only. The context indicator shows the size of the current context, which can differ from cumulative usage.
 
+## From the latest source
+
+The ZIP downloads above contain 1.0.30. [Build from source](DEVELOPMENT.md) to try these changes before the next packaged release.
+
+- **Review a plan before acting.** Type a request, choose **Create plan** and read the proposed steps. Select **Run plan** to continue with the selected permissions. Use **Plan & run** when you want the assistant to proceed without a separate review.
+- **Browse the project.** Expand folders in **Files**, preview a file and inspect changes in **Git**. When you open a subfolder, Git can find the repository above it.
+- **Edit a conversation.** Use the three dots beside the chat title to change its name, group or color. Find **Activity** in **Settings**.
+
 ## In development
 
 - **More remote destinations.** Save and identify several server connections, verify each destination and keep workspaces separate. The current Mac build has one optional Windows destination and one optional Linux destination.

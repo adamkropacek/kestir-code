@@ -394,6 +394,8 @@ def route(server, method, path, body):
             if not row:
                 raise Problem(404, "Message not found.")
             data = events.read(rid, started=started)
+            if job and job.rid == rid and job.live and data.get("plan"):
+                data["can_edit_plan"] = True
             if data.get("label"):
                 labels, timings, details, by_request = events.activity_snapshot(
                     row["chat_id"], include_details=True, include_facts=True)

@@ -86,6 +86,15 @@ class Bridge(Base):
             self.view(self.home / f"d{i}")
         self.assertEqual(len(self.chat.views), 64)
 
+    def test_read_only_root_replaced_by_a_link_requires_another_click(self):
+        item = self.view(self.project)
+        self.project.rename(self.home / 'original')
+        self.project.symlink_to(self.home / 'work', target_is_directory=True)
+        for action in ('list', 'git', 'preview'):
+            with self.assertRaises(core.Problem):
+                extensions.route(type('S', (), {'chat': self.chat})(), 'POST', '/api/workspace',
+                                 {'workspace_id': item['workspace_id'], 'action': action, 'path': ''})
+
     def test_default_app_takes_documents_and_finder_takes_anything_visible(self):
         item = self.view(self.project)
         key = item["workspace_id"]
@@ -96,6 +105,60 @@ class Bridge(Base):
                              ("document", {"root": str(self.project), "path": path, "reveal": "1"}))
         for path in (".env", "../work", "nope"):
             self.assertIsNone(self.ask(workspace_id=key, path=path, action="reveal")[1])
+
+    def test_clicked_local_page_carries_the_identity_of_its_checked_file(self):
+        docs = self.project / "docs"
+        for name in ("café.html", "Archive.HTM"):
+            with self.subTest(name=name):
+                page = docs / name
+                page.write_text("<link rel=stylesheet href=a.css><img src=a.png><script src=a.js></script>",
+                                encoding="utf-8")
+                info = page.stat()
+                for target in (page, f"{page}:3", f"~/project/docs/{name}"):
+                    item = self.view(target)
+                    self.assertEqual((item["root"], item["path"], item["page"]), (str(docs), name, "1"))
+                    self.assertEqual((item["dev"], item["inode"]), (str(info.st_dev), str(info.st_ino)))
+        for name in ("alias.html", "notes.txt"):
+            alias = self.project / name
+            alias.symlink_to(docs / "café.html")
+            self.assertNotIn("page", self.view(alias))
+        folder = self.view(docs)["workspace_id"]
+        self.assertEqual(self.view("./café.html", folder)["page"], "1")
+        # Scripts, folders and other files keep the read-only preview. Hidden pages are not shown at all.
+        script = self.project / "run.html"
+        script.write_text("<p>x</p>")
+        script.chmod(0o755)
+        (self.project / "web.html").mkdir()
+        for target in (script, self.project / "web.html", self.project / "core.py", docs / "café plan.md", docs):
+            with self.subTest(target=target.name):
+                item = self.view(target)
+                self.assertIsNotNone(item)
+                self.assertFalse({"page", "dev", "inode"} & set(item))
+        (self.project / ".hidden.html").write_text("<p>x</p>")
+        self.assertIsNone(self.view(self.project / ".hidden.html"))
+        # Files keeps its own actions. A page is not opened in a browser from there.
+        key = self.view(docs / "café.html")["workspace_id"]
+        self.assertNotIn("page", self.ask(workspace_id=key, path="café.html")[1])
+        self.assertIsNone(self.ask(workspace_id=key, path="Archive.HTM")[1])
+
+
+class Native(unittest.TestCase):
+    """The Mac side opens a page in a browser only from the answer to a clicked link."""
+    def test_browser_opens_only_a_checked_page_after_a_clicked_link(self):
+        import re
+        source = (Path(__file__).resolve().parent / "macos/KestirLocal.swift").read_text(encoding="utf-8")
+        start = source.index('if line.hasPrefix("view "), let target = viewing {')
+        branch = source[start:source.index("\n        }\n", start)]
+        self.assertIn('item["page"] == "1"', branch)
+        self.assertIn('openChecked(item.filter { ["root", "path", "dev", "inode"].contains($0.key) }, types: ["html", "htm"]',
+                      branch)
+        self.assertIn("showView(item, target)", branch)
+        # One caller after the checked answer, the definition and its own fallback chain. No page message handler.
+        self.assertEqual(re.findall(r"[\w?.]*openPage\(", source), ["self.openPage(", "openPage(", "self?.openPage("])
+        self.assertNotIn('name: "openPage"', source)
+        self.assertIn('withBundleIdentifier: "com.google.Chrome"', source)
+        self.assertIn('(info[.systemFileNumber] as? NSNumber)?.stringValue == result["inode"]', source)
+        self.assertIn('let shown = item?.filter { !["page", "dev", "inode"].contains($0.key) }', source)
 
 
 class Panel(Base):
@@ -163,9 +226,12 @@ class Panel(Base):
         expect(panel.locator("[data-entry]")).to_have_count(2)
         expect(panel.get_by_role("button", name="Open in default app")).to_have_count(0)
         panel.locator("[data-entry=docs]").click()
-        expect(panel.locator(".file-heading strong")).to_have_text("docs")
-        panel.get_by_role("button", name="Back to folder").click()
-        expect(panel.locator(".file-heading strong")).to_have_text("project")
+        expect(panel.locator("[data-entry=docs]")).to_have_attribute("aria-expanded", "true")
+        expect(panel.locator("[data-entry='docs/café plan.md']")).to_be_visible()
+        expect(panel.locator("[data-entry='core.py']")).to_be_visible()
+        panel.locator("[data-entry=docs]").click()
+        expect(panel.locator("[data-entry='docs/café plan.md']")).to_be_hidden()
+        expect(panel.locator(".view-root strong")).to_have_text("project")
         panel.get_by_role("button", name="Back to chat folder").click()
         expect(panel.locator("[data-entry='report.md']")).to_be_visible()
         page_file = self.project / "page.html"

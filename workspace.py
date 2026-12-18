@@ -29,6 +29,7 @@ WITHHELD = "Hidden and sensitive items are not available."
 UNAVAILABLE = "Path is not available."
 UNSUPPORTED = "This file type cannot be previewed."
 GIT_FAILED = "Git could not read this repository."
+GIT_UNSUPPORTED = "This Git repository layout is not supported."
 
 DATALESS = 0x40000000  # macOS SF_DATALESS: reading the item would download it from the cloud.
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime"}
@@ -53,6 +54,7 @@ GIT_ENV = {
 GIT_CONFIG = {
     "core.fsmonitor": "false", "core.hooksPath": "/dev/null", "core.attributesFile": "/dev/null",
     "core.excludesFile": "/dev/null", "core.quotePath": "false", "core.bigFileThreshold": "8m",
+    "diff.orderFile": os.devnull, "core.untrackedCache": "false",
 }
 EMPTY_TREE = {40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
               64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"}
@@ -66,7 +68,7 @@ def get_workspace(root: Path, action: str, path: str = "") -> dict:
         raise ValueError("Choose a workspace folder first.")
     if not isinstance(path, str) or path.startswith("/"):
         raise ValueError(INVALID)
-    if action == "list":
+    if action in ("list", "git"):
         path = path.removesuffix("/")  # Git reports a new folder as "name/".
     parts = path.split("/") if path else []
     if len(path) > MAX_PATH or any(part in ("", ".", "..") or "\0" in part for part in parts):
@@ -295,8 +297,21 @@ def _signature(data):
 
 
 def _git(root, parts):
-    if parts:
-        raise ValueError(INVALID)
+    with _walk(root, parts, True, pin_root=True, same_device=True):
+        selected = root.joinpath(*parts)
+        device = selected.stat().st_dev
+        deadline = time.monotonic() + GIT_SECONDS
+        for repository in (selected, *selected.parents):
+            if repository.stat().st_dev != device:
+                break
+            # Stop at the first marker, including unsupported worktrees. Never
+            # fall back to a different project when a nested repository is unsafe.
+            if _check_repository(repository / ".git", deadline):
+                return _git_changes(root, repository, deadline)
+    raise ValueError("This folder is not a Git repository.")
+
+
+def _git_changes(root, repository, deadline):
     binaries = GIT_BINARIES
     if os.name == "nt":
         from windows import files
@@ -304,23 +319,49 @@ def _git(root, parts):
     binary = next((item for item in binaries if os.access(item, os.X_OK)), None)
     if binary is None:
         raise ValueError("Git is not available.")
-    _check_repository(root / ".git")
-    deadline, config = time.monotonic() + GIT_SECONDS, dict(GIT_CONFIG)
+    # Git's porcelain paths start at the repository, whereas the file browser
+    # starts at root. Keep both the pathspec and the process in their intersection.
+    view = repository if repository.is_relative_to(root) else root
+    scope = "/".join(view.relative_to(root).parts)
+    prefix = "/".join(view.relative_to(repository).parts)
+    if prefix and not _permitted(prefix):
+        raise ValueError(WITHHELD)
+    display = scope + "/" if scope else ""
+    git_dir = repository / ".git"
+    config = dict(GIT_CONFIG)
 
     def run(limit, *args):
-        return _run([binary, "--no-pager", f"--git-dir={root / '.git'}", f"--work-tree={root}", *args],
-                    root, config, limit, deadline)
+        return _run([binary, "--no-pager", f"--git-dir={git_dir}", f"--work-tree={repository}", *args],
+                    view, config, limit, deadline)
+
+    def relative(path):
+        if not prefix:
+            return path
+        if not path.startswith(prefix + "/"):
+            raise ValueError(GIT_FAILED)
+        return path[len(prefix) + 1:]
 
     # Status and diff would run a repository's clean filters on changed files. Reading config runs nothing.
-    names, overflow = run(256 * 1024, "config", "--list", "--name-only", "-z")
-    filters = {name.rpartition(".")[0] for name in os.fsdecode(names).split("\0") if name.startswith("filter.")}
-    if overflow or len(filters) > 100:
+    names = _git_config_names(binary, git_dir, view, deadline, run)
+    remote = any(name.startswith("remote.") and name.endswith((".url", ".pushurl")) for name in names)
+    filters = {name.rpartition(".")[0] for name in names if name.startswith("filter.")}
+    if len(filters) > 100:
         raise ValueError(GIT_FAILED)
     for name in filters:
         config |= {name + ".clean": "", name + ".smudge": "", name + ".process": "", name + ".required": "false"}
 
-    raw, overflow = run(MAX_STATUS, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal",
-                        "--ignored=no", "--ignore-submodules=all", "--no-renames", "--no-ahead-behind")
+    if prefix:
+        # macOS can spell the same directory with different Unicode forms or
+        # letter case. Use the spelling Git will emit, after checking identity.
+        raw_prefix, overflow = run(MAX_PATH * 4 + 2, "rev-parse", "--show-prefix")
+        prefix = os.fsdecode(raw_prefix).removesuffix("/\n")
+        if overflow or not _permitted(prefix) or not (repository / prefix).samefile(view):
+            raise ValueError(GIT_FAILED)
+
+    # With 'normal' an entirely untracked subtree appears as the view root itself.
+    untracked = "all" if prefix else "normal"
+    raw, overflow = run(MAX_STATUS, "status", "--porcelain=v2", "--branch", "-z", f"--untracked-files={untracked}",
+                        "--ignored=no", "--ignore-submodules=all", "--no-renames", "--no-ahead-behind", "--", ".")
     if overflow:
         raise ValueError("This repository has too many changes to display.")
     branch, base, changes, tracked, folders, omitted = "", "", [], [], set(), 0
@@ -331,20 +372,21 @@ def _git(root, parts):
             branch = value if key == "branch.head" else branch
             base = value if key == "branch.oid" else base
         elif kind == "?":
-            path = rest.removesuffix("/")
-            if _permitted(path) and _shown_path(root / path):
-                changes.append({"status": "??", "path": rest})
+            local = relative(rest)
+            path = local.removesuffix("/")
+            if _permitted(display + path) and _shown_path(view / path):
+                changes.append({"status": "??", "path": display + local})
             else:
                 omitted += 1
         elif kind in ("1", "u"):
             # XY, submodule, modes, hashes, path. An unmerged entry has one more mode and hash.
             fields = rest.split(" ", 7 if kind == "1" else 9)
-            modes, path = fields[2:5 if kind == "1" else 6], fields[-1]
+            modes, path = fields[2:5 if kind == "1" else 6], relative(fields[-1])
             if base == "(initial)":
                 base = EMPTY_TREE[len(fields[-2])]
             folders.update(path[:match.start()] for match in re.finditer("/", path))
-            if _permitted(path) and not {"120000", "160000"}.intersection(modes):  # Links and submodules.
-                changes.append({"status": fields[0], "path": path})
+            if _permitted(display + path) and not {"120000", "160000"}.intersection(modes):  # Links and submodules.
+                changes.append({"status": fields[0], "path": display + path})
                 tracked.append(path)
             else:
                 omitted += 1
@@ -357,17 +399,20 @@ def _git(root, parts):
     diff = b""
     if paths:
         diff, overflow = run(MAX_DIFF, "diff-index", "-p", "--no-ext-diff", "--no-textconv", "--no-renames",
-                             "--no-color", "--ignore-submodules=all", "--src-prefix=a/", "--dst-prefix=b/",
+                             "--no-color", "--ignore-submodules=all", "--relative",
+                             f"--src-prefix=a/{display}", f"--dst-prefix=b/{display}",
                              base, "--", *paths)
         if overflow:
             diff, truncated = diff[:diff.rfind(b"\n") + 1], True
-    return {"branch": branch.encode("utf-8", "surrogateescape").decode("utf-8", "replace"),
+    return {"repository": repository.name, "scope": scope, "scoped": bool(prefix), "remote": remote,
+            "branch": branch.encode("utf-8", "surrogateescape").decode("utf-8", "replace"),
             "changes": changes[:MAX_CHANGES], "diff": diff.decode("utf-8", "replace"),
             "truncated": truncated, "omitted": omitted}
 
 
 def _permitted(path):
-    return len(path) <= MAX_PATH and all(map(_allowed, path.split("/")))
+    return (len(path) <= MAX_PATH and (os.name != "nt" or not ("\\" in path or ":" in path))
+            and all(map(_allowed, path.split("/"))))
 
 
 def _shown_path(path):
@@ -377,20 +422,72 @@ def _shown_path(path):
         return False
 
 
-def _check_repository(folder):
+def _check_repository(folder, deadline):
     try:
         info = folder.lstat()
     except FileNotFoundError:
-        raise ValueError("This folder is not a Git repository.") from None
+        return False
     # Linked worktrees, shared objects and links would make Git read outside the chosen folder.
     supported = stat.S_ISDIR(info.st_mode) and (
         not info.st_file_attributes & 0x400 if os.name == "nt" else info.st_uid == os.getuid())
-    if supported:
-        with os.scandir(folder) as scan:
-            supported = not any(entry.is_symlink() or entry.name == "commondir" or
-                                (os.name == "nt" and entry.stat(follow_symlinks=False).st_file_attributes & 0x400) for entry in scan)
-    if not supported or os.path.lexists(folder / "objects/info/alternates"):
-        raise ValueError("This Git repository layout is not supported.")
+    if not supported or os.path.lexists(folder / "commondir"):
+        raise ValueError(GIT_UNSUPPORTED)
+    pending = [folder]
+    while pending:
+        parent = pending.pop()
+        with os.scandir(parent) as scan:
+            for entry in scan:
+                if time.monotonic() > deadline:
+                    raise ValueError("Git took too long to respond.")
+                if (entry.is_symlink() or
+                        os.name == "nt" and entry.stat(follow_symlinks=False).st_file_attributes & 0x400):
+                    raise ValueError(GIT_UNSUPPORTED)
+                # Git follows links nested inside its reference and object stores too.
+                store = parent != folder or entry.name.lower() in ("objects", "refs", "info", "reftable")
+                if store and entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+    if os.path.lexists(folder / "objects/info/alternates"):
+        raise ValueError(GIT_UNSUPPORTED)
+    return True
+
+
+def _git_config_names(binary, folder, view, deadline, run):
+    # Even "git config --no-includes" reads repository config during discovery.
+    # Disable discovery, inspect each file separately and only accept includes
+    # alongside .git/config. Never follow an arbitrary path supplied by a repo.
+    pending, checked = ["config"], set()
+    if os.path.lexists(folder / "config.worktree"):
+        pending.append("config.worktree")
+    while pending:
+        filename = pending.pop()
+        if filename in checked:
+            continue
+        if (len(checked) >= 12 or not filename or filename.startswith(("~", "%", "."))
+                or any(c in filename for c in "/\\:")):
+            raise ValueError(GIT_UNSUPPORTED)
+        checked.add(filename)
+        path = folder / filename
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 256 * 1024:
+            raise ValueError(GIT_FAILED)
+        command = [binary, "--no-pager", f"--git-dir={os.devnull}", "config", "--no-includes", "--file", str(path), "-z"]
+        keys, overflow = _run([*command, "--list", "--name-only"], view, GIT_CONFIG, 256 * 1024, deadline)
+        if overflow:
+            raise ValueError(GIT_FAILED)
+        keys = os.fsdecode(keys).split("\0")
+        if any(name == "include.path" or name.startswith("includeif.") and name.endswith(".path") for name in keys):
+            includes, overflow = _run([*command, "--get-regexp", r"^include(if\..*)?\.path$"],
+                                      view, GIT_CONFIG, 256 * 1024, deadline)
+            if overflow:
+                raise ValueError(GIT_FAILED)
+            pending.extend(item.partition("\n")[2] for item in os.fsdecode(includes).split("\0") if item)
+    if len(checked) == 1:
+        return keys
+    # Only the active conditional includes and enabled worktree config count.
+    keys, overflow = run(256 * 1024, "config", "--list", "--name-only", "-z")
+    if overflow:
+        raise ValueError(GIT_FAILED)
+    return os.fsdecode(keys).split("\0")
 
 
 def _run(command, root, config, limit, deadline):

@@ -7,6 +7,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import unicodedata
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -94,7 +95,7 @@ class FilesTest(WorkspaceTest):
         outside = str(self.outside / "note.txt")
         for path in ("../outside/note.txt", "a/../../outside/note.txt", outside, "/", "//", "a//b.txt", "./a", "a/.",
                      "..", "a/b.txt\0", "a" * 1025, None, 1, b"a"):
-            for action in ("list", "preview"):
+            for action in ("list", "preview", "git"):
                 with self.subTest(path=path, action=action):
                     self.assertEqual(self.refuse(action, path), workspace.INVALID)
         self.assertEqual(self.refuse("preview", "%2e%2e/outside/note.txt"), workspace.UNAVAILABLE)
@@ -187,9 +188,10 @@ class GitTest(WorkspaceTest):
             self.write(name.replace("_", "."), data)
         self.commit()
 
-    def view(self):
-        result = get_workspace(self.root, "git")
-        self.assertEqual(result.keys(), {"branch", "changes", "diff", "truncated", "omitted"})
+    def view(self, path="", root=None):
+        result = get_workspace(root or self.root, "git", path)
+        self.assertEqual(result.keys(), {"branch", "changes", "diff", "truncated", "omitted",
+                                         "repository", "scope", "scoped", "remote"})
         json.dumps(result, ensure_ascii=False).encode()
         self.assertNotIn(CANARY, str(result))
         return result
@@ -201,7 +203,8 @@ class GitTest(WorkspaceTest):
         self.write(".env", "old")
         self.write("app-token.txt", "old")
         self.start(a_txt="old\n", gone_txt="bye\n", same_txt="same\n")
-        self.assertEqual(self.view(), {"branch": "main", "changes": [], "diff": "", "truncated": False, "omitted": 0})
+        self.assertEqual(self.view(), {"branch": "main", "changes": [], "diff": "", "truncated": False, "omitted": 0,
+                                       "repository": "project", "scope": "", "scoped": False, "remote": False})
         self.write("a.txt", "new\n")
         (self.root / "gone.txt").unlink()
         self.write("složka/new.txt", "added\n")
@@ -312,10 +315,114 @@ class GitTest(WorkspaceTest):
         self.assertEqual(self.changes(self.view()), {"a.txt": ".M"})
         self.assertEqual(snapshot(), before)
 
-    def test_only_a_repository_inside_the_root(self):
+    def test_git_in_project_selected_from_a_larger_workspace(self):
+        self.write("src/app.txt", "old\n")
+        self.start()
+        self.git("remote", "add", "origin", f"https://{CANARY}@example.invalid/private/repo.git")
+        self.write("src/app.txt", "new\n")
+        self.write("docs/new.txt")
+        self.write("outside.txt", "also in project\n")
+        result = self.view("project/src", self.base)
+        self.assertEqual((result["repository"], result["scope"], result["scoped"], result["remote"]),
+                         ("project", "project", False, True))
+        self.assertEqual(self.changes(result), {"project/src/app.txt": ".M", "project/docs/": "??",
+                                                "project/outside.txt": "??"})
+        self.assertIn("diff --git a/project/src/app.txt b/project/src/app.txt", result["diff"])
+        self.assertEqual(get_workspace(self.base, "preview", "project/src/app.txt")["content"], "new\n")
+        self.assertEqual(self.view("project/src/", self.base), result)
+        self.assertEqual(self.view("src"), self.view())
+
+    def test_scoped_parent_repository(self):
+        self.write("outer/site [a]/src/app.txt", "old\n")
+        self.write("outer/site [a]/gone.txt", "removed\n")
+        self.write("outer/site [a]/.env", "hidden\n")
+        self.write("outer/site a/bad.txt", "sibling\n")
+        self.write("outer/site [a]-old/bad.txt", "sibling\n")
+        self.start(unrelated_txt="old\n")
+        self.write("outer/site [a]/src/app.txt", "new\n")
+        self.write("outer/site [a]/.env", CANARY)
+        self.write("outer/site a/bad.txt", CANARY)
+        self.write("outer/site [a]-old/bad.txt", CANARY)
+        self.write("unrelated.txt", CANARY)
+        self.git("mv", "outer/site [a]/gone.txt", "outside.txt")
+        self.write("outer/site [a]/extra.txt", "untracked")
+        result = self.view("src", self.root / "outer/site [a]")
+        self.assertEqual((result["repository"], result["scope"], result["scoped"], result["remote"]),
+                         ("project", "", True, False))
+        self.assertEqual(self.changes(result), {"src/app.txt": ".M", "gone.txt": "D.", "extra.txt": "??"})
+        self.assertEqual(result["omitted"], 1)
+        self.assertIn("diff --git a/src/app.txt b/src/app.txt", result["diff"])
+        self.assertIn("-removed", result["diff"])
+        for forbidden in ("outside.txt", "outer/", "unrelated.txt", "bad.txt", ".env"):
+            self.assertNotIn(forbidden, str(result))
+
+    def test_scoped_new_subtree_and_unborn_repository(self):
+        self.git("init", "-q", "-b", "start")
+        self.write("outside.txt", CANARY)
+        self.write("sub/deep/new.txt", "added\n")
+        self.git("add", "outside.txt")
+        result = self.view(root=self.root / "sub")
+        self.assertEqual(self.changes(result), {"deep/new.txt": "??"})
+        self.assertFalse(result["diff"])
+        self.git("add", "sub")
+        result = self.view(root=self.root / "sub")
+        self.assertEqual(self.changes(result), {"deep/new.txt": "A."})
+        self.assertIn("+added", result["diff"])
+
+    def test_scoped_unicode_folder_uses_the_filesystem_spelling(self):
+        self.write("příklady/česky.txt", "old\n")
+        self.start()
+        self.write("příklady/česky.txt", "new\n")
+        for folder in ("příklady", "PŘÍKLADY", unicodedata.normalize("NFD", "příklady")):
+            path = self.root / folder
+            if path.is_dir():
+                result = self.view(root=path)
+                self.assertEqual(self.changes(result), {"česky.txt": ".M"})
+                self.assertIn("diff --git a/česky.txt b/česky.txt", result["diff"])
+
+    def test_nested_repository_takes_precedence_and_unsafe_markers_stop_search(self):
+        self.start(top_txt="old\n")
+        self.write("top.txt", CANARY)
+        self.write("nested/src/new.txt")
+        self.git("init", "-q", "-b", "nested-main", root=self.root / "nested")
+        result = self.view("nested/src")
+        self.assertEqual((result["repository"], result["branch"], result["scope"]), ("nested", "nested-main", "nested"))
+        self.assertEqual(self.changes(result), {"nested/src/": "??"})
+        (self.root / "nested/src/.git").symlink_to(self.root / ".git")
+        self.assertIn("not supported", self.refuse("git", "nested/src"))
+        (self.root / "linked").symlink_to(self.outside)
+        self.assertEqual(self.refuse("git", "linked"), workspace.UNAVAILABLE)
+        self.assertEqual(self.refuse("git", "top.txt"), workspace.UNAVAILABLE)
+        self.assertEqual(self.refuse("git", ".git"), workspace.WITHHELD)
+
+    def test_git_config_cannot_include_external_file(self):
+        self.start()
+        self.write("sub/file.txt", "file\n")
+        included = self.root / ".git/extra"
+        self.git("config", "include.path", "extra")
+        self.git("config", "--file", str(included), "include.path", str(self.outside / "note.txt"))
+        self.assertIn("not supported", self.refuse("git", root=self.root / "sub"))
+
+    def test_inactive_conditional_include_does_not_count_as_remote(self):
+        self.start()
+        self.git("config", "--file", str(self.root / ".git/extra"), "remote.example.url", CANARY)
+        self.git("config", "includeIf.onbranch:other.path", "extra")
+        self.assertFalse(self.view()["remote"])
+
+    def test_nested_links_to_external_git_metadata_are_unsupported(self):
+        self.start()
+        self.write("sub/file.txt", "file\n")
+        for parent in ("objects", "refs/heads", "info"):
+            with self.subTest(parent):
+                link = self.root / ".git" / parent / "external"
+                link.symlink_to(self.outside)
+                self.assertIn("not supported", self.refuse("git", root=self.root / "sub"))
+                link.unlink()
+
+    def test_unsupported_repository_layouts(self):
         self.start(a_txt="old\n")
         self.write("sub/b.txt")
-        self.assertIn("not a Git repository", self.refuse("git", root=self.root / "sub"))
+        self.assertIn("not a Git repository", self.refuse("git", root=self.outside))
         linked = self.base / "linked"
         self.git("worktree", "add", "-q", str(linked))
         self.assertIn("not supported", self.refuse("git", root=linked))

@@ -159,13 +159,23 @@ dialog p {line-height:1.55; color:var(--dim)}
 dialog label {display:block; font-size:13px; margin:0 0 14px; color:var(--dim)}
 dialog input:not([type=color]) {display:block; width:100%; padding:9px; background:var(--side); border-radius:7px; margin-top:5px; color:var(--ink)}
 dialog button {padding:8px 12px; font-size:13px; font-weight:500}
-dialog .buttons,.swatches {display:flex; align-items:center; gap:6px}
-dialog .buttons {justify-content:flex-end; margin-top:18px}
+dialog .buttons {display:flex; align-items:center; gap:6px; justify-content:flex-end; margin-top:18px}
 dialog .primary,dialog .primary:enabled:hover {background:var(--ink); color:var(--bg)}
 dialog .primary:disabled {opacity:.55}
-.swatches input {width:30px; height:26px; background:none; cursor:pointer}
-.swatches button[data-color] {width:21px; height:21px; padding:0; border-radius:100%}
-.swatches [aria-pressed=true] {outline:1.5px solid var(--dim); outline-offset:2px}
+#edit-dialog {--surface:light-dark(var(--bg),var(--side)); background:var(--surface)}
+#edit-title,#edit-group {font-size:14px; padding:10px 11px}
+:root[data-theme=dark] :is(#edit-title,#edit-group) {background:var(--bg); box-shadow:inset 0 0 0 1px var(--line)}
+#edit-save {min-width:66px}
+#edit-form .color-label {display:flex; justify-content:space-between; color:var(--dim); font-size:13px}
+#swatches {--size:clamp(26px,8vw,30px); display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin:11px 4px 20px}
+#swatches > * {width:var(--size); height:var(--size); border-radius:50%; padding:0; margin:0; flex:none}
+#swatches [aria-pressed=true],#custom-color.selected {box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ink)}
+#swatches button:focus-visible,#custom-color:has(:focus-visible) {outline:2px dashed var(--focus); outline-offset:5px}
+#clear-color {border:1.5px solid var(--dim); color:var(--dim)}
+#clear-color svg {width:100%; height:100%; stroke-width:1.5}
+#custom-color {position:relative; background:conic-gradient(#db6471,#ecb467,#67b997,#608ddd,#a780d1,#db6471)}
+#custom-color:not(.selected)::before {content:""; position:absolute; inset:6px; border-radius:50%; background:var(--surface)}
+#edit-color {position:absolute; inset:0; width:100%; height:100%; border-radius:50%; opacity:0; cursor:pointer}
 #attach {color:var(--dim)}
 #attach svg {width:20px; height:20px}
 .picker {position:relative; border-radius:7px; padding:0 6px; gap:6px; color:var(--dim)}
@@ -295,8 +305,8 @@ main,.brand,.foot,.meta,header,.section,.group,.tree-row,.tools,#usage {-webkit-
 #account-body .observed {margin:12px 0 0}
 #account-body time {font-weight:500}
 #account-body .remaining {white-space:nowrap}
-#edit-form .pin-option {display:flex; align-items:center; gap:8px; cursor:pointer}
-#edit-pin {width:15px; height:15px; margin:0; accent-color:var(--accent); cursor:pointer}
+#edit-form .pin-option {display:flex; align-items:center; gap:8px; color:var(--ink); cursor:pointer}
+#edit-pin {width:15px; height:15px; margin:0; padding:0; accent-color:var(--accent); cursor:pointer}
 .foot {gap:4px; padding-left:1px; border-top:1px solid var(--rail-line); padding-top:6px}
 .foot svg {width:18px; height:18px}
 #footer-machine {position:relative}
@@ -402,7 +412,7 @@ main:not(.home) #messages {
   #context-usage::before {display:none}
 }
 @container (max-width:500px) {
-  #header-activity,#header-more,header #header-agents {display:none}
+  header #header-agents {display:none}
   .heading-copy strong {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere; line-height:16px}
 }
 @container (max-width:540px) {
@@ -518,7 +528,7 @@ main:not(.home) #messages {
 #chat-action-dialog[data-action=delete] #chat-action-confirm {background:var(--error); color:var(--bg)}
 #chat-action-dialog[data-action=delete] #chat-action-caption {overflow-wrap:anywhere}
 .tree-row[data-child] {--indent:14px}
-#composer-state:has(#status:empty):has(#context-usage:empty):has(#composer-usage[hidden]) {display:none}
+#composer-state:has(#plan-actions[hidden]):has(#status:empty):has(#context-usage:empty):has(#composer-usage[hidden]) {display:none}
 #composer-usage {font-size:12px; color:var(--dim); padding:3px 4px; white-space:nowrap; border-radius:5px}
 #composer-usage:hover {color:var(--ink)}
 :root {--divider:#d8d8d8; --panel-bg:var(--bg); --line:#eaeaea; --selection:#f3f3f3; --dim:#636363; --mac-mark:#725987; --pc-mark:#367450; --cloud-mark:#456e9a}
@@ -622,7 +632,7 @@ main:not(.home) #messages {
   .byline:has(.turn-model) .turn-duration::before {display:none}
   #status.working {white-space:normal; text-wrap:balance; line-height:16px; overflow-wrap:anywhere}
 }
-@container (max-width:570px) {#composer-usage {display:none} #composer-state:has(#status:empty):has(#context-usage:empty) {display:none}}
+@container (max-width:570px) {#composer-usage {display:none} #composer-state:has(#plan-actions[hidden]):has(#status:empty):has(#context-usage:empty) {display:none}}
 @container (max-width:440px) {.user {padding:9px 13px} .turn-error {font-size:13px}}
 #composer-state {min-height:25px}
 #permission {max-width:100%}
@@ -704,6 +714,27 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
 .reply-actions button svg {width:15px; height:15px}
 .reply-actions button:hover {color:var(--ink)}
 .reply-actions .branch-here {opacity:1; margin:0; width:auto}
+#composer-state:has(#plan-actions:not([hidden])) {display:flex; flex-wrap:wrap; row-gap:3px}
+.plan-heading {display:flex; justify-content:space-between; align-items:center; font-size:12px; margin:0 0 4px; font-weight:550}
+.plan-heading button {padding:4px 7px; color:var(--ink); font-weight:500; gap:5px}
+.plan-heading svg {width:13px; height:13px}
+#edit-plan {width:min(510px,calc(100vw - 32px))}
+#plan-steps {display:block; width:100%; margin-top:10px; padding:11px; border:1px solid var(--line); border-radius:8px;
+  resize:vertical; background:var(--soft); color:var(--ink); font:inherit; font-size:15px; line-height:1.55}
+#plan-error {color:var(--error); font-size:13px}
+#plan-actions {display:flex; flex-wrap:wrap; gap:8px; padding-block:2px}
+#plan-actions button,.reply-actions .run-proposal {font-size:13px; white-space:nowrap; border-radius:7px; padding:0 8px; height:30px}
+#plan-actions button:hover {background:var(--hover); color:var(--ink)}
+#plan-actions button {color:var(--ink); border:1px solid var(--line); font-weight:500; gap:5px; background:var(--soft)}
+#plan-only svg {width:14px; height:14px}
+.plan-mode {font-size:11px; font-weight:400; border-left:1px solid currentColor; padding-left:7px; margin-left:2px; opacity:.76}
+.reply-actions:has(.run-proposal) {flex-wrap:wrap}
+#plan-run svg {width:14px; height:14px; fill:currentColor; stroke:none}
+#plan-actions button:disabled,.reply-actions .run-proposal:disabled {opacity:.55}
+.reply-actions .run-proposal {background:var(--ink); color:var(--bg); padding-inline:13px; margin-left:5px}
+.reply-actions .run-proposal:hover {color:var(--bg); opacity:.85}
+.turn:not(:last-child) .run-proposal {display:none}
+@container (max-width:570px) {#composer-state:has(#plan-actions:not([hidden])) #context-usage {margin-left:auto}}
 @container(max-width:540px) {
   .tool-list .tool-line {gap:5px 7px}
   .tool-target {max-width:45cqw}
@@ -789,10 +820,8 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="2" width="13" height="20" rx="3"/><path d="M10.5 18.5h3M10 5h4"/></svg>
     </button>
     <button class="icon" id="header-agents" title="Open agent tree" aria-label="Open agent tree"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M12 7v5M5 17v-2a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v2"/></svg></button>
-    <button id="header-activity" class="icon" aria-label="Show activity" title="Activity"><svg viewBox="0 0 24 24"><path d="M2 12h5l2-5 3 12 3-14 2 7h5"/></svg></button>
-    <button id="header-more" class="icon" aria-label="More options" title="More"><svg viewBox="0 0 24 24"><path stroke-width="3" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
-    <button id="edit-chat" class="icon" title="Conversation details" aria-label="Edit conversation"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M11 11h1v5h1m-1-9v.5"/></svg></button>
-    <button id="branch" title="Branch conversation" aria-label="Branch conversation"><svg><use href="#fork"/></svg></button>
+    <button id="edit-chat" class="icon" title="Edit conversation" aria-label="Edit conversation" aria-haspopup="dialog" aria-controls="edit-dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.1m6.9 0h.1m6.9 0h.1"/></svg></button>
+    <button id="branch" title="Branch into a new chat from the last completed reply" aria-label="Branch conversation"><svg><use href="#fork"/></svg></button>
     <button class="icon" id="quick-new" title="New chat" aria-label="New chat"><svg><use href="#plus"/></svg></button>
   </header>
   <div class="relations">
@@ -810,7 +839,10 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
       <button type="button" id="reload-drafts" hidden>Reload drafts</button>
     </div>
     <div id="queued" hidden><span id="queue-count"></span><span id="queue-preview" class="truncate"></span><button class="cancel-turn" id="cancel-next" title="Cancel next queued message">Cancel next</button></div>
-    <div id="composer-state"><span id="status" role="status"></span><button type="submit" form="composer" id="queue-separate" title="Send after the current run (Alt+Enter)" aria-label="Queue as a separate turn" hidden><svg viewBox="0 0 24 24"><path d="M3 5h16M3 11h10M3 17h8m7-3v8m-4-4h8"/></svg>Queue</button><button type="submit" form="composer" id="send-parallel" title="Send as an independent task without sharing this chat's history" aria-label="Send in a parallel sub-session" hidden><svg><use href="#fork"/></svg>Parallel</button><button id="composer-usage" type="button" hidden></button><span id="context-usage" aria-label="Context"></span></div>
+    <div id="composer-state"><div id="plan-actions" hidden>
+      <button id="plan-only" type="submit" form="composer" title="Draft a plan in read-only mode and wait"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 4l1.5 1.5 3-3M8 4h7M1 11l1.5 1.5 3-3M8 11h7"/></svg>Create plan</button>
+      <button id="plan-run" type="submit" form="composer"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3l8 5-8 5z"/></svg>Plan &amp; run<span class="plan-mode" hidden>Persistent</span></button>
+    </div><span id="status" role="status"></span><button type="submit" form="composer" id="queue-separate" title="Send after the current run (Alt+Enter)" aria-label="Queue as a separate turn" hidden><svg viewBox="0 0 24 24"><path d="M3 5h16M3 11h10M3 17h8m7-3v8m-4-4h8"/></svg>Queue</button><button type="submit" form="composer" id="send-parallel" title="Send as an independent task without sharing this chat's history" aria-label="Send in a parallel sub-session" hidden><svg><use href="#fork"/></svg>Parallel</button><button id="composer-usage" type="button" hidden></button><span id="context-usage" aria-label="Context"></span></div>
     <form id="composer">
       <div id="parallel-mode" hidden><svg><use href="#fork"/></svg>New sub-session · Separate history<button id="parallel-cancel" class="icon" type="button" aria-label="Cancel parallel mode" title="Cancel parallel mode"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
       <div id="attachment" role="list" aria-label="Attached screenshots" hidden></div>
@@ -860,6 +892,16 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
     <label><span id="path-label">Full path on Windows</span><input id="pc-path" required maxlength="480" autocomplete="off" placeholder="C:&#92;Projects&#92;Website"></label>
     <p id="pc-path-error" role="alert" hidden></p>
     <div class="buttons"><button type="button" id="pc-folder-cancel">Cancel</button><button class="primary">Use folder</button></div>
+  </form>
+</dialog>
+<dialog id="edit-plan" aria-labelledby="plan-heading">
+  <form id="plan-form">
+    <h2 id="plan-heading">Edit remaining steps</h2>
+    <label>One step per line. Completed work stays in the chat.
+      <textarea id="plan-steps" rows="6" required maxlength="12000"></textarea>
+    </label>
+    <p id="plan-error" role="alert" hidden></p>
+    <div class="buttons"><button type="button" id="cancel-plan">Cancel</button><button id="submit-plan" class="primary">Send changes</button></div>
   </form>
 </dialog>
 <dialog id="recover-target" aria-labelledby="recover-title">
@@ -916,8 +958,12 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
     <label>Name<input id="edit-title" required maxlength="140" autocomplete="off"></label>
     <label>Group<input id="edit-group" maxlength="80" autocomplete="off" placeholder="Ungrouped" list="known-groups"></label>
     <datalist id="known-groups"></datalist>
+    <div class="color-label"><span id="color-label">Color</span><output id="color-name"></output></div>
+    <div id="swatches" role="group" aria-labelledby="color-label">
+      <button id="clear-color" type="button" title="No color" aria-label="No color" data-color=""><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 20.5l17-17"/></svg></button>
+      <label id="custom-color" title="Custom color"><input id="edit-color" aria-label="Custom color" aria-describedby="color-name" type="color"></label>
+    </div>
     <label class="pin-option"><input id="edit-pin" type="checkbox">Pin conversation</label>
-    <div class="swatches" id="swatches"><input id="edit-color" aria-label="Custom color" type="color"><button id="clear-color" type="button">No color</button></div>
     <p id="edit-error" class="error" role="alert" hidden></p>
     <div class="buttons"><button type="button" id="edit-cancel">Cancel</button><button type="submit" class="primary" id="edit-save">Save</button></div>
   </form>
@@ -940,6 +986,15 @@ const labels = {running:'Running', queued:'Queued', sending:'Adding to current r
 const workingLabel = 'Working…';
 const modelName = value => value === 'claude' ? 'Claude' : 'Codex';
 const drafts = new Map();
+// Reference images never enter the database, draft storage or subsequent ordinary messages.
+// Keep at most three previews in this window. A reload requires explicit reattachment.
+const planImages = new Map();
+function planShots(d,proposal,settings) {
+  if (d.shots.length) return d.shots;
+  const entry=planImages.get(active);
+  return entry && entry.rid===proposal?.request_id && entry.provider===settings.provider &&
+    entry.machine===settings.machine ? entry.shots : [];
+}
 let currentNew = null;
 const newKey = key => key===null || key.startsWith('~new:');
 const slotFields = key => location.protocol!=='https:' && key?.startsWith('~new:') ? {draft_id:key.slice(5)} : {};
@@ -967,7 +1022,7 @@ let draftLoad = desktop ? 'loading' : '';
 const waitingForDraft = d => !!draftLoad && !d.key?.startsWith('~new:');
 const draftLocked = d => waitingForDraft(d) || !!d.unconfirmed;
 const settingsLocked = d => d.sending || draftLocked(d);
-const levels = {low:'Low', medium:'Medium', high:'High', xhigh:'Extra high', max:'Max', ultra:'Ultra', auto:'Auto'};
+const levels = {low:'Low', medium:'Medium', high:'High', xhigh:'Extra high', max:'Max', ultra:'Ultra', auto:'Auto', persistent:'Persistent'};
 const speeds = {standard:'Standard', fast:'Fast', ultrafast:'Ultrafast'};
 const speedHint = {standard:'Default speed',fast:'Faster responses, higher usage',ultrafast:'Fastest responses, higher usage'};
 const standardLevels = ['low','medium','high','xhigh'];
@@ -1004,7 +1059,7 @@ function modelLabel(id) {
     .map(list=>list?.find(m=>m.id===id)?.name).find(Boolean) || id;
 }
 function turnLabel(m) {
-  return [modelLabel(m.model),levels[m.effort],m.provider==='codex' && speeds[m.speed]].filter(Boolean).join(' · ');
+  return [modelLabel(m.model),m.workflow==='plan' ? 'Plan only' : m.persistent ? 'Persistent' : levels[m.effort],m.provider==='codex' && speeds[m.speed]].filter(Boolean).join(' · ');
 }
 function currentSettings(d=draftFor(active), known=knownChat()) {
   const settings = {machine:'mac',workspace_id:'default',pc_workspace:'default',server_workspace:'default',model:'',effort:'medium',
@@ -1851,6 +1906,7 @@ async function deleteChat(id) {
     if (parent) openChat(parent.id);
     else $('new-chat').click();
   }
+  planImages.delete(id);
   drafts.delete(id);
   try {sessionStorage.removeItem('kestir.draft.'+id)} catch {}
   renderList();
@@ -2513,13 +2569,63 @@ function agentClock(agent,status) {
   badge.append(dot,clock);
   return badge;
 }
-function showPlan(article,plan,description) {
+function editPlan(article,plan) {
+  const box=$('edit-plan'),field=$('plan-steps'),apply=$('submit-plan'),error=$('plan-error');
+  const cid=active, rid=article.dataset.requestId, engine=article.dataset.provider;
+  const initial=plan.filter(s=>s.status!=='completed').map(s=>s.text).join('\n');
+  const requestId=crypto.randomUUID();
+  error.hidden=true;
+  field.value=initial;
+  field.readOnly=false;
+  apply.disabled=true;
+  field.oninput=()=>{apply.disabled=!field.value.trim() || field.value.trim()===initial};
+  $('cancel-plan').onclick=()=>box.close();
+  $('plan-form').onsubmit=async e=>{
+    e.preventDefault();
+    if (apply.disabled) return;
+    apply.disabled=true;
+    const steps=field.value.split('\n').map(s=>s.trim()).filter(Boolean);
+    if (steps.length>40 || steps.some(s=>[...s].length>300)) {
+      error.textContent='Use up to 40 steps of 300 characters each.'; error.hidden=false;return;
+    }
+    field.readOnly=true;
+    const current=article.querySelector('.work-plan');
+    if (active!==cid || !article.isConnected || article.dataset.status!=='running' ||
+        JSON.stringify(current?.steps)!==JSON.stringify(plan)) {
+      error.textContent='The plan changed. Copy your edits and reopen the latest plan.';error.hidden=false;return;
+    }
+    const body={request_id:requestId,provider:engine,chat_id:cid,workflow:'revise',plan_from:rid,
+      text:'Revise the remaining plan steps and continue within the original scope.\n'+steps.map((s,i)=>(i+1)+'. '+s).join('\n')};
+    try {
+      try {await api('messages',body)}
+      catch(err) {if (err.status || !await receipt(requestId)) throw err}
+      if (box.open && field.readOnly) box.close();
+      if (active===cid) loadChat();
+    } catch (err) {
+      error.textContent=err.status ? err.message : 'Delivery uncertain. Check the chat before resending.';
+      error.hidden=false;
+    }
+  };
+  box.showModal();
+  field.focus();
+}
+function showPlan(article,plan,description,editable,revised) {
   const previous=article.querySelector('.work-plan');
   if (!plan?.length) {previous?.remove(); return}
-  const key=JSON.stringify([plan,description]);
+  const key=JSON.stringify([plan,description,editable,revised]);
   if (previous?.key===key) return;
   const card=node('section','work-plan'),list=node('ol');
   card.key=key;
+  card.steps=plan;
+  if (article.dataset.status==='running' && desktop && editable && plan.some(s=>s.status!=='completed')) {
+    const heading=node('div','plan-heading',revised?'Updated plan':'Current plan');
+    const edit=node('button','edit-plan');
+    edit.type='button';
+    edit.append(icon('pencil'),'Edit plan');
+    edit.onclick=()=>editPlan(article,plan);
+    heading.append(edit);
+    card.append(heading);
+  }
   if (description) card.append(node('p','',description));
   card.append(list);
   list.setAttribute('aria-label','Task progress');
@@ -2787,7 +2893,7 @@ function showActivity(turn,data,answering=false) {
   const running=turn.dataset.status==='running';
   showNotes(turn,data);
   showTools(turn,data.tools,data.tool_timings,data.tool_details,data.tool_facts,answering);
-  showPlan(turn,running ? runSteps(data) : data.plan,data.plan_description);
+  showPlan(turn,running ? runSteps(data) : data.plan,data.plan_description,data.can_edit_plan,data.plan_revised);
   const trace=turn.querySelector('.tool-steps');
   if (!trace) return;
   const notes=turn.querySelector('.run-notes'), plan=turn.querySelector('.work-plan');
@@ -2916,6 +3022,13 @@ function turnNode(provider, m) {
   }
   const actions=node('div','reply-actions');
   if (m.status==='done' && m.reply) {
+    if (desktop && m.can_run_plan) {
+      const start=node('button','run-proposal','Run plan');
+      start.append(node('span','plan-mode','Persistent'));
+      start.type='button';
+      start.onclick=()=>runProposal(m.request_id);
+      actions.append(start);
+    }
     const copy=node('button','copy-reply'), label=node('span','','Copy');
     copy.append(icon('copy-text'),label);
     copy.type='button';
@@ -3178,6 +3291,26 @@ function update() {
   const canBuffer=desktop && d.sending && d.inFlight && !d.shots.length;
   $('send').disabled = !!(input.readOnly || dictating?.id===active || d.checking || d.reading ||
     (d.sending ? !canBuffer : blockedServerBypass || settingsBlocked || (active && !chat)) || (!d.text.trim() && !d.shots.length));
+  const planningBlocked=!desktop || running || !!d.parallel || !!d.sending || input.readOnly ||
+    !!d.checking || !!d.reading || dictating?.id===active || blockedServerBypass || settingsBlocked || !!(active && !chat);
+  $('plan-actions').hidden=planningBlocked || (!d.text.trim() && !d.shots.length);
+  $('plan-only').disabled=$('plan-run').disabled=planningBlocked;
+  const persistent=!windowsLocal && selection.machine==='mac' && selection.provider==='codex' && selection.model==='gpt-6.3-astra';
+  const hint=persistent ? 'Persistent on GPT-6.3 Astra. May use more of your allowance.' : 'Uses the selected model and permissions.';
+  $('plan-run').title='Use your plan or make one, then carry it out. '+hint;
+  $('plan-run').querySelector('.plan-mode').hidden=!persistent;
+  const proposal=$('thread').querySelector('.turn:last-child .run-proposal');
+  if (proposal) {
+    const latest=chat?.messages.at(-1), count=latest?.image_count || 0;
+    const available=planShots(d,latest,selection).length;
+    const missing=count>0 && available<count;
+    const label=count+' image'+(count===1?'':'s');
+    proposal.firstChild.textContent=missing ? 'Reattach '+label : count ? 'Run plan with '+label : 'Run plan';
+    proposal.querySelector('.plan-mode').hidden=!persistent || missing;
+    proposal.disabled=planningBlocked || !!d.text || available>count;
+    proposal.title=d.text || available>count ? 'Clear your draft first or send it with Plan & run.' :
+      missing ? 'Add the reference images to continue.' : 'Carry out this plan. '+hint;
+  }
   d.hadContent=!!d.text.trim();
   const canJoin=desktop && running && selection.machine==='mac' &&
     (selection.provider==='claude' || selection.permission==='bypass') &&
@@ -3620,6 +3753,21 @@ function composeParallel(on=true) {
   input.focus();
 }
 $('parallel-cancel').onclick=()=>composeParallel(false);
+function runProposal(rid) {
+  const d=draftFor(active);
+  const latest=chat?.messages.at(-1);
+  if (!desktop || settingsLocked(d) || d.text || d.parallel || busy(chat?.status)
+      || latest?.request_id!==rid || $('plan-run').disabled) return;
+  const shots=planShots(d,latest,currentSettings()),count=latest.image_count || 0;
+  if (shots.length<count) { $('file').click(); return }
+  if (shots.length!==count) return;
+  d.shots=shots;
+  input.value='Carry out the previous plan within the scope of the original request and verify the result.';
+  changed();
+  // requestSubmit dispatches synchronously. Do not retain the plan ID on later drafts.
+  d.proposal=rid;
+  try { $('composer').requestSubmit($('plan-run')) } finally { delete d.proposal }
+}
 $('composer').onsubmit = async event => {
   event.preventDefault();
   if ($('send').disabled) return;
@@ -3630,7 +3778,7 @@ $('composer').onsubmit = async event => {
     // The first acknowledgement supplies the chat ID. Keep each Enter distinct,
     // with its own immutable ID and no inherited pictures or delivery override.
     if (draftSnapshot(id,d).held.length>224000) {d.error='Wait for delivery before sending more.';update();return}
-    const {draft_id,image,images,delivery,remote_enabled,...scope}=d.inFlight;
+    const {draft_id,image,images,delivery,remote_enabled,workflow,plan_from,...scope}=d.inFlight;
     (d.outbox ||= []).push({...scope,request_id:d.request,text:d.text,
       ...(event.submitter===$('queue-separate') && {delivery:'queue'})});
     d.text=input.value=''; d.request=null;
@@ -3641,6 +3789,8 @@ $('composer').onsubmit = async event => {
   d.error = '';
   d.provider = provider.value;
   const payload = {request_id:d.request, chat_id:id, ...slotFields(d.key), provider:d.provider, text:d.text,
+    ...(desktop && event.submitter===$('plan-only') && {workflow:'plan'}),
+    ...(desktop && event.submitter===$('plan-run') && {workflow:'run',...(d.proposal && {plan_from:d.proposal})}),
     ...(desktop && event.submitter===$('queue-separate') && {delivery:'queue'}),
     ...(desktop && id && (d.parallel || event.submitter===$('send-parallel')) && {delivery:'parallel'}),
     ...(desktop ? currentSettings() : chat?.phone_grant && remotes.has(chat.machine)
@@ -3679,6 +3829,12 @@ async function sendSnapshot(id,d,nav,payload,submittedShots) {
     }
     const pending=d.outbox || [];
     d.outbox=[];
+    planImages.delete(result.chat_id);
+    if (payload.workflow==='plan' && submittedShots.length) {
+      planImages.set(result.chat_id,{rid:payload.request_id,provider:payload.provider,
+        machine:payload.machine,shots:submittedShots});
+      if (planImages.size>3) planImages.delete(planImages.keys().next().value);
+    }
     finishDelivery(id,d,nav,result);
     if (pending.length) {
       // A parallel send acknowledges its child. Subsequent Enter still belongs to the parent.
@@ -3829,12 +3985,18 @@ function updateWorkspace(id) {
 }
 let editingId, editColor = '';
 function chooseColor(value) {
-  editColor = value;
-  $('edit-color').value = value || '#808080';
+  editColor = value.toLowerCase();
+  $('edit-color').value = editColor || '#808080';
+  let name = '';
   for (const swatch of $('swatches').querySelectorAll('[data-color]')) {
-    swatch.setAttribute('aria-pressed',String(swatch.dataset.color===value));
+    const selected = swatch.dataset.color===editColor;
+    swatch.setAttribute('aria-pressed',String(selected));
+    if (selected) name=swatch.title;
   }
-  $('clear-color').setAttribute('aria-pressed',String(!value));
+  const custom=$('custom-color');
+  custom.classList.toggle('selected',!name);
+  custom.style.background=name ? '' : editColor;
+  $('color-name').value=name || editColor.toUpperCase();
 }
 for (const [label,color] of Object.entries({Green:'#4e9072',Blue:'#527dc2',Purple:'#9771be',Orange:'#c77b36',Red:'#c15a62'})) {
   const swatch=node('button');
@@ -3843,7 +4005,7 @@ for (const [label,color] of Object.entries({Green:'#4e9072',Blue:'#527dc2',Purpl
   swatch.setAttribute('aria-label',label);
   swatch.dataset.color=swatch.style.backgroundColor=color;
   swatch.onclick=()=>chooseColor(color);
-  $('swatches').insertBefore(swatch,$('edit-color'));
+  $('swatches').insertBefore(swatch,$('custom-color'));
 }
 $('edit-color').oninput = () => chooseColor($('edit-color').value);
 $('clear-color').onclick = () => chooseColor('');

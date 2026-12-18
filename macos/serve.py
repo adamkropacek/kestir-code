@@ -24,6 +24,8 @@ else:
 DOCUMENTS = {"." + kind for kind in """
     csv doc docx gif heic html ics jpeg jpg json key log m4a m4v md mov mp3 mp4 numbers
     odp ods odt pages pdf png ppt pptx rtf sql tsv txt wav webp xls xlsx xml yaml yml""".split()}
+# A clicked local web page needs its own styles, images and scripts, so the app opens it in a browser.
+PAGES = {".html", ".htm"}
 
 
 def usage():
@@ -39,13 +41,13 @@ def usage():
         return {}
 
 
-def document(chat, command):
+def document(chat, command, kinds=DOCUMENTS):
     """Only registered, visible document paths. The native side rechecks file identity."""
     workspace_id, relative, reveal = command["workspace_id"], command["path"], command.get("action") == "reveal"
     if (not isinstance(workspace_id, str) or not workspace_id or not isinstance(relative, str)
             or not relative or len(relative) > 4096 or "\\" in relative or ":" in relative
             or any(ord(char) < 32 for char in relative)
-            or not reveal and Path(relative).suffix.lower() not in DOCUMENTS):
+            or not reveal and Path(relative).suffix.lower() not in kinds):
         return None
     parts = [] if reveal and relative == "." else relative.split("/")
     if any(not part or part.startswith(".") for part in parts):
@@ -77,7 +79,15 @@ def view(chat, command):
         path = Path(chat.workspace(command["workspace_id"], views=True)["path"]) / path
     if not path.exists():  # Agents often add a line number, as in core.py:42.
         path = Path(re.sub(r"(?::\d+){1,2}$", "", str(path)))
-    return chat.view(path)
+    item = chat.view(path)
+    # A symlink or a file with another suffix must not silently launch an HTML target.
+    if (path.suffix.lower() not in PAGES or not item["path"]
+            or Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]):
+        return item
+    checked = document(chat, {"workspace_id": item["workspace_id"], "path": item["path"]}, PAGES)
+    if not checked or (checked["root"], checked["path"]) != (item["root"], item["path"]):
+        return item
+    return {**item, "page": "1", "dev": checked["dev"], "inode": checked["inode"]}
 
 
 def handle_selection(chat, command):

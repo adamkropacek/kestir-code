@@ -52,6 +52,47 @@ def public_trace(rid):
         return {k: state[k] for k in ("notes", "plan", "plan_description") if state.get(k)}
 
 
+_STEP = re.compile(r"^[ \t]*[-*] \[([ xX>])\] (.+)$", re.MULTILINE)
+
+
+def _checklist(text):
+    return [{"text": label, "status": {" ": "pending", ">": "in_progress"}.get(mark, "completed")}
+            for mark, label in _STEP.findall(text)]
+
+
+def plan_reply(options, reply):
+    """Some CLIs lack a separate commentary channel. Consume only a marked
+    progress prefix, never alter a checklist inside the user's deliverable."""
+    remaining = reply.lstrip()
+    latest = []
+    while remaining.startswith("<work_plan>"):
+        block, end, rest = remaining.partition("</work_plan>")
+        if not end or len(block) > 16000:
+            break
+        items = _checklist(block[len("<work_plan>"):].strip())
+        if not items:
+            break
+        latest = items
+        remaining = rest.lstrip()
+    if not latest and remaining.startswith(("- [", "* [")):
+        # Claude sometimes sends several successive snapshots as a text prefix.
+        # Require the in-progress marker, repetition and a separate final answer.
+        blocks = re.split(r"\n[ \t]*\n", remaining[:32000], maxsplit=42)
+        count = 0
+        for block in blocks:
+            if not all(_STEP.fullmatch(line) for line in block.splitlines()) or not block:
+                break
+            count += 1
+        if (len(remaining) <= 32000 and 1 < count < len(blocks)
+                and any("[>]" in block for block in blocks[:count])):
+            latest = _checklist(blocks[count-1])
+            remaining = "\n\n".join(blocks[count:]).lstrip()
+    if not latest or not remaining:
+        return reply
+    progress(options, {"type": "item.updated", "item": {"type": "todo_list", "items": latest}})
+    return remaining
+
+
 def _note(state, text, complete):
     if not isinstance(text, str):
         return
@@ -61,6 +102,14 @@ def _note(state, text, complete):
     note = (text or state.get("commentary", "")).strip()[:4000]
     state.pop("commentary", None)
     if note:
+        # Some Codex surfaces have no update_plan tool. Only accept an explicit
+        # public checklist, never reasoning, arbitrary tool arguments or a reply.
+        items = _checklist(note)
+        if items:
+            _update_plan(state, {"items": items}, codex=True)
+            note = _STEP.sub("", note).strip()
+            if not note:
+                return
         state["notes"] = [*state.get("notes", [])[-7:], note]
 
 
@@ -1361,8 +1410,15 @@ _PLAN_STATUS = {"completed": "completed", "complete": "completed", "done": "comp
                 "not_started": "pending", "notstarted": "pending"}
 
 
+def _replace_plan(state, steps):
+    old = state.get("plan") or []
+    if old and steps and [s["text"] for s in old] != [s["text"] for s in steps]:
+        state["plan_revised"] = True
+    state["plan"] = steps
+
+
 def _update_plan(state, data, *, codex=False):
-    state["plan"] = _plan(data.get("items" if codex else "todos"), codex=codex)
+    _replace_plan(state, _plan(data.get("items" if codex else "todos"), codex=codex))
     description = data.get("explanation") or data.get("description")
     state.pop("plan_description", None)
     if isinstance(description, str) and description.strip() and not _SENSITIVE.search(description):
@@ -1393,6 +1449,20 @@ def _meter(state, chat_id, model, data):
 
 
 def progress(options, event):
+    # The desktop lock may itself read events. Never call back under _LOCK.
+    _progress(options, event)
+    save = options.get("on_plan")
+    if save and isinstance(event, dict) and event.get("type") in (
+            "item.started", "item.updated", "item.completed", "assistant", "user", "commentary"):
+        with _LOCK:
+            state = _PROGRESS.get(options.get("request_id"), {})
+            if "plan" not in state:
+                return
+            snapshot = {k: state[k] for k in ("plan", "plan_description", "plan_revised") if k in state}
+        save(snapshot)
+
+
+def _progress(options, event):
     rid = options.get("request_id")
     if not rid or not isinstance(event, dict):
         return
@@ -1555,7 +1625,7 @@ def progress(options, event):
                             elif subject or old:
                                 tasks[tid] = {"content": subject or old.get("content"),
                                               "status": status or old.get("status", "pending")}
-                            state["plan"] = _plan(list(tasks.values()))
+                            _replace_plan(state, _plan(list(tasks.values())))
                         continue
                     found = _AGENTS.get((chat_id, rid, key)) if key else None
                     if found:

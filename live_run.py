@@ -86,7 +86,7 @@ class Codex:
         opts = self.options
         if key == 1:
             self.send({"method": "initialized"})
-            self.rpc("thread/start", {
+            params = {
                 "ephemeral": True, "cwd": opts["workspace"], "approvalPolicy": "never",
                 "sandbox": "danger-full-access", "model": opts.get("model") or None,
                 "developerInstructions": ("For multi-step work, use update_plan to show the user a short checklist "
@@ -95,13 +95,22 @@ class Codex:
                                           "Use underscores for task paths. Ask each for a concise public "
                                           "summary of its result without private paths or credentials."),
                 "serviceTier": providers.SPEED_TIERS.get(opts.get("speed")),
-                "config": {"hooks": {}, "features.hooks": False, "analytics.enabled": False}})
+                "config": {"hooks": {}, "features.hooks": False, "analytics.enabled": False}}
+            if providers.persistent_run("codex", opts):
+                params["config"]["model_reasoning_effort"] = "persistent"
+            params["developerInstructions"] += "\n" + opts.get("work_instructions", "")
+            self.rpc("thread/start", params)
         elif key == 2:
             self.thread = _require_id(value["thread"]["id"])
             self.model = value.get("model")
+            effort = providers.effective_effort(opts["effort"])
+            if providers.persistent_run("codex", opts):
+                if self.model != opts["model"] or value.get("reasoningEffort") != "persistent":
+                    raise providers.ProviderError("persistent")
+                effort = "persistent"
             self.rpc("turn/start", {"threadId": self.thread, "input": _input(*self.payload),
                                    "clientUserMessageId": opts["request_id"],
-                                   "effort": providers.effective_effort(opts["effort"]),
+                                   "effort": effort,
                                    "serviceTier": providers.SPEED_TIERS.get(opts.get("speed"))})
             self.payload = None
         else:
@@ -297,7 +306,7 @@ class Claude:
             return "\n\n".join(parts)
 
 
-def run(process, provider, payload, options, deadline, cancel):
+def run(process, provider, payload, options, cancel):
     """Read, write and accept follow-ups independently, including while a tool is blocked."""
     incoming, outgoing = queue.Queue(maxsize=32), queue.Queue()
     done = threading.Event()
@@ -350,7 +359,7 @@ def run(process, provider, payload, options, deadline, cancel):
     last, ended = time.monotonic(), None
     try:
         while not cancel.is_set():
-            providers._check_timeout(deadline, last, providers.LOCAL_IDLE_TIMEOUT)
+            providers._check_timeout(last, providers.LOCAL_IDLE_TIMEOUT)
             try:
                 msg = incoming.get(timeout=.07)
             except queue.Empty:

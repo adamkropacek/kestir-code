@@ -160,6 +160,7 @@ class Insights(unittest.TestCase):
             q=p.locator
             self.append_turns(server,0,45)
             p.evaluate('kestir.reload()')
+            q('#footer-settings').click()
             q('#show-activity').click()
             q('[data-kind=done]').last.click()
             expect(q('[data-request-id=turn-0]')).to_be_in_viewport()
@@ -167,7 +168,8 @@ class Insights(unittest.TestCase):
             q('#message').fill('Draft')
             q('#send').click(trial=True)
             p.set_viewport_size(dict(width=460,height=800))
-            q('#panel-menu').click()
+            q('#open-sidebar').click()
+            q('#footer-settings').click()
             q('#show-activity').click()
             q('#open-sidebar').click()
             expect(q('#extra-panel')).to_be_hidden()

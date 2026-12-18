@@ -241,9 +241,13 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let bytes = Data(line.dropFirst("view ".count).utf8)
             let item = try? JSONSerialization.jsonObject(with: bytes) as? [String: String]
             guard origin != nil, browser.url == origin, !quitting else { return }
-            browser.callAsyncJavaScript("window.kestirView?.(item, target)",
-                                        arguments: ["item": item.map { $0 as Any } ?? NSNull(), "target": target],
-                                        in: nil, in: .page, completionHandler: nil)
+            // Only the answer to this clicked link can open a page, and only the file checked here.
+            if let item, item["page"] == "1",
+               openChecked(item.filter { ["root", "path", "dev", "inode"].contains($0.key) }, types: ["html", "htm"],
+                           open: { self.openPage($0, in: self.pageBrowsers, item: item, target: target) }) {
+                return
+            }
+            showView(item, target)
             return
         }
         if opening && line.hasPrefix("document ") {
@@ -516,7 +520,39 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         try commands.fileHandleForWriting.write(contentsOf: command)
     }
 
-    private func openChecked(_ result: [String: String]?) -> Bool {
+    private func showView(_ item: [String: String]?, _ target: String) {
+        guard origin != nil, browser.url == origin, !quitting else { return }
+        let shown = item?.filter { !["page", "dev", "inode"].contains($0.key) }
+        browser.callAsyncJavaScript("window.kestirView?.(item, target)",
+                                    arguments: ["item": shown.map { $0 as Any } ?? NSNull(), "target": target],
+                                    in: nil, in: .page, completionHandler: nil)
+    }
+
+    // The sandboxed preview drops a page's styles, images and scripts. Chrome first, then the default browser.
+    private var pageBrowsers: [URL] {
+        let workspace = NSWorkspace.shared
+        let apps = [workspace.urlForApplication(withBundleIdentifier: "com.google.Chrome"),
+                    URL(string: "https://localhost/").flatMap { workspace.urlForApplication(toOpen: $0) }].compactMap { $0 }
+        return apps.first == apps.last ? Array(apps.prefix(1)) : apps
+    }
+
+    // If no browser takes the page, the clicked link falls back to the usual read-only preview.
+    private func openPage(_ page: URL, in browsers: [URL], item: [String: String], target: String) -> Bool {
+        guard let app = browsers.first else {
+            showView(item, target)
+            return true
+        }
+        NSWorkspace.shared.open([page], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard error != nil else { return }
+            Self.deliver { [weak self] in
+                _ = self?.openPage(page, in: Array(browsers.dropFirst()), item: item, target: target)
+            }
+        }
+        return true
+    }
+
+    private func openChecked(_ result: [String: String]?, types: [String]? = nil,
+                             open: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
         guard let result, let root = result["root"], root.hasPrefix("/"),
               let path = result["path"], !path.hasPrefix("/"), !path.contains(":"), !path.contains("\\"),
               server.isRunning, !quitting, window.isKeyWindow, browser.url == origin else { return false }
@@ -537,7 +573,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return true
         }
-        let types = ["csv", "doc", "docx", "gif", "heic", "html", "ics", "jpeg", "jpg", "json", "key", "log", "m4a",
+        let types = types ?? ["csv", "doc", "docx", "gif", "heic", "html", "ics", "jpeg", "jpg", "json", "key", "log", "m4a",
                      "m4v", "md", "mov", "mp3", "mp4", "numbers", "odp", "ods", "odt", "pages", "pdf", "png", "ppt",
                      "pptx", "rtf", "sql", "tsv", "txt", "wav", "webp", "xls", "xlsx", "xml", "yaml", "yml"]
         guard types.contains(url.pathExtension.lowercased()), url.resolvingSymlinksInPath().path == url.path,
@@ -546,7 +582,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
               let mode = info[.posixPermissions] as? NSNumber, mode.intValue & 0o111 == 0,
               (info[.systemNumber] as? NSNumber)?.stringValue == result["dev"],
               (info[.systemFileNumber] as? NSNumber)?.stringValue == result["inode"] else { return false }
-        return NSWorkspace.shared.open(url)
+        return open(url)
     }
 
     private func openWeb(_ target: String) -> Bool {

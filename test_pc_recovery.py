@@ -5,7 +5,6 @@ import re
 from pathlib import Path
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import patch, Mock
 
@@ -150,7 +149,7 @@ class Recovery(unittest.TestCase):
                 process = Mock(stdin=io.BytesIO(), stdout=io.BytesIO(json.dumps(raw).encode()))
                 process.wait.return_value = 1
                 with self.assertRaises(providers.ProviderError) as err:
-                    providers._stream(process, b"test", {}, time.monotonic()+3, threading.Event(), idle_timeout=1)
+                    providers._stream(process, b"test", {}, threading.Event(), idle_timeout=1)
                 self.assertEqual(err.exception.reason, reason)
                 self.assertNotIn("private", str(err.exception))
         with self.assertRaises(providers.ProviderError) as err:

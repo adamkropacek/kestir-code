@@ -82,9 +82,23 @@ class LocalRunTest(unittest.TestCase):
         else:
             self.kill.assert_called_once_with(self.proc.pid, signal.SIGTERM)
 
-    def test_absolute_limit_even_with_output(self):
-        self.delay_exit_until(providers.LOCAL_TIMEOUT)
-        self.check_error("deadline")
+    def test_no_total_limit_while_output_continues(self):
+        # Regression: a run with steady output must survive well past the former 2 h cap.
+        progress = b'{"type":"turn.started"}\n' * 12 + ANSWER
+        output = io.BytesIO(progress)
+        def read(limit):
+            line = output.readline(limit)
+            if line:
+                self.clock.return_value += 20 * 60
+            return line
+        self.proc.stdout = Mock(readline=read)
+        self.delay_exit_until(13 * 20 * 60 + 10 * 60)  # 4 h 30 min, 10 min after the last output
+        result = self.finish(self.chat.submit(self.request)["chat_id"])
+        self.assertEqual(("done", "ok"), (result["status"], result["reply"]))
+        self.assertGreater(self.clock.return_value, 2 * 60 * 60)
+        self.assertNotIn("deadline", providers.ProviderError.messages)
+        if not providers.WINDOWS:
+            self.kill.assert_not_called()
 
     def test_missing_cli(self):
         self.spawn.side_effect = FileNotFoundError("private")

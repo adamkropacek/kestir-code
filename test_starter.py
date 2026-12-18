@@ -87,7 +87,7 @@ class FirstLaunch(unittest.TestCase):
             q = self.setup_page(page, "ready")
             expect(q("#starter")).to_be_hidden()
             expect(q("#message")).to_have_value("Important unsent draft")
-            q("#header-more").click()
+            q("#show-more").click()
             q("#getting-started").click()
             page.route("**/api/providers", lambda r: r.fulfill(status=409, json={"error":"Verification failed."})
                        if r.request.method == "POST" else r.fallback())

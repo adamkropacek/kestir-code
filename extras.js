@@ -5,7 +5,7 @@ const localHost = window.kestirWindows ? 'This PC' : 'This Mac';
 if (location.protocol==='https:') {
   // The paired phone has no panels, so controls that only open them stay out of the way.
   for(const name of ['extra-tools','panel-entry','extra-nav','extra-meta','extra-panel','footer-settings','footer-machine',
-    'footer-analytics','header-activity','header-more','header-agents']) {const item=get(name); if(item) item.hidden=true}
+    'footer-analytics','header-agents']) {const item=get(name); if(item) item.hidden=true}
   return;
 }
 const panel = get('extra-panel'), tools = get('extra-tools'), nav = get('extra-nav'), meta = get('extra-meta');
@@ -88,8 +88,7 @@ style.textContent = `
 #licenses pre {max-height:55dvh; overflow:auto; padding:16px; background:var(--side); border-radius:9px; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 ui-monospace,monospace}
 #licenses summary {cursor:pointer; padding:8px 0; color:var(--dim)}
 #licenses summary:hover {color:var(--ink)}
-.file-heading {padding-bottom:8px; margin-bottom:6px; border-bottom:1px solid var(--line)}
-.file-heading>small {display:block; padding:0 8px 4px; color:var(--dim); font-size:12px}
+.file-heading {border-bottom:1px solid var(--line)}
 .file-actions {display:flex; align-items:center; gap:3px; padding-right:6px; border-right:1px solid var(--divider)}
 .file-actions:empty {display:none}
 #extra-panel .file-heading strong {white-space:normal; overflow-wrap:anywhere; line-height:1.45; flex:1}
@@ -243,6 +242,84 @@ body.loops-open #extra-panel {
 #panel-resize:is(:hover,:focus-visible)::before,.panel-resizing #panel-resize::before {background:var(--focus)}
 body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-user-select:none; user-select:none}
 .panel-resizing .x-frame {pointer-events:none}
+/* A compact project strip leaves the vertical space for the actual tree. */
+#panel-environment {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 15px;min-height:42px}
+#panel-environment .env-label {order:2;min-width:0;max-width:42%;margin-left:auto}
+#panel-environment .env-path,#panel-environment.browsing :is(.env-label,#panel-folder),.env-active[hidden]+.env-label>span:first-child {display:none}
+#panel-environment .env-active {flex-basis:100%;margin:2px 0;padding-bottom:6px}
+#panel-environment:has(.env-active:not([hidden])) .env-label {max-width:100%;width:100%;order:0}
+#panel-folder {margin:0 0 0 -6px;max-width:calc(58% - 2px);font-size:13px;font-weight:600}
+#panel-folder span {min-width:0}
+.view-root {display:flex;align-items:center;gap:8px;width:100%;height:28px}
+.view-root a {min-width:16px;max-width:34%;text-decoration:none;color:var(--dim)}
+.view-root a:hover {color:var(--ink);text-decoration:underline}
+.view-root a+svg {width:12px;height:12px;color:var(--dim)}
+.view-root small {margin-left:auto;color:var(--dim);font-size:12px;white-space:nowrap}
+#collapse-panel {display:none}
+@media(min-width:951px) {
+  body:is(.tool-open,.agents-open):not(.agents-zoom) #collapse-panel {
+    display:flex;position:absolute;z-index:3;top:calc(50% - 21px);left:-23px;width:23px;height:42px;
+    background:var(--panel-bg);border:1px solid var(--divider);border-right:0;border-radius:9px 0 0 9px
+  }
+  #collapse-panel:hover,#collapse-panel:focus-visible {color:var(--ink);background:var(--selection)}
+  #collapse-panel svg {width:15px;height:15px}
+  .panel-resizing #collapse-panel {pointer-events:none}
+  body:is(.tool-open,.agents-open):not(.agents-zoom) :is(#dock,#thread.wrap) {padding-right:15px}
+}
+.tree-pane {flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding-block:7px 16px}
+.tree-pane.split {flex:0 1 29%;min-height:min(65px,18dvh);border-bottom:1px solid var(--divider);padding-bottom:7px}
+#panel-content.brief-preview {flex:0 1 auto;border-top:1px solid var(--divider)}
+.file-tree {padding:0 8px;--folder-color:light-dark(#4a709e,#98bbe1);--code-color:light-dark(#925822,#dbad77)}
+.file-children {border-left:1px solid var(--divider);margin-left:13px;padding-left:3px}
+#extra-panel .file-node {display:flex;align-items:center;gap:7px;min-height:28px;width:100%;border-radius:5px;padding:3px 7px 3px 23px;text-align:left;justify-content:start;font-size:13px;line-height:20px}
+#extra-panel .file-node[aria-expanded] {padding-left:6px}
+#extra-panel .file-node[aria-current] {background:var(--selection)}
+.file-node svg {width:15px;height:15px;color:var(--dim)}
+.file-node .disclosure {width:12px;height:12px;margin-right:-2px;stroke-width:2}
+.file-node[aria-expanded=true] .disclosure {transform:rotate(90deg)}
+.file-node.files svg:nth-child(2) {color:var(--folder-color);fill:color-mix(in srgb,currentColor 14%,transparent)}
+.file-node.codeFile svg {color:var(--code-color)}
+.file-node:is(.video,.imageFile) svg {color:var(--mac-mark)}
+.file-node span {flex:1}
+.project-choices {padding:1px 10px 10px}
+#extra-panel .project-link {display:flex;align-items:center;justify-content:start;width:100%;padding:6px 7px;gap:8px;border-radius:6px;color:var(--ink);text-decoration:none;text-align:left;min-height:32px}
+.project-link:hover {background:var(--hover)}
+.project-link svg {width:16px;height:16px;color:var(--mac-mark)}
+.project-link small {margin-left:auto;max-width:44%;font-size:11px;color:var(--dim);direction:rtl;text-align:right}
+.project-open {padding:8px 10px;margin:9px 5px 3px;gap:7px;font-size:13px;background:var(--selection);font-weight:500}
+.default-files>summary {margin:0 12px;color:var(--dim);font-size:12px;border-top:1px solid var(--line);font-weight:550}
+#extra-panel .file-heading {background:var(--panel-bg);position:sticky;top:-11px;z-index:1;margin:-11px -12px 9px;padding:4px 8px}
+#extra-panel .file-heading .x-cluster {flex-wrap:nowrap}
+#extra-panel .file-heading strong {white-space:nowrap;font-size:13px;direction:rtl;unicode-bidi:plaintext;text-align:left}
+#extra-panel pre.source-code {white-space:pre;overflow-x:auto;tab-size:4;scrollbar-width:thin}
+.source-code .xml-tag {color:light-dark(#814493,#bfabdd)}
+.source-code .xml-key {color:light-dark(#175d8f,#98bbe1)}
+@container (min-width:526px) and (max-width:775px) {
+  body:is(.tool-open,.agents-open) #composer .tools {
+    display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto;gap:3px;justify-items:start
+  }
+  body:is(.tool-open,.agents-open) #composer .choices {display:contents}
+  body:is(.tool-open,.agents-open) #composer #permission-trigger {grid-column:1/4;grid-row:2}
+  body:is(.tool-open,.agents-open) #composer #permission-face span {display:block}
+  body:is(.tool-open,.agents-open) #composer .actions {grid-column:4/6;grid-row:2;justify-self:end}
+}
+#extra-panel .x-frame {height:calc(100% - 48px);border:0;border-radius:3px}
+.html-notice {margin:18px 8px 14px;line-height:1.55}
+.html-notice strong {font-size:15px;font-weight:600}
+.html-notice p {margin:3px 0 12px;color:var(--dim)}
+.html-actions,.html-open {display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.html-open,.html-source {padding:7px 10px;font-weight:500;border-radius:7px;font-size:13px;line-height:18px}
+.html-open {background:var(--ink);color:var(--bg);text-decoration:none}
+.html-open svg {width:15px;height:15px}
+.html-open:hover {opacity:.85}
+.html-source {color:var(--dim)}
+.git-project {display:flex;align-items:center;gap:8px;margin:5px;font-size:15px}
+.git-project svg {color:var(--mac-mark)}
+.git-project small {margin-left:auto;color:var(--dim);white-space:nowrap;font-size:12px}
+#extra-panel .review-changes {margin:0 0 6px;font-weight:550}
+#extra-panel .git-change .truncate {direction:rtl;unicode-bidi:plaintext;text-align:left}
+#extra-panel .git-change .deleted {color:var(--error)}
+#extra-panel .git-change :is(.new,.added) {color:var(--accent)}
 `;
 document.head.append(style);
 
@@ -253,6 +330,11 @@ function el(tag, cls, text) {
   return item;
 }
 const glyphs = {
+  fold:'M7 3h14v14M3 7h14v14H3z M7 14h6',
+  codeFile:'M8 6l-6 6 6 6m8-12 6 6-6 6M14 4l-4 16',
+  imageFile:'M3 4h18v16H3z M3 16l5-5 5 5 3-3 5 5 M15 8h1',
+  folderOpen:'M3 18V5h7l2 3h8v3 M3 19l3-8h16l-3 8z',
+  folderAdd:'M21 11V8H12l-2-3H3v14h9 M18 13v8m-4-4h8',
   robot:'M12 2v3M5 5h14a2 2 0 0 1 2 2v5a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a2 2 0 0 1 2-2Z M8 9v1M16 9v1M4 22c2-7 14-7 16 0',
   expand:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
   shrink:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
@@ -328,7 +410,7 @@ function bind(name,item) {
   item.addEventListener('click',()=>open(name,item));
   triggers[name].push(item);
 }
-for (const [parent,names] of [[toolbar,['files','git','agents','activity','outline','review','terminal']],[nav,['loops','more']]]) {
+for (const [parent,names] of [[toolbar,['files','git','agents','outline','review','terminal']],[nav,['loops','more']]]) {
   for (const name of names) {
     const b=button(labels[name],null,name,'x-trigger');
     b.id='show-'+name;
@@ -337,7 +419,7 @@ for (const [parent,names] of [[toolbar,['files','git','agents','activity','outli
   }
 }
 for (const [id,name] of Object.entries({'footer-settings':'settings','footer-machine':'machine','footer-analytics':'analytics',
-  'header-activity':'activity','header-more':'more','header-agents':'agents'})) {
+  'header-agents':'agents'})) {
   const item=get(id);
   if (item) bind(name,item);
 }
@@ -411,7 +493,11 @@ document.addEventListener('pointerdown',event=>{if (!tools.contains(event.target
 const heading=el('strong'), body=el('div'), bar=el('div','x-bar');
 heading.id='panel-heading'; body.id='panel-content';
 panel.setAttribute('aria-labelledby',heading.id);
-const dismiss=button('Close panel',close,'close','icon'), refresh=button('Refresh panel',()=>render(),'refresh','icon');
+const dismiss=button('Close panel',close,'close','icon'), refresh=button('Refresh panel',()=>{tree=null;render()},'refresh','icon');
+const foldPanel=button('Collapse panel',close,'right','icon');
+foldPanel.id='collapse-panel';
+foldPanel.setAttribute('aria-controls',panel.id);
+foldPanel.title='Collapse panel (Esc)';
 dismiss.id='close-panel'; refresh.id='refresh-panel';
 const fileActions=el('div','file-actions');
 fileActions.setAttribute('role','group');
@@ -430,7 +516,10 @@ const envSymbol=svg('file'), envUse=document.createElementNS(envSymbol.namespace
 envSymbol.replaceChildren(envUse);
 envLabel.append(envCaption,envSymbol,envHost);
 environment.append(envActive,envLabel,envFolder,envPath);
-panel.append(bar,environment,body);
+const viewRoot=el('div','view-root'), treePane=el('div','tree-pane');
+viewRoot.hidden=treePane.hidden=true;
+environment.append(viewRoot);
+panel.append(bar,environment,treePane,body,foldPanel);
 let tab='',version=0, directory='', preview='', objectURL=null, lastFocus=null, lastWorkspace=app.workspace, lastSlot=app.slot;
 const closeAfterJump=matchMedia('(max-width:1250px)');
 const toolReplacesChat=matchMedia('(max-width:950px)');
@@ -490,11 +579,9 @@ function mark(on) {for (const item of triggers[tab]||[]) item.setAttribute('aria
 function open(next,source,keep=false) {
   menu(false);
   if (next===tab) {close(); return}
-  if (!keep) {
-    if (viewing) directory=preview='';
-    viewing=null;
-    missing='';
-  }
+  // Browsing is per conversation. Switching tools never changes the run target.
+  if (!keep) missing='';
+  if (next==='files') tree=null;
   mark(false);
   if (matchMedia('(max-width:760px)').matches) app.sidebar(false);
   lastFocus=source;
@@ -542,8 +629,24 @@ function folderPath(target,id) {
   return app.remoteFor(target)?.default_folder || 'Default folder on '+hostName(target);
 }
 function syncEnvironment() {
-  environment.hidden=!['files','git','agents','activity','outline','review','terminal'].includes(tab);
+  environment.hidden=!['files','git','agents','outline','review','terminal'].includes(tab);
   if (environment.hidden) return;
+  const browsing=projectTab() && !!viewing;
+  environment.classList.toggle('browsing',browsing);
+  viewRoot.hidden=!browsing;
+  if (browsing && viewRoot.title!==viewing.root) {
+    viewRoot.title=viewing.root;
+    const parts=viewing.root.split('/');
+    viewRoot.replaceChildren(svg('files'));
+    if (host('openLink') && parts[1]==='Users' && parts.length>4) {
+      const parent=el('a','truncate',parts.at(-2));
+      parent.href='#';
+      parent.title=parent.dataset.open=parts.slice(0,-1).join('/');
+      parent.setAttribute('aria-label','Open parent folder, '+parts.at(-2));
+      viewRoot.append(parent,svg('right'));
+    }
+    viewRoot.append(el('strong','truncate',viewing.name),el('small','','Read-only'));
+  }
   const target=app.machine, id=app.workspace, chat=app.chat;
   const active=chat?.active_machine, folder=chat?.active_workspace;
   const different=active && folder && (active!==target || folder!==id);
@@ -560,7 +663,7 @@ function syncEnvironment() {
   const label=picker.selectedOptions[0]?.label || 'Workspace';
   envFolder.querySelector('span').textContent=label;
   envFolder.disabled=picker.disabled || picker.options.length<2;
-  envFolder.title=envFolder.disabled ? label : 'Change workspace for the next message';
+  envFolder.title=folderPath(target,id)+(envFolder.disabled ? '' : '\nChange workspace for the next message');
   envFolder.setAttribute('aria-label',envFolder.disabled ? label : 'Change workspace, '+label);
   const path=folderPath(target,id);
   if (envPath.textContent!==path) envPath.textContent=path;
@@ -671,13 +774,22 @@ function pickWorkspace(id) {
 function workspaceChanged() {
   syncPicker();
   if (lastWorkspace===app.workspace && lastMachine===app.machine && lastSlot===app.slot) return;
+  const remember=lastSlot!==app.slot;
+  if (remember && lastSlot) {
+    recentViews.delete(lastSlot);
+    if (viewing) recentViews.set(lastSlot,{workspace:lastWorkspace,machine:lastMachine,viewing});
+    if (recentViews.size>48) recentViews.delete(recentViews.keys().next().value);
+  }
   lastSlot=app.slot;
-  viewing=null;
+  const previous=recentViews.get(lastSlot);
+  recentViews.delete(lastSlot);
+  resetTree();
+  viewing=remember && previous?.workspace===app.workspace && previous.machine===app.machine ? previous.viewing : null;
   missing='';
   lastWorkspace=app.workspace;
   lastMachine=app.machine;
   directory=preview='';
-  if (['files','git','review','machine'].includes(tab)) render();
+  if (projectTab() || tab==='machine') render();
 }
 document.addEventListener('kestir:workspace',workspaceChanged);
 document.addEventListener('kestir:remote',()=>{if (tab==='machine') render()});
@@ -704,6 +816,8 @@ window.kestirOverview({app,el,svg,button,get,stamp,jumpTo,localHost,
     const folder=workspaces.find(w=>w.id===item.workspace_id);
     if (!folder) return;
     if (app.machine==='mac' && app.workspace===item.workspace_id) {
+      if (viewing) resetTree();
+      else tree=null;
       viewing=null;
       missing='';
       go(item.path,true);
@@ -714,14 +828,31 @@ window.kestirOverview({app,el,svg,button,get,stamp,jumpTo,localHost,
   }
 });
 // A folder opened from a link in a reply. It never changes where the chat runs.
-let viewing=null, missing='';
+let viewing=null, missing='', tree=null, expanded=new Set();
+const recentViews=new Map();
+function projectTab() {return ['files','git','review'].includes(tab)}
+function resetTree() {
+  tree=null;
+  expanded.clear();
+  treePane.replaceChildren();
+  directory=preview='';
+}
+function backToChat() {
+  viewing=null;
+  missing='';
+  resetTree();
+  render();
+}
 const shownFolder=()=>viewing?.id || app.workspace;
 window.kestirView=(item,target)=>{
+  if (!item || shownFolder()!==item.workspace_id) resetTree();
+  else tree=null; // A reply may point at a file created since the previous listing.
   viewing=item && {id:item.workspace_id,name:item.name,root:item.root};
   missing=item ? '' : target;
-  directory='';
   preview=item?.path || '';
-  if (tab==='files') render(); else open('files',document.activeElement,true);
+  directory=preview.split('/').slice(0,-1).join('/');
+  if (tab==='files' || (item && !preview && projectTab())) render();
+  else open('files',document.activeElement,true);
 };
 function go(path, file=false) {
   directory=file ? path.split('/').slice(0,-1).join('/') : path;
@@ -732,11 +863,15 @@ function folderName(id) {
   return workspaces.find(item=>item.id===id)?.name || 'Workspace';
 }
 function fileHeading(workspace) {
-  const title=preview || directory || viewing?.name || folderName(workspace);
+  const title=preview;
   const row=el('div','x-cluster');
   refresh.before(fileActions);
-  if (preview || directory) row.append(button('Back to folder',()=>go(preview ? directory : directory.split('/').slice(0,-1).join('/')),'back','icon'));
-  const name=el('strong','truncate',title); name.title=title;
+  if (preview) row.append(button('Back to folder',()=>{
+    const file=preview;
+    go(directory);
+    tree?.rows.get(file)?.focus({preventScroll:true});
+  },'back','icon'));
+  const name=el('strong','truncate',title); name.title=preview;
   row.append(name);
   // The native side acts only on a real click on this exact button.
   const native=(label,id,path,icon,extra)=>{
@@ -758,13 +893,7 @@ function fileHeading(workspace) {
     native('Show in Finder','reveal-document',preview || directory || '.','files',{action:'reveal'});
   }
   const box=el('div','file-heading');
-  if (preview || directory || viewing) box.append(row);
-  if (viewing) {
-    const where=el('small','truncate',viewing.root);
-    where.title=viewing.root;
-    box.append(where);
-    fileActions.append(button('Back to chat folder',()=>{viewing=null; directory=preview=''; render()},'chatFolder','icon'));
-  }
+  if (preview) box.append(row);
   return box;
 }
 let opening=null;
@@ -773,19 +902,30 @@ window.kestirDocumentOpened=ok=>{
   const {element,ticket}=opening;
   opening=null;
   element.disabled=false;
-  if (!ok && ticket===version) body.prepend(error('The document did not open.'));
+  if (!ok && ticket===version) (body.hidden?treePane:body).prepend(error('The document did not open.'));
 };
 function htmlPreview(content) {
   // Template content stays inert. Rebuild only ordinary layout and text elements.
   // A parsed document runs no scripts and loads nothing. It keeps the page's own theme attributes.
   const page=new DOMParser().parseFromString(content,'text/html'), source=page.documentElement, result=el('template');
+  // JSON data, import maps and empty script tags do not make a page interactive.
+  const scripted=Array.from(source.querySelectorAll('script')).some(script=>{
+    const type=(script.getAttribute('type') || '').trim().toLowerCase();
+    return (!type || type==='module' || /^(?:application|text)\/(?:x-)?(?:java|ecma)script$/.test(type)) &&
+      !script.noModule && (script.getAttribute('src')?.trim() || script.textContent.trim());
+  });
+  const text=[];
   const tags=new Set(('article aside header footer main section nav div p pre blockquote span br hr details summary figure figcaption picture img style small strong em b i u s code kbd mark sub sup label del ins time h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tfoot tr th td colgroup col caption').split(' '));
   const drop=new Set(('title script noscript link base meta iframe frame frameset embed object svg math audio video source template input button textarea select').split(' '));
   const attr=new Set(('class style id title lang dir width height colspan rowspan scope alt open').split(' '));
   const copy=(from,to,depth)=>{
     if (depth>100) return;
     for (const child of from.childNodes) {
-      if (child.nodeType===3) {to.append(document.createTextNode(child.data)); continue}
+      if (child.nodeType===3) {
+        if (scripted) text.push(child.data);
+        to.append(document.createTextNode(child.data));
+        continue;
+      }
       if (child.nodeType!==1 || child.namespaceURI!=='http://www.w3.org/1999/xhtml' || drop.has(child.localName)) continue;
       if (!tags.has(child.localName)) {copy(child,to,depth+1); continue}
       const item=result.content.ownerDocument.createElement(child.localName);
@@ -798,6 +938,14 @@ function htmlPreview(content) {
     }
   };
   copy(source,result.content,0);
+  if (scripted) {
+    // Test only what survived the copy. A short heading or a single picture can be the whole page.
+    const visible=text.join(' ').trim().replace(/\s+/g,' ').normalize();
+    const loading=/^(?:loading|načítám|načítání|please wait|prosím,? čekejte)(?: (?:data|content|page|podklady|obsah|stránku))? *[.…]*$/i;
+    const progress=/^(?:loading|načítám|načítání)[, ]+[^.!?…]{1,60}(?:…|\.{3})$/i;
+    if (loading.test(visible) || progress.test(visible)) return null;
+    if (!visible && !result.content.querySelector('img[src], img[alt]:not([alt=""])')) return null;
+  }
   const shell=tag=>{
     const item=result.content.ownerDocument.createElement(tag);
     for (const {name,value} of page[tag==='html'?'documentElement':'body'].attributes)
@@ -807,18 +955,57 @@ function htmlPreview(content) {
   const policy="default-src 'none'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   return '<!doctype html>'+shell('html')+'<meta http-equiv="Content-Security-Policy" content="'+policy+'"><meta charset="utf-8"><meta name="referrer" content="no-referrer">'+shell('body')+result.innerHTML;
 }
-async function folderInstead(ticket,reason) {
+function showHtmlSource(path,content) {
+  const notice=el('section','html-notice'), source=el('pre','x-code');
+  notice.append(el('strong','','This page needs JavaScript'),el('p','','Scripts are disabled in file previews.'));
+  // The host expands leading ~ even after ./, and treats anything starting with http as a web link.
+  if (host('openLink') && path===preview && /\.html?$/i.test(path) && !/^~|[:\\\x00-\x1f]/.test(path) &&
+      path.split('/').every(part=>part && !part.startsWith('.'))) {
+    const actions=el('div','html-actions'), link=el('a','html-open'), toggle=el('button','html-source','View source');
+    link.href='#';
+    link.dataset.folder=shownFolder();
+    link.dataset.open=/^http/i.test(path)?'./'+path:path;
+    link.append(svg('open'),'Open in browser');
+    source.hidden=true;
+    source.id='html-source';
+    toggle.type='button';
+    toggle.setAttribute('aria-controls',source.id);
+    toggle.setAttribute('aria-expanded','false');
+    toggle.onclick=()=>{
+      source.hidden=!source.hidden;
+      source.textContent=source.hidden?'':content;
+      toggle.textContent=source.hidden?'View source':'Hide source';
+      toggle.setAttribute('aria-expanded',String(!source.hidden));
+    };
+    actions.append(link,toggle);
+    notice.append(actions);
+  } else source.textContent=content;
+  body.append(notice,source);
+}
+function folderInstead(ticket,reason) {
   if (ticket!==version) return;
   const message=el('p','file-fallback',reason);
   message.setAttribute('role','status');
   body.append(message);
-  try {
-    const listing=await app.api('workspace',{workspace_id:shownFolder(),action:'list',path:directory});
-    if (ticket!==version) return;
-    showFiles(listing,preview);
-  } catch {
-    if (ticket===version) body.append(error('This folder is unavailable.'));
+  treePane.classList.remove('split');
+  body.classList.add('brief-preview');
+}
+function textPreview(path,content) {
+  const block=el('pre','x-code');
+  const xml=/\.(plist|xml|svg)$/i.test(path);
+  if (xml || fileGlyph({name:path})==='codeFile') block.classList.add('source-code');
+  if (!xml || content.length>60000) {
+    block.textContent=content;
+    return block;
   }
+  // Keep the source as text even for SVG, including in the enlarged viewer.
+  let start=0;
+  for (const match of content.matchAll(/<key>[^<>]*<\/key>|<[^<>]{1,2048}>/gi)) {
+    block.append(content.slice(start,match.index),el('span',/^<key>/i.test(match[0])?'xml-key':'xml-tag',match[0]));
+    start=match.index+match[0].length;
+  }
+  block.append(content.slice(start));
+  return block;
 }
 function showPreview(data,ticket) {
   const {kind,content,mime,path}=data;
@@ -857,10 +1044,13 @@ function showPreview(data,ticket) {
     previewElement(page,content);
     return;
   }
-  if (kind==='text') {previewElement(el('pre','x-code',content)); return}
+  if (kind==='text') {previewElement(textPreview(path,content)); return}
   let blob;
-  if (kind==='html') blob=new Blob([htmlPreview(content)],{type:'text/html;charset=utf-8'});
-  else {
+  if (kind==='html') {
+    const html=htmlPreview(content);
+    if (html===null) return showHtmlSource(path,content);
+    blob=new Blob([html],{type:'text/html;charset=utf-8'});
+  } else {
     if (!(kind==='pdf' && mime==='application/pdf') && !(kind==='image' && ['image/webp','image/jpeg','image/png'].includes(mime))) throw new Error('Unsupported file type.');
     const raw=atob(content), bytes=new Uint8Array(raw.length);
     for (let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
@@ -887,36 +1077,245 @@ function formattedSize(bytes) {
   if (bytes<1048576) return Math.ceil(bytes/1024)+' KB';
   return (bytes/1048576).toFixed(1)+' MB';
 }
-function showFiles(data,selected) {
-  const result=document.createDocumentFragment();
-  const entries=selected ? [...data.entries].sort((a,b)=>Number(b.path===selected)-Number(a.path===selected)) : data.entries;
-  for (const entry of entries) {
-    const icon=entry.dir?'files':/\.(mp4|mov|m4v)$/i.test(entry.name)?'video':'file';
-    const row=button(entry.name,()=>go(entry.path,!entry.dir),icon,'x-row');
-    row.dataset.entry=entry.path;
-    if (selected===entry.path) {
-      row.setAttribute('aria-current','true');
-      row.disabled=true;
+function fileGlyph(entry) {
+  if (entry.dir) return 'files';
+  if (/\.(mp4|mov|m4v)$/i.test(entry.name)) return 'video';
+  if (/\.(png|jpe?g|gif|webp|svg|heic)$/i.test(entry.name)) return 'imageFile';
+  if (/\.(py|swift|[mc]?[jt]sx?|rs|go|css|scss|json|html?|sh|c|cpp|h|java|xml|sql)$/i.test(entry.name)) return 'codeFile';
+  return 'file';
+}
+// These links are suggestions only. The native host checks the real click and
+// the exact target before it grants a read-only folder, just like a reply link.
+function chatFolders() {
+  const links=new Set();
+  if (!host('openLink') || app.machine!=='mac' || !app.chat || app.chat.id!==app.active) return links;
+  const title=' '+(app.chat.title || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ')+' ';
+  const parents=new Set();
+  for (const reply of [...get('thread').querySelectorAll('.turn[data-status=done] .reply')].reverse().slice(0,12)) {
+    for (const anchor of reply.querySelectorAll('a[data-open]')) {
+      const file=anchor.dataset.open;
+      if (!/^(?:~|\/Users\/[^/]+)\//.test(file) || /[\x00-\x1f\\:]|\/\./.test(file)) continue;
+      const parts=file.split('/');
+      // A folder link can itself be the project. Offer its parent for files.
+      if (parts.at(-1).includes('.') || !parts.at(-1)) parts.pop();
+      const start=file.startsWith('~')?1:3;
+      if (parts.length<=start || parts.includes('..')) continue;
+      for (let i=parts.length-1;i>start;i--) {
+        const name=parts[i].toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+        if (name.length>=3 && title.includes(' '+name+' ')) {links.add(parts.slice(0,i+1).join('/'));break}
+      }
+      const parent=parts.join('/');
+      if (parent!==viewing?.root) parents.add(parent);
+      if (links.size>=4 || parents.size>=12) break;
     }
-    if (!entry.dir) row.append(el('small','',formattedSize(entry.size)));
-    result.append(row);
+    if (links.size>=4 || parents.size>=12) break;
   }
-  if (!data.entries.length) result.append(note('No visible files in this folder.'));
-  if (data.truncated) result.append(note('Only part of this folder is shown.'));
-  body.append(result);
+  links.delete(viewing?.root);
+  for (const parent of parents) if (links.size<4) links.add(parent);
+  return links;
+}
+function projectChoices(container) {
+  const links=chatFolders();
+  const known=workspaces.filter(w=>w.id!=='default' && w.id!==shownFolder());
+  if (links.size) {
+    container.append(section('From this chat'));
+    for (const path of links) {
+      const link=el('a','project-link');
+      link.title=link.dataset.open=path;
+      link.href='#';
+      link.append(svg('files'),el('span','truncate',path.split('/').at(-1)),el('small','truncate',path.split('/').slice(-3,-1).join('/')));
+      container.append(link);
+    }
+  }
+  if (known.length) {
+    container.append(section('Recent folders'));
+    for (const item of known.slice(0,5)) {
+      const row=button(item.name,()=>{
+        resetTree();
+        viewing={id:item.id,name:item.name,root:item.path};
+        render();
+      },'files','project-link');
+      row.title=item.path;
+      row.append(el('small','truncate',item.path.split(/[\\/]/).slice(-3,-1).join('/')));
+      container.append(row);
+    }
+  }
+  if (app.machine==='mac' && host('chooseFolder')) {
+    const open=button('Open folder…',selectFolder,'folderAdd','project-open');
+    open.title='Choose the project folder for this chat and its next message';
+    open.id='add-workspace';
+    open.disabled=picker.disabled;
+    container.append(open);
+  }
+}
+function selectTreeRow(path) {
+  const current=tree?.rows.get(path);
+  tree?.selected?.removeAttribute('aria-current');
+  if (!current) return;
+  tree.selected=current;
+  current.setAttribute('aria-current','true');
+  if (current.getClientRects().length) current.scrollIntoView({block:'nearest'});
+}
+function newTree(id) {
+  const root=el('div','file-tree'), state={root,rows:new Map(),id};
+  root.setAttribute('role','tree');
+  root.setAttribute('aria-label','Project files');
+  function focus(row) {
+    if (!row) return;
+    if (state.tabStop) state.tabStop.tabIndex=-1;
+    state.tabStop=row;
+    row.tabIndex=0;
+    row.focus({preventScroll:true});
+    row.scrollIntoView({block:'nearest'});
+  }
+  root.onkeydown=event=>{
+    const row=event.target.closest('[data-entry]');
+    if (!row || event.altKey || event.metaKey || event.ctrlKey) return;
+    const key=event.key, path=row.dataset.entry;
+    if (key==='ArrowLeft') {
+      if (row.ariaExpanded==='true') row.click();
+      else focus(state.rows.get(path.split('/').slice(0,-1).join('/')));
+    } else if (key==='ArrowRight') {
+      if (row.ariaExpanded==='false') row.click();
+      else if (row.ariaExpanded==='true') focus(row.nextElementSibling.querySelector('[data-entry]'));
+    } else if (['Home','End','ArrowDown','ArrowUp'].includes(key)) {
+      const items=[...root.querySelectorAll('[data-entry]')].filter(item=>!item.closest('[hidden]'));
+      focus(key==='Home'?items[0]:key==='End'?items.at(-1):items[items.indexOf(row)+(key==='ArrowDown'?1:-1)]);
+    } else return;
+    event.preventDefault();
+  };
+  async function populate(group,path,depth) {
+    group.replaceChildren(note('Loading…'));
+    let result;
+    try {
+      result=await app.api('workspace',{workspace_id:id,action:'list',path});
+    } catch (issue) {
+      if (tree===state) group.replaceChildren(error(issue.message || 'This folder is unavailable.'),
+        button('Try again',()=>populate(group,path,depth),'refresh'));
+      return;
+    }
+    if (tree!==state) return;
+    const fragment=document.createDocumentFragment();
+    for (const entry of result.entries) {
+      const type=fileGlyph(entry), row=button(entry.name,null,type,'file-node '+type);
+      row.dataset.entry=entry.path;
+      row.setAttribute('role','treeitem');
+      row.setAttribute('aria-level',depth+1);
+      row.title=entry.path+(entry.dir?'':' · '+formattedSize(entry.size));
+      row.tabIndex=state.tabStop?-1:0;
+      state.tabStop??=row;
+      state.rows.set(entry.path,row);
+      fragment.append(row);
+      if (entry.dir) {
+        const children=el('div','file-children'), chevron=svg('right');
+        chevron.classList.add('disclosure');
+        row.prepend(chevron);
+        children.setAttribute('role','group');
+        fragment.append(children);
+        function unfold(on) {
+          row.setAttribute('aria-expanded',String(on));
+          children.hidden=!on;
+          row.children[1].replaceWith(svg(on?'folderOpen':'files'));
+          if (on && !children.childElementCount) populate(children,entry.path,depth+1);
+        }
+        row.onclick=()=>{
+          const show=children.hidden;
+          if (show) expanded.add(entry.path); else expanded.delete(entry.path);
+          unfold(show);
+          if (!preview) {
+            directory=show ? entry.path : path;
+            selectTreeRow(directory || entry.path);
+            updateFileActions();
+          }
+          focus(row);
+        };
+        row.unfold=unfold;
+        unfold(expanded.has(entry.path));
+      } else {
+        row.onclick=()=>{focus(row);go(entry.path,true)};
+      }
+    }
+    if (!result.entries.length) fragment.append(note(path?'Empty folder':'No visible files in this folder.'));
+    if (result.truncated) fragment.append(note('Only part of this folder is shown.'));
+    group.replaceChildren(fragment);
+    if (!path && id==='default' && !viewing) {
+      const choices=el('div','project-choices');
+      projectChoices(choices);
+      if (choices.childElementCount) {
+        const internal=result.entries.every(item=>item.name==='AGENTS.md' || (item.dir && /^tmp\w+$/.test(item.name)));
+        const files=el('details','default-files');
+        files.open=!internal || !!preview || !!directory;
+        files.append(el('summary','','Workspace files'),root);
+        if (!result.entries.length) treePane.replaceChildren(choices);
+        else treePane.replaceChildren(choices,files);
+      }
+    }
+    if ([preview,directory].some(name=>name && name.split('/').slice(0,-1).join('/')===path)) selectTreeRow(preview || directory);
+  }
+  state.start=()=>populate(root,'',0);
+  return state;
+}
+function showTree(id) {
+  const parts=directory?directory.split('/'):[];
+  let path='';
+  for (const part of parts) {
+    path=path?path+'/'+part:part;
+    expanded.add(path);
+    tree?.rows.get(path)?.unfold?.(true);
+  }
+  if (!tree || tree.id!==id) {
+    tree=newTree(id);
+    treePane.replaceChildren(tree.root);
+    tree.start();
+  }
+  treePane.hidden=false;
+  treePane.classList.toggle('split',!!preview);
+  if (preview || directory) {
+    const files=treePane.querySelector('.default-files');
+    if (files) files.open=true;
+    selectTreeRow(preview || directory);
+  }
+}
+function updateFileActions() {
+  fileActions.replaceChildren();
+  if (viewing) {
+    refresh.before(fileActions);
+    fileActions.append(button('Back to chat folder',backToChat,'chatFolder','icon'));
+  }
+  if (tab!=='files') return;
+  const header=fileHeading(shownFolder());
+  if (preview) body.append(header);
+  else {
+    fileActions.prepend(button('Collapse all folders',()=>{
+      expanded.clear();
+      directory='';
+      tree=null;
+      render();
+    },'fold','icon'));
+  }
 }
 function showGit(data) {
-  body.append(section(data.branch || 'Git changes'));
-  if (!data.changes.length) body.append(note('No visible changes.'));
+  const top=el('div','git-project'), name=el('strong','truncate',data.repository);
+  name.title=data.scope || data.repository;
+  top.append(svg('git'),name,el('small','',data.remote?'Remote configured':'Local only'));
+  body.append(top,section(data.branch || 'Git changes'));
+  if (data.scoped) body.append(note('Showing changes in '+(viewing?.name || folderName(shownFolder()))+' only.'));
+  const count=data.changes.length;
+  if (!count) body.append(note('No visible changes.'));
+  else {
+    const review=button('Review changes',()=>open('review',lastFocus),'review','x-row review-changes');
+    review.append(el('small','',count+(count===1?' file':' files')),svg('right'));
+    body.append(review);
+  }
   for (const change of data.changes) {
-    const dir=change.path.endsWith('/');
-    const row=button(change.path,()=>go(dir?change.path.slice(0,-1):change.path,!dir),dir?'files':'file','x-row');
-    row.append(el('small','',change.status));
-    if (change.status.includes('D')) row.disabled=true;
+    const dir=change.path.endsWith('/'), path=change.path.replace(/\/$/,'');
+    const row=button(path,()=>go(path,!dir),fileGlyph({name:path,dir}),'x-row git-change');
+    const label=changeName(change.status);
+    row.append(el('small',label.toLowerCase(),label));
+    if (label==='Deleted') row.disabled=true;
     body.append(row);
   }
   if (data.omitted) body.append(note(data.omitted+' hidden or unsupported items omitted.'));
-  if (data.diff) body.append(section('Diff'),el('pre','x-code',data.diff));
   if (data.truncated) body.append(note('Only part of the changes is shown.'));
 }
 function splitDiff(diff) {
@@ -954,7 +1353,8 @@ function showReview(data,workspace) {
   const sum=key=>Array.from(files.values()).reduce((total,file)=>total+file[key],0);
   const totals=files.size ? ' · +'+sum('added')+' -'+sum('removed') : '';
   body.append(section(count ? count+(count===1?' changed file':' changed files')+totals : 'No visible changes'),
-    note('Uncommitted changes in '+folderName(workspace)+(data.branch?' on '+data.branch:'')+'. Review is read-only.'));
+    note('Uncommitted changes in '+(data.repository || folderName(workspace))+(data.branch?' on '+data.branch:'')+
+      (data.scoped?' · Only '+(viewing?.name || folderName(workspace)):'')+'. Review is read-only.'));
   data.changes.forEach((change,index)=>{
     const file=files.get(change.path), dir=change.path.endsWith('/'), label=changeName(change.status);
     const item=el('details','x-file'), summary=el('summary'), name=el('span','truncate',change.path);
@@ -1382,7 +1782,9 @@ function phoneSettings(target, guided=false) {
 function settings() {
   const guide=button('Getting started',()=>{close();app.openGuide()},'outline','x-row');
   guide.id='getting-started';
-  body.append(guide);
+  const activity=button('Activity',()=>open('activity',lastFocus),'activity','x-row');
+  activity.id='show-activity';
+  body.append(guide,activity);
   if (tab==='more') body.append(button('Analytics',()=>open('analytics',lastFocus),'analytics','x-row'));
   const archive=get('archive-filter');
   if (tab==='more' && !archive.hidden) {
@@ -1434,7 +1836,10 @@ function showAbout() {
   dialog.showModal();
 }
 async function render(loopAction) {
-  const ticket=++version, current=tab, id=current==='files' ? shownFolder() : app.workspace;
+  const ticket=++version, current=tab, id=projectTab()?shownFolder():app.workspace;
+  treePane.hidden=true;
+  body.hidden=false;
+  body.classList.remove('brief-preview');
   revoke();
   body.replaceChildren();
   body.scrollTop=0;
@@ -1448,14 +1853,16 @@ async function render(loopAction) {
       button('Open the chat folder',()=>{missing='';render()},'files','x-link x-action'));
     return;
   }
-  if (app.machine!=='mac' && !(current==='files' && viewing) && ['files','git','review'].includes(current)) {
+  if (app.machine!=='mac' && !viewing && projectTab()) {
     const name=app.machine==='server'?app.serverName:'PC';
     body.append(note('This panel only shows folders on the Mac. Your next message will run on '+name+'.'));
     return;
   }
+  if (projectTab()) updateFileActions();
   if (current==='files') {
-    const header=fileHeading(id);
-    if (header.childElementCount) body.append(header);
+    showTree(id);
+    body.hidden=!preview;
+    if (!preview) return;
   }
   if (current==='phone') {phoneSettings(body,true);return}
   if (current==='more' || current==='settings') {settings();return}
@@ -1463,17 +1870,15 @@ async function render(loopAction) {
   body.append(loading);
   try {
     let result;
-    if (current==='files' || current==='git' || current==='review') {
-      const action=current!=='files' ? 'git' : preview ? 'preview':'list';
-      result=await app.api('workspace',{workspace_id:id,action,path:action==='git'?'':preview||directory});
+    if (projectTab()) {
+      const action=current==='files' ? 'preview' : 'git';
+      result=await app.api('workspace',{workspace_id:id,action,path:action==='git'?directory:preview});
     } else if (current==='loops') result=await loadLoops(loopAction);
     else [result]=await Promise.all([app.api('activity'),current==='machine' ? loadWorkspaces() : null]);
     if (ticket!==version) return;
     loading.remove();
-    if (current==='files') {
-      if (preview) showPreview(result,ticket);
-      else showFiles(result);
-    } else if (current==='git') showGit(result);
+    if (current==='files') showPreview(result,ticket);
+    else if (current==='git') showGit(result);
     else if (current==='review') showReview(result,id);
     else if (current==='terminal') showTerminal(result,ticket);
     else if (current==='machine') showMachine(result);
@@ -1485,7 +1890,11 @@ async function render(loopAction) {
       loading.remove();
       return folderInstead(ticket,get('open-document')?'Preview unavailable. Use the arrow above to open this file in its default app.':'Preview unavailable. Showing the containing folder.');
     }
-    loading.replaceWith(error(issue.message || 'This view is unavailable.'));
+    loading.remove();
+    if (['git','review'].includes(current) && ['This folder is not a Git repository.','Choose a project folder first.'].includes(issue.message)) {
+      body.append(section('Open a Git project'),note('No repository found for '+(directory || viewing?.name || folderName(id))+'.'));
+      projectChoices(body);
+    } else body.append(error(issue.message || 'This view is unavailable.'));
   }
 }
 

@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import subprocess
 import threading
-import time
 import uuid
 from types import SimpleNamespace
 
@@ -30,7 +29,6 @@ _MARKERS = {
     b"KESTIR_MISSING_CLI": "Install the selected CLI on the PC or choose another provider.",
     b"KESTIR_LAUNCH_FAILED": "Windows could not start the selected CLI. Check its installation and permissions.",
     b"KESTIR_LINK_LOST": _OFFLINE,
-    b"KESTIR_DEADLINE": providers.ProviderError.messages["deadline"],
 }
 _ENV = {"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
 
@@ -219,7 +217,6 @@ try {
     while (!$p.WaitForExit(100)) {
         if ($event.WaitOne(0) -or $copy.IsFaulted) {throw 'stopped'}
         $now=$clock.Elapsed.TotalSeconds
-        if ($now -ge __MAX_SECONDS__) {[Console]::WriteLine("`nKESTIR_DEADLINE"); exit 43}
         if ($pulse.WaitOne(0)) {$last=$now}
         if ($now - $last -ge __LINK_SECONDS__) {[Console]::WriteLine("`nKESTIR_LINK_LOST"); exit 44}
         if ($send -and $send.IsCompleted) {
@@ -239,7 +236,7 @@ try {
     $pulse.Dispose()
     foreach ($img in $images) {[IO.File]::Delete($img)}
 }
-""".replace("__MAX_SECONDS__", str(providers.LOCAL_TIMEOUT)).replace("__LINK_SECONDS__", str(_LINK_TIMEOUT))
+""".replace("__LINK_SECONDS__", str(_LINK_TIMEOUT))
 
 
 def _command(script):
@@ -343,12 +340,12 @@ def _invoke(payload, cancel, options):
         heartbeat = threading.Thread(target=renew, daemon=True)
         heartbeat.start()
         try:
-            return providers._stream(stream, signal_id + payload, options, time.monotonic() + providers.LOCAL_TIMEOUT,
-                                     cancel, idle_timeout=providers.LOCAL_IDLE_TIMEOUT)
+            return providers._stream(stream, signal_id + payload, options, cancel,
+                                     idle_timeout=providers.LOCAL_IDLE_TIMEOUT)
         except providers.ProviderError as exc:
             if cancel.is_set():
                 raise InterruptedError() from None
-            if exc.reason in ("idle", "deadline"):
+            if exc.reason == "idle":
                 raise PCError(str(exc)) from None
             if process.returncode == 255:
                 raise PCError(_OFFLINE) from None
