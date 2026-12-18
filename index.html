@@ -2250,7 +2250,7 @@ function renderList() {
   const normal=!query && !archivedOnly;
   $('new-group').hidden=!normal || !desktop;
   const byId=new Map(visible.map(c=>[c.id,c]));
-  const agentRows=normal && desktop ? agentTree(byId) : {under:new Map(),folders:new Map()};
+  const agentRows=normal ? agentTree(byId) : {under:new Map(),folders:new Map()};
   const PIN=pinSection;
   const rank=c=>c.pin_rank ?? Number.MAX_SAFE_INTEGER;
   // A branch belongs under its parent even when it is the most recently used chat.
@@ -2305,15 +2305,15 @@ function renderList() {
     for (const agent of expanded?agents:agents.slice(0,3)) {
       const row=node('button','sidebar-agent');
       row.style.setProperty('--indent',indent);
-      row.draggable=true;
+      row.draggable=desktop;
       row.dataset.ownerId=agent.owner;
       row.dataset.agentId=agent.id;
       row.dataset.state=agent.status;
       const status=({running:'Working',queued:'Queued',done:'Done',error:'Failed',stopped:'Stopped'})[agent.status] || 'Unknown';
-      row.title='Inspect subagent · '+agent.name+' · '+status+' · '+(byId.get(agent.owner)?.title || '');
+      row.title=(desktop?'Inspect subagent · ':'Open parent chat · ')+agent.name+' · '+status+' · '+(byId.get(agent.owner)?.title || '');
       row.setAttribute('aria-label',row.title);
       row.append(icon('delegated-agent'),node('span','truncate',agent.name),agentClock(agent,status));
-      row.onclick=()=>document.dispatchEvent(new CustomEvent('kestir:inspectagent',{detail:{chatId:agent.owner,agentId:agent.id}}));
+      row.onclick=()=>!desktop ? openChat(agent.owner,true) : document.dispatchEvent(new CustomEvent('kestir:inspectagent',{detail:{chatId:agent.owner,agentId:agent.id}}));
       items.push(row);
     }
     if (agents.length>3) {
@@ -2336,6 +2336,7 @@ function renderList() {
       wrap.style.setProperty('--indent',Math.min(depth,6)*15+'px');
       wrap.style.setProperty('--tree-offset',Math.min(depth,6)*15+'px');
       if (depth) wrap.dataset.child='true';
+      if (!desktop && byId.has(sidebarParent(c)) && depth) wrap.dataset.nested='true';
       if (hasChildren) wrap.append(disclosure('toggle','Items under '+c.title,!collapsed.has(c.id),()=>{
         toggle(collapsed,c.id);
         listRows.get(c.id)?.wrap.querySelector('.toggle')?.focus({preventScroll:true});
@@ -2474,7 +2475,7 @@ function renderList() {
   // Imported labels start as shortcuts. Once opened, their chats stay in the folder.
   const names=normal ? (desktop?sidebarNames():[...groups.keys()].filter(name=>name && name!==PIN)) : [];
   const groupOpen=name=>expandedEnvironments.has(groupKey(name)) ||
-    (!closedGroups.has(groupKey(name)) && groups.get(name)?.some(c=>c.sidebar_parent===''));
+    (!closedGroups.has(groupKey(name)) && groups.get(name)?.some(c=>c.sidebar_parent==='' || (!desktop && (children.has(c.id) || agentRows.under.has(c.id)))));
   for (const name of names) if (groupOpen(name) || closedGroups.has(groupKey(name)))
     for (const root of groups.get(name)||[]) moved.add(root.id);
   if (normal && desktop) {
@@ -3535,7 +3536,7 @@ async function loadList(refreshActive=false) {
     const changed = listError || JSON.stringify(nextGroups)!==JSON.stringify(sidebarGroups) ||
       result.chats.length!==chats.length || result.chats.some((c,i)=>{
       const old = chats[i];
-      return c.id!==old.id || c.last_finished_at!==old.last_finished_at || c.group!==old.group || c.sidebar_parent!==old.sidebar_parent || c.phone_grant!==old.phone_grant || c.unread_request_id!==old.unread_request_id || c.updated_at!==old.updated_at || c.status!==old.status || c.ends_in_question!==old.ends_in_question ||
+      return c.id!==old.id || c.last_finished_at!==old.last_finished_at || c.parent_id!==old.parent_id || c.is_subsession!==old.is_subsession || c.group!==old.group || c.sidebar_parent!==old.sidebar_parent || c.phone_grant!==old.phone_grant || c.unread_request_id!==old.unread_request_id || c.updated_at!==old.updated_at || c.status!==old.status || c.ends_in_question!==old.ends_in_question ||
         c.archived!==old.archived || c.pinned!==old.pinned || c.active_request_id!==old.active_request_id || c.queued_count!==old.queued_count;
     });
     listError = '';

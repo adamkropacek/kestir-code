@@ -7,6 +7,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect
 
 import machines
+import mobile
 import phone_targets
 import test_browser
 import test_remote_ui
@@ -55,6 +56,65 @@ class PhoneLaunch(unittest.TestCase):
                 yield phone, service
             finally:
                 phone.context.close()
+
+    def test_phone_shared_tree_and_refresh(self):
+        with self.paired() as (phone, service):
+            now = int(time.time()*1000)
+            with service.lock, service.db as db:
+                db.executemany("""INSERT INTO chats(id,title,group_name,provider,updated_at,remote_enabled,parent_id,is_subsession)
+                    VALUES (?,?,'Studio','codex',?,?,?,?)""",
+                    [('root','Website redesign',now,1,None,0), ('child','Mobile navigation',now,1,'root',1),
+                     ('other','Release notes',now-1,1,None,0), ('hidden','Private',now,0,'root',1)])
+                for cid in ('root','hidden'):
+                    db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,started_at)
+                        VALUES (?,?,randomblob(32),'Check',0,?,'running',?)""",(cid,cid,now-80000,now-80000))
+                    db.execute("""INSERT INTO agent_results(id,request_id,name,status,created_at,finished_at,summary,summary_kind)
+                        VALUES (?,?,?,'done',?,?,'internal result','result')""",
+                        (cid,cid,'Review layout' if cid=='root' else 'Private agent',now-60000,now-10000))
+            phone.evaluate("kestir.reload()")
+            p=phone.locator
+            p('#open-sidebar').tap()
+            child=p('#chats [data-chat-id=child]')
+            expect(child).to_have_attribute('data-subsession','true')
+            expect(p('.sidebar-agent')).to_have_count(1)
+            expect(p('.sidebar-agent')).to_contain_text('Review layout')
+            self.assertNotIn('internal result',phone.evaluate("async()=>JSON.stringify(await kestir.api('phone-agents'))"))
+            expect(p('[data-chat-id=hidden]')).to_have_count(0)
+            for width in (320,390,1024):
+                phone.set_viewport_size(dict(width=width,height=1366 if width==1024 else 844))
+                expect(child).to_be_in_viewport()
+                self.assertTrue(child.evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
+                phone.screenshot(path=QA/f'tree-{width}.png')
+            phone.set_viewport_size(dict(width=390,height=844))
+            expect(p('#sidebar')).to_be_hidden()
+            p('#open-sidebar').tap()
+            p('.sidebar-agent').tap()
+            expect(p('#chats [data-chat-id=root]')).to_have_attribute('aria-current','true')
+            p('#open-sidebar').tap()
+            child.tap()
+            expect(p('#chats [data-chat-id=child]')).to_have_attribute('aria-current','true')
+            p('#open-sidebar').tap()
+            p('#phone-settings').tap()
+            expect(p('#phone-refresh small')).to_have_text('v'+mobile.PHONE_VERSION)
+            phone.screenshot(path=QA/'reload.png')
+            phone.evaluate('dictating={}')
+            p('#phone-refresh').tap()
+            expect(p('#phone-refresh-note')).to_contain_text('dictation')
+            phone.evaluate("dictating=null; draftFor(active).text='Draft'")
+            p('#phone-refresh').tap()
+            expect(p('#phone-refresh-note')).to_contain_text('draft')
+            phone.evaluate("draftFor(active).text=''")
+            with phone.expect_navigation():
+                p('#phone-refresh').tap()
+            expect(p('#chats [data-chat-id=child]')).to_have_attribute('aria-current','true')
+            phone.route('**/api/phone-version',lambda r:r.fulfill(json={'version':'next'}))
+            phone.evaluate("dictating={}; window.dispatchEvent(new Event('online'))")
+            expect(p('#message')).to_be_visible()
+            phone.wait_for_timeout(350)
+            self.assertTrue(phone.evaluate('!!dictating'))
+            with phone.expect_navigation():
+                phone.evaluate("dictating=null; document.activeElement.blur(); window.dispatchEvent(new Event('online'))")
+            expect(p('#chats [data-chat-id=child]')).to_have_attribute('aria-current','true')
 
     def test_phone_accounts_settings_and_compact_controls(self):
         with self.paired() as (phone, service):

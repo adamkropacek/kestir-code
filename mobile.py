@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import plistlib
 import secrets
 import subprocess
 import sys
@@ -27,6 +28,17 @@ STATIC = {"/favicon.ico", "/brand.png", "/brand@2x.png", "/controls.js", "/markd
 ID = r"([a-zA-Z0-9_-]{1,100})"
 DENIED = "Access denied."
 DICTATION = threading.Lock()
+
+
+def phone_version():
+    base = Path(__file__).resolve().parent
+    for path in (base / "macos/Info.plist", base.parent / "Info.plist"):
+        if path.is_file():
+            return plistlib.loads(path.read_bytes())["CFBundleShortVersionString"]
+    return "dev"
+
+
+PHONE_VERSION = phone_version()
 
 
 def transcribe(pcm):
@@ -246,6 +258,8 @@ def chat_route(chat, path, body, remote=None):
         if parent and not shared(parent):
             item.pop("parent_id", None)
             item.pop("parent_request_id", None)
+        elif parent and record.get("is_subsession"):
+            item["is_subsession"] = True
         # Keep manual placement distinct from branch history, even at the folder root.
         placement = record.get("sidebar_parent")
         if placement is not None:
@@ -272,6 +286,23 @@ def chat_route(chat, path, body, remote=None):
             return detail(match[1], int(match[2]), match[3])
         if match := re.fullmatch(r"/api/changes/([0-9]{1,10}-[0-9]{1,24})", path):
             return chat.list_changed(match[1], phone=True)
+        if path == "/api/phone-version":
+            return {"version": PHONE_VERSION}
+        if path == "/api/phone-agents":
+            # Never include private chats, prompts, tool arguments or agent transcripts.
+            with chat.lock:
+                rows = chat.db.execute("""SELECT t.chat_id,a.id,a.name,a.status,a.created_at,a.finished_at
+                    FROM agent_results a JOIN turns t ON a.request_id=t.request_id
+                    JOIN chats c ON c.id=t.chat_id WHERE c.remote_enabled=1 AND c.archived=0
+                    ORDER BY t.seq DESC,a.created_at LIMIT 120""")
+                cards = {r["id"]: dict(r) for r in rows}
+                for cid, rid in chat.db.execute("""SELECT c.id,t.request_id FROM chats c JOIN turns t
+                        ON c.id=t.chat_id WHERE c.remote_enabled=1 AND c.archived=0 AND t.status='running'"""):
+                    for a in events.subagents(cid):
+                        if a["request_id"] == rid:
+                            cards[a["id"]] = dict(chat_id=cid, **{k:a[k] for k in
+                                ("id", "name", "status", "created_at", "finished_at")})
+                return {"agents": sorted(cards.values(), key=lambda a:a["status"] != "running")}
         if path == "/api/chats":
             with chat.lock:
                 rows = chat.list_chats(phone=True)["chats"]
@@ -697,6 +728,21 @@ button{-webkit-user-select:none;user-select:none}
 #phone-accounts .usage-row:first-child{font-size:13px;min-height:24px}
 #phone-options #theme,#phone-options label,#phone-options #disconnect-phone{display:flex;justify-content:space-between;align-items:center;
   width:100%;height:auto;min-height:52px;color:var(--ink);margin:0;padding:0 14px;font-size:16px;font-weight:400;border-radius:0}
+#phone-refresh{display:flex;width:100%;align-items:center;justify-content:space-between;padding:0 16px;
+  min-height:50px;background:var(--phone-button);border-radius:16px;margin-bottom:12px;font-size:16px}
+#phone-refresh small{color:var(--dim);font-size:14px}
+#phone-refresh-note:not(:empty){display:block;font-size:14px;margin:0 12px 12px;color:var(--dim)}
+#sidebar .sidebar-agent,#sidebar .sidebar-agent-more{min-height:44px;font-size:var(--row-size);padding-left:calc(var(--indent) + 32px)}
+#sidebar .sidebar-agent{color:var(--ink)}
+#sidebar .tree-row:has(.toggle[aria-expanded=true]) .child-count{display:none}
+#sidebar .chat time[data-since]::before{content:"Running ";font-size:12px}
+#sidebar .chat time[aria-label^="Queued"]::before{content:"Queued "}
+#sidebar .sidebar-agent .agent-clock{font-size:12px}
+#sidebar .sidebar-agent .agent-clock time[title^="Done"]::before{content:"Done "}
+#sidebar .sidebar-agent .agent-clock time[data-since]::before{content:"Running "}
+#sidebar .sidebar-agent::before{top:0;height:22px;left:calc(var(--indent) + 9px)}
+#sidebar .tree-row[data-nested] .chat svg:first-child{color:var(--mac-mark)}
+#sidebar .tree-row[data-nested][data-folder-member]::before{left:calc(var(--indent) - 6px);bottom:50%;width:13px;border-bottom:1px solid var(--line);border-bottom-left-radius:6px}
 #phone-options #theme{border-top:1px solid var(--line)}
 #phone-options #theme::after{content:"";width:46px;height:28px;border-radius:16px;background:
   radial-gradient(circle at 14px 14px,#fff 10px,transparent 11px),#777}
@@ -841,6 +887,8 @@ body.typing #main header{height:44px;min-height:44px}
     dialog.setAttribute('aria-labelledby','phone-options-title');
     dialog.innerHTML='<h2><span id="phone-options-title">Phone settings</span>'+
       '<button aria-label="Close settings"><svg><use href="#close"/></svg></button></h2>'+
+      '<button id="phone-refresh"><span>↻ &nbsp; Reload app</span><small>v__PHONE_VERSION__</small></button>'+
+      '<span id="phone-refresh-note" role="status"></span>'+
       '<section id="phone-accounts" aria-label="Mac accounts"></section>'+
       '<div id="phone-appearance"><label for="font-size">Text size</label></div>';
     dialog.querySelector('button').onclick=()=>dialog.close();
@@ -871,7 +919,72 @@ body.typing #main header{height:44px;min-height:44px}
       byId('usage').after(compact);
       renderUsage();
     }
+    const refresh=byId('phone-refresh'), note=byId('phone-refresh-note');
+    let pending=false, loading=false, checking=false;
+    const unsafe=()=>dictating || byId('message').value || Array.from(drafts.values()).some(d=>
+      d.text || d.sending || d.reading || d.checking || d.phoneSaving || d.unconfirmed ||
+      d.shots.length || d.outbox?.length || d.afterFailure || d.inFlight);
+    async function reloadPhone(manual=false){
+      if(loading || document.hidden || (!manual && (!pending || document.querySelector('dialog[open]') ||
+          (narrow.matches && !byId('sidebar').hidden) || document.activeElement===byId('message')))) return;
+      if(unsafe()){
+        if(manual) note.textContent=dictating?'Finish dictation first.':'Finish your drafts before reloading.';
+        return;
+      }
+      loading=true;
+      try{
+        const res=await fetch('/api/phone-version',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+        if(!res.ok) throw Error();
+        if(unsafe() || document.hidden || (!manual && (document.querySelector('dialog[open]') ||
+          (narrow.matches && !byId('sidebar').hidden) || document.activeElement===byId('message')))) return;
+        if(active) sessionStorage.setItem('kestir.phone.restore',active);
+        location.reload();
+      }catch{if(manual) note.textContent='Cannot reach your Mac. Try again.'}
+      finally{loading=false}
+    }
+    refresh.onclick=()=>reloadPhone(true);
+    window.kestir.startup.then(()=>{
+      const previous=sessionStorage.getItem('kestir.phone.restore');
+      sessionStorage.removeItem('kestir.phone.restore');
+      if(previous && !active && !unsafe() && chats.some(c=>c.id===previous)) openChat(previous,true);
+    });
+    async function checkVersion(){
+      if(document.hidden || checking) return;
+      checking=true;
+      try{
+        const res=await fetch('/api/phone-version',{cache:'no-store',signal:AbortSignal.timeout(8000)});
+        if(res.ok) pending=(await res.json()).version!=='__PHONE_VERSION__';
+        if(pending) await reloadPhone();
+      }catch{}finally{checking=false}
+    }
+    setInterval(checkVersion,60000);
+    document.addEventListener('visibilitychange',checkVersion);
+    window.addEventListener('online',checkVersion);
+    let reading=false;
+    async function readAgents(){
+      if(reading || document.hidden || byId('sidebar').hidden) return;
+      reading=true;
+      try{
+        const {agents}=await window.kestir.api('phone-agents');
+        const next=new Map();
+        for(const a of agents){
+          if(!next.has(a.chat_id)) next.set(a.chat_id,[]);
+          const list=next.get(a.chat_id);
+          if(list.length<30) list.push(a);
+        }
+        if(JSON.stringify([...next])!==JSON.stringify([...sidebarAgents])){
+          sidebarAgents.clear();
+          for(const [id,rows] of next) sidebarAgents.set(id,rows);
+          renderedList=null;
+          renderList();
+        }
+      }catch{}finally{reading=false}
+    }
+    new MutationObserver(readAgents).observe(byId('sidebar'),{attributes:true,attributeFilter:['hidden']});
+    setInterval(readAgents,5000);
+    readAgents();
     settings.onclick=()=>{
+      note.textContent='';
       dialog.showModal();
       if(remote) loadUsage(true);
     };
@@ -909,7 +1022,7 @@ def app_html(*, remote=False):
                 raise core.Problem(503, "App unavailable.")
             script = source.read_text(encoding="utf-8").replace("</script", r"<\/script")
             page = page.replace(f'<script src="/{name}"></script>', "<script>" + script + "</script>")
-    page = page.replace("</head>", PHONE + "</head>", 1)
+    page = page.replace("</head>", PHONE.replace("__PHONE_VERSION__", PHONE_VERSION) + "</head>", 1)
     if 'id="mobile-note"' not in page:
         page = page.replace('<form id="composer">', '<p id="mobile-note" role="status">View only on this phone. '
                             'Use New chat to write.</p><form id="composer">', 1)
