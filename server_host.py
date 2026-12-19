@@ -184,6 +184,25 @@ def _invoke(payload, cancel, options):
                         process.wait()
 
 
+def remote_request(machine, name, text, history, image, opts):
+    """SSH never shares a local Codex thread, live channel or host-side guard."""
+    if name == "codex":
+        allowed = ("workspace", "workspace_id", "permission", "model", "effort", "speed",
+                   "request_id", "chat_id", "run_receipt", "on_plan")
+        plan = opts.get("plan_instructions")
+        opts = {key: opts[key] for key in allowed if key in opts}
+        if plan and not opts.get("review_only"):
+            opts["work_instructions"] = plan
+        opts["machine"] = machine
+    args, body = providers.provider_request(name, text, history, image, opts)
+    if name == "codex":
+        if "features.hooks=false" not in args:
+            args.extend(["-c", "features.hooks=false"])
+        if "--json" not in args:
+            args.append("--json")
+    return args, body, opts
+
+
 def run(name, text, history, image, cancel, *, options=None):
     opts = dict(options or {})
     path = opts.get("workspace", "default")
@@ -192,9 +211,7 @@ def run(name, text, history, image, cancel, *, options=None):
     if name == "claude" and opts.get("permission") == "bypass":
         raise ServerError(CLAUDE_ROOT)
     opts["workspace_id"] = "default" if path == "default" else "server"
-    args, body = providers.provider_request(name, text, history, image, opts)
-    if name == "codex" and "--json" not in args:
-        args.append("--json")
+    args, body, opts = remote_request("server", name, text, history, image, opts)
     payload = _packet(action="run", provider=name, workspace=path, args=args,
                       body=base64.b64encode(body).decode(), png=providers.codex_pngs(name, image).decode("ascii"))
     try:

@@ -23,6 +23,7 @@ class IntegrityUI(unittest.TestCase):
         self.calls.append((text,history))
         if text == "Review the release notes.":
             options["run_receipt"]["sources_reported"]=2
+            options["run_receipt"].update(history_mode="resumed", hooks={"enabled": 3, "trusted": 2})
             return "I am waiting for the reviewer."
         if text == "Use the checked copy.":
             return "Can you confirm the release date?"
@@ -47,6 +48,8 @@ class IntegrityUI(unittest.TestCase):
                     expect(last.locator(".run-checks li").first).not_to_be_visible()
                     last.locator(".run-checks summary").click()
                     expect(last.locator(".run-checks li").first).to_be_visible()
+                    expect(last.locator(".run-checks")).to_contain_text("Continued the same Codex thread")
+                    expect(last.locator(".run-checks")).to_contain_text("2 of 3 enabled hooks")
                     last.locator(".run-checks summary").click()
                 else:
                     expect(last.locator(".run-checks")).to_have_count(0)

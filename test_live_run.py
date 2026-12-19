@@ -170,10 +170,10 @@ class Protocol(unittest.TestCase):
     def event(self,session,method,**params):
         return session.event({"method":method, "params":dict(threadId="a", turnId="b", **params)})
 
-    def test_new_agents_get_short_topic_names(self):
+    def test_no_implicit_developer_prompt(self):
         self.codex()
         frame = next(row for row in self.sent if row["method"] == "thread/start")
-        self.assertIn("one or two words", frame["params"]["developerInstructions"])
+        self.assertNotIn("developerInstructions", frame["params"])
 
     def test_codex_command_actions_are_used_without_queries_or_raw_paths(self):
         c=self.codex()
@@ -272,6 +272,7 @@ class Protocol(unittest.TestCase):
         steer=self.sent[-1]
         self.assertEqual((steer['method'],steer['params']['expectedTurnId']),("turn/steer","b"))
         self.assertEqual(len(steer['params']['input']),3)
+        self.assertEqual(steer["params"]["input"][0]["text"], "Add tests")
         c.event(dict(id=steer['id'],result={"turnId":"b"}))
         self.assertEqual(self.receipts,[True])
         self.event(c,'item/agentMessage/delta',itemId="final",delta="Answer")

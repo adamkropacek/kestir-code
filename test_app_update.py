@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect
 
+import core
 import events
 import providers
 import test_browser
@@ -21,6 +22,8 @@ class UpdateButton(unittest.TestCase):
         self.calls.append("title_hint" in options)
         title = "<chat-title>ORION Queue migration</chat-title>"
         answer = "Check that each scheduled job runs exactly once."
+        if provider == "codex":
+            return answer
         for part in ("<cha", title[4:], "\n", answer):
             events.progress(options, {"type": "stream_event", "event": {
                 "delta": {"type": "text_delta", "text": part}}})
@@ -60,18 +63,19 @@ class UpdateButton(unittest.TestCase):
             q("#message").fill("How can I move our ORION cron jobs to a queue with retries?")
             q("#send").click()
             expect(q("#thread .reply")).to_have_count(1)
-            self.assertEqual(self.calls, [True])
-            expect(q("#title")).to_have_text("ORION Queue migration")
+            self.assertEqual(self.calls, [False])
+            expected = core.initial_title("How can I move our ORION cron jobs to a queue with retries?")
+            expect(q("#title")).to_have_text(expected)
             self.assertNotIn("chat-title", q("#thread").inner_text())
             if width < 760:
                 q("#open-sidebar").click()
-            expect(q("#chats .chat")).to_contain_text("ORION Queue migration")
+            expect(q("#chats .chat")).to_contain_text(expected)
             if folder := os.environ.get("KESTIR_UPDATE_QA"):
                 page.evaluate("m=>theme(m)", "light" if width < 760 else "dark")
                 page.screenshot(path=Path(folder)/f"update-{width}.png", animations="disabled")
             page.reload()
             expect(button).to_be_hidden()
-            expect(q("#chats .chat")).to_contain_text("ORION Queue migration")
+            expect(q("#chats .chat")).to_contain_text(expected)
 
     def test_wide(self):
         self.check(1440)

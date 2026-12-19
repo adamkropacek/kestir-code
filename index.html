@@ -3116,6 +3116,18 @@ function runChecks(data) {
   const add=text=>list.append(node('li','',text));
   const history=data.history;
   if (data.cli_version) add('CLI · '+data.cli_version);
+  if (data.history_mode==='resumed') add('Continued the same Codex thread.');
+  if (data.history_mode==='new') add('Started a new Codex thread.');
+  if (data.history_mode==='native') add('Earlier messages included in their original roles.');
+  if (data.temporary) add('Temporary Codex session.');
+  if (data.continuation==='diverged') add('The last Codex turn differed from the saved turn. Used local chat history.');
+  if (data.continuation==='unavailable') add('Codex could not restore the thread. Used local chat history.');
+  if (data.native_hooks===false) add('Native hooks disabled for this request.');
+  if (data.hooks?.enabled) {
+    add('Codex trusts '+data.hooks.trusted+' of '+data.hooks.enabled+' enabled hooks.');
+    if (data.hooks.trusted<data.hooks.enabled) add('Review untrusted hooks in Codex before enabling them.');
+  }
+  if (data.hooks_ok || data.hooks_other) add('Hook runs · '+(data.hooks_ok||0)+' completed, '+(data.hooks_other||0)+' stopped, blocked or failed');
   if (data.actual_model) add('Model · '+data.actual_model);
   if (Number.isInteger(data.sources_reported)) add('Instruction files reported by the provider · '+data.sources_reported);
   if (history) {

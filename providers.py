@@ -361,6 +361,11 @@ def persistent_run(name, options):
             and options.get("model") == "gpt-6.3-astra")
 
 
+def history_roles(history):
+    return [{"role": role, "content": value} for pair in history
+            for role, value in zip(("user", "assistant"), pair) if value]
+
+
 def history_prompt(transcript, prompt):
     return ("Previous conversation as JSON with original roles. Earlier actions may already have occurred.\n"
             + json.dumps(transcript, ensure_ascii=False) + "\n\nCurrent user message:\n" + prompt)
@@ -386,8 +391,7 @@ def provider_request(name, text, history, image, options):
     prompt = text.strip() or ("Describe the attached screenshots." if len(images) > 1 else "Describe the attached screenshot.")
     instructions = options.get("work_instructions", "")
     if history:
-        transcript = [{"role": role, "content": value} for pair in history
-                      for role, value in zip(("user", "assistant"), pair) if value]
+        transcript = history_roles(history)
         if name == "codex" and options.get("live_input"):
             options["role_history"] = transcript
         else:

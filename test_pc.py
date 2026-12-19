@@ -108,6 +108,22 @@ class PC(unittest.TestCase):
                 pc.run("claude", "input", [], None, stopped)
             popen.assert_not_called()
 
+    def test_codex_remote_excludes_local_session(self):
+        local = dict(native_thread="private-thread", resume_thread="private-thread",
+                     live_input=object(), guard=object(), role_history=["private-history"],
+                     work_instructions="private-rules", local_agents={"private-agent": {}})
+        with patch.object(pc, "_invoke", return_value="ok") as run:
+            pc.run("codex", "hello", [], None, threading.Event(),
+                     options=dict(local, machine="mac", permission="read-only"))
+        packet, _, options = run.call_args.args
+        self.assertEqual(options["machine"], "pc")
+        self.assertFalse(local.keys() & options.keys())
+        args = json.loads(packet.splitlines()[0])["args"]
+        for flag in ("--ephemeral", "--ignore-user-config", "features.hooks=false", "--sandbox", "read-only"):
+            self.assertIn(flag, args)
+        self.assertNotIn("resume", args)
+        self.assertNotIn(b"private-", packet)
+
     def test_codex_request(self):
         opts = dict(permission="workspace-write", effort="high", model="codex-123",
                     request_id="pc-test", workspace=r"C:\test & café (1)")
@@ -117,7 +133,8 @@ class PC(unittest.TestCase):
             head, body, png, end = invoke.call_args.args[0].splitlines()
             self.assertEqual(end, b"END")
             self.assertEqual(base64.b64decode(png), b"pic")
-            self.assertIn('{"user": "a", "assistant": "b"}', base64.b64decode(body).decode())
+            self.assertIn('{"role": "user", "content": "a"}', base64.b64decode(body).decode())
+            self.assertIn('{"role": "assistant", "content": "b"}', base64.b64decode(body).decode())
             self.assertTrue(base64.b64decode(body).decode().endswith("résumé\n$() & END"))
             header = json.loads(head)
             self.assertEqual(header["workspace"], opts["workspace"])

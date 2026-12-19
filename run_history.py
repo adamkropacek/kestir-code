@@ -148,6 +148,9 @@ def build(db, job, *, unfinished, sent_together):
             if source == rid:
                 raise ValueError("Invalid history record")
             continue
+        # Do not silently import an earlier memory opt-out into Codex's on-disk history.
+        if memory_off(user):
+            stats["temporary_only"] = True
         partial = status not in ("done", "imported")
         if partial:
             # Never include raw provider errors, traces or private tool output.
@@ -212,3 +215,49 @@ def build(db, job, *, unfinished, sent_together):
     stats["included"] = len(history)
     stats["omitted"] -= len(history)
     return history, stats
+
+
+def memory_off(text):
+    return bool(re.search(r"\bwithout\s+memory\b", text, re.I))
+
+
+def thread_for(db, job, workspace):
+    """Only the immediately preceding exchange of this chat can own a continuation."""
+    state = {"persist": True}
+    row = db.execute("""SELECT t.request_id,t.options,t.status,t.turn_provider,
+                   c.workspace,c.thread_id,c.turn_id,c.input_count,c.output_count
+               FROM turns t LEFT JOIN codex_threads c
+                   ON c.chat_id=t.chat_id AND c.request_id=t.request_id
+               WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
+               ORDER BY t.seq DESC LIMIT 1""", (job.cid, job.merged[0] if job.merged else job.rid)).fetchone()
+    if not row:
+        return state
+    _, raw, status, provider, folder, thread, turn, inputs, outputs = row
+    old = settings(raw)
+    if (provider == "codex" and folder == workspace and status in ("done", "waiting", "incomplete")
+            and old and scope(old) == scope(job.options) and old.get("permission") == "bypass"
+            and not old.get("workflow") and valid_ids(thread, turn)
+            and all(type(n) is int and 0 <= n <= 10**12 for n in (inputs, outputs))):
+        state.update(resume=thread, previous=turn, base=(inputs, outputs))
+    return state
+
+
+def valid_ids(*values):
+    return all(isinstance(s, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", s) for s in values)
+
+
+def commit_thread(db, job, status, final):
+    # This transaction also commits the reply. A branch copies turns, never this binding.
+    state = job.native_thread
+    if (status not in ("done", "waiting", "incomplete") or not state.get("confirmed")
+            or job.record["checks"].get("pending_changes") or job.cancel.is_set()):
+        return
+    thread, turn = state["confirmed"]
+    if not valid_ids(thread, turn):
+        return
+    with_counts = state.get("total", (0, 0))
+    db.execute("""INSERT INTO codex_threads VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(chat_id) DO UPDATE SET request_id=excluded.request_id,workspace=excluded.workspace,
+            thread_id=excluded.thread_id,turn_id=excluded.turn_id,
+            input_count=excluded.input_count,output_count=excluded.output_count""",
+        (job.cid, final, job.work_path, thread, turn, *with_counts))

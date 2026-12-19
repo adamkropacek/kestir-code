@@ -60,14 +60,15 @@ class SessionTitles(unittest.TestCase):
         for provider in ("codex", "claude"):
             cid = self.send(provider, "How do I move ORION cron jobs to a queue?", provider=provider)
             data = self.wait(cid)
-            self.assertEqual(data["title"], "ORION Queue migration")
+            expected = "ORION Queue migration" if provider == "claude" else core.initial_title("How do I move ORION cron jobs to a queue?")
+            self.assertEqual(data["title"], expected)
             self.assertEqual(data["messages"][0]["reply"], "OK")
             self.assertNotIn("chat-title", repr(events.read(provider)))
             self.assertNotIn("chat-title", repr(data))
             self.chat.close()
             self.chat = core.Chat(self.home / 'state', providers.native_provider)
             self.send(provider+"-later", "What about the database?", cid, provider)
-            self.assertEqual(self.wait(cid)["title"], "ORION Queue migration")
+            self.assertEqual(self.wait(cid)["title"], expected)
             self.assertEqual(self.requests[-1], (provider+"-later", False))
 
     def test_rename_while_waiting_wins_even_for_same_text(self):
@@ -85,7 +86,7 @@ class SessionTitles(unittest.TestCase):
             self.wait(cid)
         self.assertFalse(any(flag for _,flag in self.requests))
         self.send("question", "Move the ORION scheduler to a queue", cid)
-        self.assertEqual(self.wait(cid)["title"], "ORION Queue migration")
+        self.assertEqual(self.wait(cid)["title"], core.initial_title("Move the ORION scheduler to a queue"))
         self.chat.edit(cid, {"title": "Sprint retro"})
         self.send("later", "Deploy new servers", cid)
         self.assertEqual(self.wait(cid)["title"], "Sprint retro")
@@ -106,8 +107,8 @@ class SessionTitles(unittest.TestCase):
         for key, text, expected, requested in (
             ("heading", "Orion - review the budget", "Orion - review the budget", False),
             ("secret", "Check /tmp/sample.txt", "Check", False),
-            ("omitted", "Fix search in Kestir Code.", "Search Kestir Code", True),
-            ("failure", "Fix search in Kestir Code.", "Search Kestir Code", True),
+            ("omitted", "Fix search in Kestir Code.", "Search Kestir Code", False),
+            ("failure", "Fix search in Kestir Code.", "Search Kestir Code", False),
         ):
             data = self.wait(self.send(key, text))
             self.assertEqual(data["title"], expected)

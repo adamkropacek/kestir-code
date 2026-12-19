@@ -141,6 +141,34 @@ class Transport(unittest.TestCase):
                 host.run("codex","x",[],None,cancel)
             popen.assert_not_called()
 
+    def test_codex_remote_excludes_local_session(self):
+        local = dict(native_thread="private-thread", resume_thread="private-thread",
+                     live_input=object(), guard=object(), role_history=["private-history"],
+                     work_instructions="private-rules", local_agents={"private-agent": {}})
+        with patch.object(host, "_invoke", return_value="ok") as run:
+            host.run("codex", "hello", [], None, threading.Event(),
+                     options=dict(local, machine="mac", permission="read-only"))
+        packet, _, options = run.call_args.args
+        self.assertEqual(options["machine"], "server")
+        self.assertFalse(local.keys() & options.keys())
+        args = json.loads(packet)["args"]
+        for flag in ("--ephemeral", "--ignore-user-config", "features.hooks=false", "--sandbox", "read-only"):
+            self.assertIn(flag, args)
+        self.assertNotIn("resume", args)
+        self.assertNotIn(b"private-", packet)
+
+    def test_default_workspace_keeps_restrictions_and_does_not_duplicate_hook_config(self):
+        opts = dict(permission="read-only", workspace="default",
+                    work_instructions="Review only", native_thread="private-thread")
+        with patch.object(host, "_invoke", return_value="ok") as run:
+            host.run("codex", "hello", [], None, threading.Event(), options=opts)
+        args = json.loads(run.call_args.args[0])["args"]
+        self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
+        self.assertEqual(args.count("features.hooks=false"), 1)
+        self.assertIn("features.shell_tool=false", args)
+        self.assertIn("features.unified_exec=false", args)
+        self.assertNotIn("private-thread", args)
+
     def test_request_body_and_args_are_separate(self):
         with patch.object(host,"_invoke",return_value="ok") as run:
             opts=dict(MESSAGE, workspace="/srv/name $()", permission="bypass")

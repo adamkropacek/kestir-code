@@ -440,9 +440,7 @@ def run(name, text, history, image, cancel, *, options=None):
             raise PCError(_FOLDER)
         path = ntpath.normpath(path)
     opts["workspace_id"] = "default" if path == "default" else "pc"
-    args, body = providers.provider_request(name, text, history, image, opts)
-    if name == "codex" and "--json" not in args:
-        args.append("--json")
+    args, body, opts = server_host.remote_request("pc", name, text, history, image, opts)
     header = dict(provider=name, workspace=path, args=subprocess.list2cmdline(args))
     payload = b"\n".join((json.dumps(header).encode("ascii"), base64.b64encode(body),
                           providers.codex_pngs(name, image), b"END\n"))

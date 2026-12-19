@@ -43,6 +43,9 @@ class Codex:
         self.writing = self.declined = False
         self.started = False
         self.sequence = 0
+        self.state = options.get("native_thread", {})
+        self.open_id = self.probe_id = None
+        self.resuming = False
         self.inject_id = None
         self.start_id = None
         self.open_tools = set()
@@ -59,7 +62,7 @@ class Codex:
         if follow := self.inbox.take():
             self.steer_id = self.rpc("turn/steer", {
                 "threadId": self.thread, "expectedTurnId": self.turn, "clientUserMessageId": follow.rid,
-                "input": _input(_followup(follow.text), follow.image)})
+                "input": _input(follow.text, follow.image)})
 
     def result(self):
         if self.end and not self.steer_id:
@@ -67,10 +70,44 @@ class Codex:
                 raise InterruptedError()
             if self.end.get("status") != "completed":
                 raise providers.ProviderError(providers._failure_reason(self.end) or "failed")
+            if self.state and self.answer and self.turn:
+                self.state["confirmed"] = self.thread, self.turn
             return self.answer
+
+    def open_thread(self, resume=False):
+        self.resuming = resume
+        params = dict(self.params)
+        if resume:
+            params.update(threadId=self.state["resume"], excludeTurns=True)
+        else:
+            params["ephemeral"] = not bool(self.state)
+        self.open_id = self.rpc("thread/resume" if resume else "thread/start", params)
+
+    def probe(self):
+        self.probe_id = self.rpc("thread/turns/list", {"threadId": self.state["resume"],
+                                   "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"})
+
+    def fresh(self, reason):
+        # Only safe before turn/start. No failed or ambiguous user message is ever replayed.
+        opts = self.options
+        if self.start_id is not None:
+            raise providers.ProviderError("history")
+        opts["run_receipt"]["continuation"] = reason
+        self.state.pop("base", None)
+        opts["role_history"] = providers.history_roles(opts["history_for_start"]())
+        self.open_thread()
 
     def response(self, msg):
         key, value = msg["id"], msg.get("result") or {}
+        if key == "hook-inventory":
+            # Advisory only. Older CLIs may not support this query. Never persist commands or paths.
+            data = value.get("data") if isinstance(value, dict) else None
+            if (not msg.get("error") and isinstance(data, list) and len(data) == 1
+                    and isinstance(data[0], dict) and isinstance(data[0].get("hooks"), list)):
+                enabled = [h for h in data[0]["hooks"] if isinstance(h, dict) and h.get("enabled") is True]
+                ready = sum(h.get("trustStatus") in ("trusted", "managed") for h in enabled)
+                self.options["run_receipt"]["hooks"] = {"enabled": len(enabled), "trusted": ready}
+            return
         if key == self.steer_id and self.steer_id is not None:
             self.steer_id = None
             if msg.get("error"):
@@ -99,9 +136,27 @@ class Codex:
                 self.options["run_receipt"]["history_mode"] = "labelled" if err else "native"
             self.start_turn()
             return
-        if msg.get("error"):
-            raise providers.ProviderError(providers._failure_reason(msg) or "failed")
         opts = self.options
+        if key == self.probe_id:
+            rows = value.get("data") if isinstance(value, dict) else None
+            if (not msg.get("error") and isinstance(rows, list) and len(rows) == 1
+                    and isinstance(rows[0], dict) and rows[0].get("id") == self.state["previous"]
+                    and rows[0].get("status") == "completed"):
+                if self.resuming:
+                    self.send_context()
+                else:
+                    self.open_thread(True)
+            elif self.resuming:
+                # The loaded thread changed between inspection and resume. Do not send anything.
+                raise providers.ProviderError("history")
+            else:
+                self.fresh("unavailable" if msg.get("error") else "diverged")
+            return
+        if msg.get("error"):
+            if key == self.open_id and self.resuming and "result" not in msg and not providers._failure_reason(msg):
+                self.fresh("unavailable")
+                return
+            raise providers.ProviderError(providers._failure_reason(msg) or "failed")
         if key == 1:
             if opts.get("run_receipt") is not None:
                 version = re.search(r"/(\d+\.\d+\.\d+)(?:\s|$)", str(value.get("userAgent", "")))
@@ -109,21 +164,41 @@ class Codex:
                     opts["run_receipt"]["cli_version"] = version[1]
             self.send({"method": "initialized"})
             params = {
-                "ephemeral": True, "cwd": opts["workspace"], "approvalPolicy": "never",
+                "cwd": opts["workspace"], "approvalPolicy": "never",
                 "sandbox": "danger-full-access", "model": opts.get("model") or None,
-                "developerInstructions": ("For multi-step work, use update_plan to show the user a short checklist "
-                                          "and keep it up to date as steps finish. Use public commentary for brief progress updates. "
-                                          "When delegating, name each subagent after its topic in one or two words. "
-                                          "Use underscores for task paths. Ask each for a concise public "
-                                          "summary of its result without private paths or credentials."),
                 "serviceTier": providers.SPEED_TIERS.get(opts.get("speed")),
-                "config": {"hooks": {}, "features.hooks": False, "analytics.enabled": False}}
+                "config": {"analytics.enabled": False}}
+            if opts.get("private_turn") or not opts.get("native_codex"):
+                params["config"].update({"hooks": {}, "features.hooks": False, "features.memories": False})
+            if opts.get("work_instructions"):
+                params["developerInstructions"] = opts["work_instructions"]
             if providers.persistent_run("codex", opts):
                 params["config"]["model_reasoning_effort"] = "persistent"
-            params["developerInstructions"] += "\n" + opts.get("work_instructions", "")
-            self.rpc("thread/start", params)
-        elif key == 2:
-            self.thread = _require_id(value["thread"]["id"])
+            self.params = params
+            if self.state.get("resume"):
+                self.probe()
+            else:
+                self.open_thread()
+        elif key == self.open_id:
+            thread = value.get("thread") or {}
+            self.thread = _require_id(thread.get("id"))
+            if self.resuming and (self.thread != self.state["resume"]
+                    or (thread.get("status") or {}).get("type") == "active"):
+                raise providers.ProviderError("history")
+            expected_ephemeral = not self.state
+            if opts.get("native_codex") and (value.get("cwd") != opts["workspace"]
+                    or (opts.get("model") and value.get("model") != opts["model"])
+                    or (value.get("sandbox") or {}).get("type") != "dangerFullAccess"
+                    or value.get("approvalPolicy") != self.params["approvalPolicy"]
+                    or thread.get("ephemeral") is not expected_ephemeral):
+                raise providers.ProviderError("history")
+            if opts.get("native_codex"):
+                receipt = opts["run_receipt"]
+                receipt["history_mode"] = "resumed" if self.resuming else "new" if self.state else "ephemeral"
+                receipt["temporary"] = expected_ephemeral
+                receipt["native_hooks"] = not opts.get("private_turn")
+                if receipt["native_hooks"]:
+                    self.send({"method": "hooks/list", "id": "hook-inventory", "params": {"threadId": self.thread}})
             self.model = value.get("model")
             if opts.get("run_receipt") is not None:
                 receipt = opts["run_receipt"]
@@ -135,16 +210,23 @@ class Codex:
                 if self.model != opts["model"] or value.get("reasoningEffort") != "persistent":
                     raise providers.ProviderError("persistent")
                 self.effort = "persistent"
-            if opts.get("role_history"):
-                items = [{"type": "message", "role": row["role"],
-                          "content": [{"type": "input_text" if row["role"] == "user" else "output_text",
-                                       "text": row["content"]}]} for row in opts["role_history"]]
-                self.inject_id = self.rpc("thread/inject_items", {"threadId": self.thread, "items": items})
+            if self.resuming:
+                self.probe()
             else:
-                self.start_turn()
+                self.send_context()
         elif key == self.start_id:
             self.turn = _require_id(value["turn"]["id"])
             self.started = True
+
+    def send_context(self):
+        opts = self.options
+        if opts.get("role_history"):
+            items = [{"type": "message", "role": row["role"],
+                      "content": [{"type": "input_text" if row["role"] == "user" else "output_text",
+                                   "text": row["content"]}]} for row in opts["role_history"]]
+            self.inject_id = self.rpc("thread/inject_items", {"threadId": self.thread, "items": items})
+        else:
+            self.start_turn()
 
     def start_turn(self):
         opts = self.options
@@ -162,6 +244,12 @@ class Codex:
                 return
             return self.response(msg)
         p = msg.get("params") or {}
+        if method == "hook/completed" and self.thread and p.get("threadId") == self.thread:
+            receipt = self.options.get("run_receipt")
+            if receipt is not None:
+                key = "hooks_ok" if (p.get("run") or {}).get("status") == "completed" else "hooks_other"
+                receipt[key] = receipt.get(key, 0) + 1
+            return
         if self.thread and method == "thread/started":
             child = p.get("thread")
             if isinstance(child, dict) and child.get("parentThreadId") == self.thread and child.get("id") != self.thread:
@@ -198,8 +286,17 @@ class Codex:
                                                                     "explanation": p.get("explanation")}})
         elif method == "thread/tokenUsage/updated":
             usage = p.get("tokenUsage") or {}
+            total = usage.get("total")
+            if self.state and isinstance(total, dict):
+                keys = ("inputTokens", "outputTokens")
+                counts = tuple(total.get(k) for k in keys)
+                if all(type(n) is int and 0 <= n <= 10**12 for n in counts):
+                    base = self.state.get("base", (0, 0))
+                    self.state["total"] = counts
+                    if all(n >= old for n, old in zip(counts, base)):
+                        total = dict(zip(keys, (n - old for n, old in zip(counts, base))))
             events.progress(opts, {"type": "usage", "model": getattr(self, "model", None),
-                                   "total": usage.get("total"), "usage": {
+                                   "total": total, "usage": {
                 "input_tokens": (usage.get("last") or {}).get("inputTokens", 0),
                 "model_context_window": usage.get("modelContextWindow")}})
         elif method == "item/agentMessage/delta":
