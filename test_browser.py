@@ -313,6 +313,13 @@ class BrowserTest(unittest.TestCase):
             q = page.locator
             self.guard_view(page)
             self.snap(page, f"browser-webkit-{width}-new")
+            # Return on a touch keyboard starts a new line; only Send sends.
+            q("#message").fill("first line")
+            q("#message").press("Enter")
+            q("#message").press_sequentially("second")
+            expect(q("#message")).to_have_value("first line\nsecond")
+            expect(q("#thread [data-status=running]")).to_have_count(0)
+            self.assertEqual(len(self.calls), 0)
             q("#message").fill(PROMPT)
             q("#send").tap()
             expect(q("#thread [data-status=running]")).to_have_count(1)

@@ -4086,7 +4086,10 @@ function finishDelivery(id,d,nav,result) {
   }
   loadList();
 }
+// Touch keyboards: Return inserts a new line, the Send button sends.
+const coarsePointer = matchMedia('(pointer:coarse)'), finePointer = matchMedia('(any-pointer:fine)');
 input.onkeydown = event => {
+  if (event.key==='Enter' && coarsePointer.matches && !finePointer.matches && !event.ctrlKey && !event.metaKey) return;
   if (event.key==='Enter' && !event.shiftKey && !event.isComposing && event.keyCode!==229) {
     event.preventDefault();
     if (!event.repeat && !$('send').disabled) {
