@@ -68,7 +68,7 @@ class ConversationUI(unittest.TestCase):
             events.progress(dict(request_id=rid,chat_id='demo2'),
                              {'type':'item.started','item':{'type':'command_execution'}})
             expect(q('.queue-state')).to_contain_text('Running a command')
-            expect(q('.tool-steps summary')).to_have_text('Shell')
+            expect(q('.tool-steps summary')).to_have_text('One action in progress')
             expect(q('.tool-steps')).to_be_hidden()
             q('.run-toggle').click()
             p.evaluate("""() => {
@@ -80,7 +80,8 @@ class ConversationUI(unittest.TestCase):
             p.evaluate("kestir.flushDrafts()")
             expect(q('.tool-steps[open]')).to_have_count(1)
             self.assertTrue(p.evaluate("marker===document.querySelector('.queue-state') && !edits"))
-            expect(q('#composer-usage')).to_contain_text('Session')
+            expect(q('#composer-usage')).to_have_count(0)
+            expect(q('#context-usage')).to_be_visible()
             q('#stop').click()
             expect(q('#stop')).to_be_hidden()
             q('[data-chat-id=demo1]').click()

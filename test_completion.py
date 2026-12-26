@@ -4,6 +4,14 @@ from completion import decide
 
 
 class CompletionTests(unittest.TestCase):
+    def test_choice_after_question(self):
+        for question in ("Which format should I use?\n\n1. PDF\n2. HTML", "Which do you prefer?\n- A\n- B",
+                         "Which option do you want?\nA) first\nB) second", "Where should I save the file?"):
+            self.assertEqual(decide(question), ("waiting", "user_decision"))
+        for answer in ("How does this work?\n1. Step one\n2. Step two",
+                       "> Where should I save the file?", "~~~\nWhere should I save the file?\n~~~"):
+            self.assertEqual(decide(answer)[0], "done")
+
     def test_agent_state_is_not_implied_by_parent_exit(self):
         for state, summary, reason in [
                 ("running", "partial", "agent_open"), ("unknown", "", "agent_open"),

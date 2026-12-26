@@ -4,7 +4,7 @@ The Mac app can run chats on one Windows PC and one Linux server over SSH. Skip 
 
 ## Before you connect
 
-Use a computer you trust and a standard account with access to the project. The other computer needs an SSH server and an assistant signed in under that same account. Your Mac needs a working SSH key and a verified host key for that computer. If someone else manages it, ask them for the full hostname, username, port and host key fingerprint.
+Use a computer you trust and a standard account with access to the project. The other computer needs an SSH server. Sign in to the selected CLI on that computer for agent work. Local Ollama chat requires only Ollama and a downloaded model. Your Mac needs a working SSH key and a verified host key for that computer. If someone else manages it, ask them for the full hostname, username, port and host key fingerprint.
 
 | Destination | What the other computer needs |
 | --- | --- |
@@ -24,7 +24,7 @@ Start in **Read-only**. The Linux Claude connection also supports **Workspace wr
 
 ## Check connected computers
 
-In a desktop build from the latest source, open **More > Analytics > Machines**. The first card is this computer. The Mac app also shows the Windows PC and Linux server you configured. Use **Add computer** to set up a missing destination. Restart the app after saving a connection.
+In the desktop app, open **More > Analytics > Machines**. The first card is this computer. The Mac app also shows the Windows PC and Linux server you configured. Use **Add computer** to set up a missing destination. Restart the app after saving a connection.
 
 Select a card to inspect CPU, memory, system disk and network history for the last hour, day, week or 30 days. Choose a running or queued conversation to open it. A warning at the top links to the affected machine and resource. **Offline** means the app could not get a reading over SSH. Check the connection and use **Refresh** to retry.
 
@@ -39,11 +39,17 @@ The local chat database stores numeric samples under a device identifier. The ap
 - **Signed out or Unavailable.** Check the provider installation and sign-in on the destination. For a missing Linux model list, open Codex there, then retry from the Mac.
 - **Folder rejected.** Choose an existing absolute path on the destination. Avoid symbolic links, Windows junctions and network drives.
 
+## Ollama on Windows
+
+After pairing the PC, choose **Ollama… > Windows PC** on the Mac. Install the Windows version of Ollama and a chat model under the paired account. Use **Start Ollama** if it is stopped. If you have a custom installation path, open Ollama on Windows and choose **Refresh** on the Mac.
+
+The Mac uses an SSH connection to the PC's loopback address through a direct TCP channel (`ssh -W 127.0.0.1:11434`). No listening port on the Mac or incoming Ollama firewall rule is needed. The SSH server must permit this destination. If forwarding is disabled by policy, use **This computer** on Windows. Local chat is independent of the remote CLI and project folder checks.
+
 ## Check SSH in Terminal
 
 For an unfamiliar machine, compare its host key fingerprint with one obtained from the owner through a trusted channel before accepting it. If an existing key changes unexpectedly, stop and check with the owner.
 
-The Mac uses standard OpenSSH identity files and known hosts. It ignores SSH configuration aliases and proxies, disables forwarding and connection sharing, and requires noninteractive authentication. To check a previously verified connection, replace the example values below with the same host, username and port used in the app.
+The Mac uses standard OpenSSH identity files and known hosts. It ignores SSH configuration aliases and proxies, disables agent and X11 forwarding and connection sharing, and requires noninteractive authentication. To check a previously verified connection, replace the example values below with the same host, username and port used in the app.
 
 ```sh
 /usr/bin/ssh -F /dev/null -T -a -x -S none \

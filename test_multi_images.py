@@ -94,7 +94,7 @@ class Attachments(unittest.TestCase):
         self.assertEqual(self.calls, [DATA])
 
     def test_invalid_images_rejected_as_a_unit(self):
-        for images in (None, {}, PNG, [], [None], [PNG, ""], [PNG, PNG[:-8]], [PNG] * 9,
+        for images in (None, {}, PNG, [], [None], [PNG, ""], [PNG, PNG[:-8]], [PNG] * (core.MAX_IMAGES + 1),
                        ["data:image/jpeg;base64,AAAA"], [padded_png(core.MAX_IMAGE + 1)]):
             with self.assertRaises(core.Problem) as exc:
                 self.chat.submit(dict(MESSAGE, images=images))
@@ -102,9 +102,20 @@ class Attachments(unittest.TestCase):
         with self.assertRaises(core.Problem):
             self.chat.submit(dict(MESSAGE, image=PNG))
         self.assertEqual(self.chat.list_chats()["chats"], [])
-        self.assertEqual(self.chat.submit(dict(MESSAGE, images=[PNG] * 8))["image_count"], 8)
+        self.assertGreaterEqual(core.MAX_IMAGES, 100)
+        self.assertEqual(self.chat.submit(dict(MESSAGE, images=[PNG] * core.MAX_IMAGES))["image_count"],
+                         core.MAX_IMAGES)
         self.finish()
-        self.assertEqual(self.calls, [(DATA[0],) * 8])
+        self.assertEqual(self.calls, [(DATA[0],) * core.MAX_IMAGES])
+
+    def test_large_mobile_batch_keeps_order_and_is_idempotent(self):
+        message = dict(MESSAGE, images=URIS * 12)
+        first = mobile.chat_route(self.chat, "/api/messages", message)
+        self.finish()
+        self.assertEqual(first["image_count"], 24)
+        again = mobile.chat_route(self.chat, "/api/messages", message)
+        self.assertEqual(first["chat_id"], again["chat_id"])
+        self.assertEqual(self.calls, [DATA * 12])
 
     def test_maximum_http_payload_and_aggregate_limit(self):
         image = padded_png(5 * 1024 * 1024)

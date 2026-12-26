@@ -63,7 +63,7 @@ class LiveDispatch(unittest.TestCase):
         self.assertIsNone(self.inbox.take())
         data = self.finish()
         self.assertEqual([r[1] for r in self.runs], ["original", "four", "five"])
-        self.assertEqual(self.runs[1][2], [("original", ""), ("two", ""), ("three", "answer for original")])
+        self.assertEqual(self.runs[1][2], [])  # Never rebuild native history from UI rows.
         self.assertEqual([m["text"] for m in data["messages"]], ["original", "two", "three", "four", "five"])
         self.assertEqual(data["unread_request_id"], "five")
         self.assertEqual([m["reply"] for m in data["messages"][:3]], [None, None, "answer for original"])
@@ -90,7 +90,7 @@ class LiveDispatch(unittest.TestCase):
 
     def test_no_overtaking_different_effort_or_scheduled_turn(self):
         self.add("different", effort="high")
-        self.add("next", effort="medium")
+        self.add("next", effort="default")
         self.assertIsNone(self.inbox.take())
         self.chat.stop(dict(request_id="different"))
         self.assertEqual(self.inbox.take().rid,"next")
@@ -110,12 +110,12 @@ class LiveDispatch(unittest.TestCase):
         data = self.finish()
         self.assertEqual([t['status'] for t in data['messages']], ["stopped","stopped","done"])
         self.assertEqual([r[1] for r in self.runs],["original","separate"])
-        self.assertEqual([r[0] for r in self.runs[-1][2]], ["original", "accepted"])
+        self.assertEqual(self.runs[-1][2], [])  # No replay of interrupted requests.
 
     def test_batch_setup_failure_does_not_restore_part_of_the_batch(self):
         self.add("prepare")
         self.add("correction")
-        with patch("run_history.build", side_effect=ValueError("broken")):
+        with patch.object(self.chat, "_prepare_sources", side_effect=core.Problem(409, "Endpoint changed")):
             data = self.finish()
         self.assertEqual(len(self.runs), 1)
         self.assertEqual(data["messages"][-1]["status"], "error")
@@ -169,6 +169,33 @@ class Protocol(unittest.TestCase):
 
     def event(self,session,method,**params):
         return session.event({"method":method, "params":dict(threadId="a", turnId="b", **params)})
+
+    def test_input_question_ends_local_stream_without_approval(self):
+        import completion
+        self.opts["run_receipt"] = {"checks": {}}
+        messages = [dict(id=k,result=r) for k,r in enumerate([{},{"thread":{"id":"a"}},{"turn":{"id":"b"}}],1)]
+        messages.append(dict(id=9, method="item/tool/requestUserInput", params=dict(threadId="a", turnId="b",
+            questions=[dict(id="private-id", question="Choose a format", isSecret=False,
+                            options=[dict(label="PDF",description="Print"),dict(label="HTML")]),
+                       dict(question="What title?", options=None)])))
+        stream=SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(
+            b"".join(json.dumps(msg).encode()+b"\n" for msg in messages)))
+        value=live_run.run(stream,"codex",("Initial", None),self.opts,threading.Event())
+        self.assertEqual(value,"Choose a format\n1. PDF - Print\n2. HTML\n\nWhat title?")
+        self.assertNotIn(b'"answers"',stream.stdin.getvalue())
+        facts=self.opts["run_receipt"]["checks"]
+        self.assertEqual(completion.decide(value,evidence=facts),("waiting","user_decision"))
+        self.assertNotIn("private-id",str(self.opts["run_receipt"]))
+
+    def test_reject_stale_secret_or_malformed_question(self):
+        c=self.codex()
+        self.opts["run_receipt"]={"checks":{}}
+        for thread,turn,question in [("a","old",{"question":"Q?"}),("x","b",{"question":"Q?"}),
+                ("a","b",{"question":"Q?","isSecret":True}),("a","b",{"question":"Q?","options":[1]})]:
+            self.assertIsNone(c.event(dict(id=9,method="item/tool/requestUserInput",
+                             params=dict(threadId=thread,turnId=turn,questions=[question]))))
+            self.assertIn("error",self.sent[-1])
+            self.assertFalse(self.opts["run_receipt"]["checks"])
 
     def test_no_implicit_developer_prompt(self):
         self.codex()

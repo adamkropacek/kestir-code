@@ -114,7 +114,7 @@ class PC(unittest.TestCase):
                      work_instructions="private-rules", local_agents={"private-agent": {}})
         with patch.object(pc, "_invoke", return_value="ok") as run:
             pc.run("codex", "hello", [], None, threading.Event(),
-                     options=dict(local, machine="mac", permission="read-only"))
+                     options=dict(local, machine="pc", permission="read-only"))
         packet, _, options = run.call_args.args
         self.assertEqual(options["machine"], "pc")
         self.assertFalse(local.keys() & options.keys())
@@ -129,13 +129,11 @@ class PC(unittest.TestCase):
                     request_id="pc-test", workspace=r"C:\test & café (1)")
         with patch("pc._invoke", return_value="  OK\n") as invoke:
             result = pc.run("codex", "résumé\n$() & END", [("a", "b")], b"pic", threading.Event(), options=opts)
-            self.assertEqual(result, "OK")
+            self.assertEqual(result, "  OK\n")  # Preserve the provider's original formatting.
             head, body, png, end = invoke.call_args.args[0].splitlines()
             self.assertEqual(end, b"END")
             self.assertEqual(base64.b64decode(png), b"pic")
-            self.assertIn('{"role": "user", "content": "a"}', base64.b64decode(body).decode())
-            self.assertIn('{"role": "assistant", "content": "b"}', base64.b64decode(body).decode())
-            self.assertTrue(base64.b64decode(body).decode().endswith("résumé\n$() & END"))
+            self.assertEqual(base64.b64decode(body).decode(), "résumé\n$() & END")
             header = json.loads(head)
             self.assertEqual(header["workspace"], opts["workspace"])
             self.assertEqual(header["provider"], "codex")
@@ -326,8 +324,7 @@ time.sleep(.6)
         self.assertEqual((second["status"], second["reply"]), ("done", "ok"))
         self.assertEqual(stream.call_count, 2)
         sent = base64.b64decode(stream.call_args.args[1].splitlines()[2]).decode()
-        self.assertTrue(sent.endswith("follow up"))
-        self.assertIn(core.UNFINISHED, sent)
+        self.assertEqual(sent, "follow up")
 
 
 @unittest.skipUnless(os.environ.get("KESTIR_PC_SMOKE") == "1", "opt-in read-only test on the paired PC")

@@ -1,5 +1,6 @@
 """One offline Parakeet request. Input is raw 16 kHz mono s16le, output is JSON."""
 import contextlib
+import re
 import json
 from pathlib import Path
 import sys
@@ -8,6 +9,86 @@ RATE = 16000
 MIN_BYTES, MAX_BYTES = 2 * int(0.35 * RATE), 2 * 180 * RATE
 ROOT = Path.home() / ".local/share/kestir-code/dictation"
 MODEL = ROOT / "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+
+
+# Keep addresses, paths, identifiers and inline code out of the vocabulary.
+PROTECTED = re.compile(r'`[^`\n]*`|(?<!\S)\S*(?:[@/\\]|\w[._-]\w)\S*')
+WORD = re.compile(r"\w+(?:['’]\w+)*")
+FILE = ROOT / "vocabulary.txt"
+
+
+def alternatives(value):
+    return [tuple(entry.casefold().split()) for entry in value.split("|")]
+
+
+def load_vocabulary(path):
+    rules = {}
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 256_000:
+            return rules
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return rules
+    except (OSError, UnicodeError) as error:
+        print("Dictionary unavailable", type(error).__name__, file=sys.stderr)
+        return rules
+    for number, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        target, _, right = line.partition("=")
+        aliases, marker, condition = right.partition("?")
+        phrases = alternatives(aliases)
+        cues = alternatives(condition) if marker else []
+        if (not target.strip() or any(not p or not all(WORD.fullmatch(w) for w in p)
+                                     for p in phrases + cues) or any(len(c) != 1 for c in cues)):
+            print("Invalid dictionary line", number, file=sys.stderr)
+            continue
+        for phrase in phrases:
+            rules.setdefault(phrase[0], []).append((phrase, target.strip(), {c[0] for c in cues}))
+    for entries in rules.values():
+        entries.sort(key=lambda entry: -len(entry[0]))
+    return rules
+
+
+def _sentence(match, rules):
+    text = match.group()
+    tokens = list(WORD.finditer(text))
+    words = tuple(t.group().casefold() for t in tokens)
+    parts = []
+    pos = i = 0
+    while i < len(words):
+        for phrase, target, cues in rules.get(words[i], ()):
+            end = i + len(phrase)
+            if words[i:end] != phrase:
+                continue
+            start_char, end_char = tokens[i].start(), tokens[end-1].end()
+            source = text[start_char:end_char]
+            if len(phrase) > 1 and tuple(source.casefold().split()) != phrase:
+                continue
+            if cues and cues.isdisjoint(words[max(0, i-18):i] + words[end:end+18]):
+                continue
+            if source[0].isupper() and target[0].islower():
+                target = target[0].upper() + target[1:]
+            parts.extend((text[pos:start_char], target))
+            pos = end_char
+            i = end
+            break
+        else:
+            i += 1
+    return "".join(parts) + text[pos:]
+
+
+def correct(text, path=FILE):
+    rules = load_vocabulary(path)
+    if not rules:
+        return text
+    parts = []
+    pos = 0
+    for item in PROTECTED.finditer(text):
+        parts.extend((re.sub(r"[^.!?;\n]+", lambda m: _sentence(m, rules), text[pos:item.start()]), item.group()))
+        pos = item.end()
+    parts.append(re.sub(r"[^.!?;\n]+", lambda m: _sentence(m, rules), text[pos:]))
+    return "".join(parts)
 
 
 def chunks(pcm, np):
@@ -41,7 +122,7 @@ def decode(raw):
         stream.accept_waveform(RATE, chunk)
         recognizer.decode_stream(stream)
         parts.append(stream.result.text.strip())
-    return " ".join(filter(None, parts))
+    return correct(" ".join(filter(None, parts)))
 
 
 if __name__ == "__main__":

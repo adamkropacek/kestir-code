@@ -134,6 +134,18 @@ class ReplyImages(unittest.TestCase):
             self.assertEqual(self.preview(rid, source)["path"], str(other))
         self.assertEqual(self.preview(self.complete(source), source)["path"], str(self.root / "a.png"))
 
+    def test_historical_replies_still_use_the_original_image_scope(self):
+        source = "![output](a.png)"
+        rid = self.complete(source)
+        for status in ("waiting", "incomplete"):
+            with self.chat.lock, self.chat.db:
+                self.chat.db.execute("UPDATE turns SET status=?,error=NULL WHERE request_id=?", (status, rid))
+            self.assertEqual(self.preview(rid, source)["path"], str(self.root / "a.png"))
+            self.unavailable(rid, "![](b.png)")
+            with self.chat.lock, self.chat.db:
+                self.chat.db.execute("UPDATE turns SET error='Failed' WHERE request_id=?", (rid,))
+            self.unavailable(rid, source)
+
     def test_no_other_turn_prompt_progress_import_or_remote(self):
         source = "![output](a.png)"
         rid = self.complete(source)

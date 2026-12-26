@@ -17,6 +17,8 @@ class SessionTitles(unittest.TestCase):
         self.enterContext(patch.object(providers, "WORKSPACE", self.home / "workspace"))
         self.enterContext(patch.object(providers, "codex_models", return_value=[]))
         self.enterContext(patch.object(providers, "claude_models", return_value=[]))
+        self.enterContext(patch("provider_setup.subscription_login", return_value=True))
+        self.enterContext(patch.object(providers, "_command", side_effect=lambda name: [name]))
         self.enterContext(patch.object(providers, "_invoke", self.invoke))
         self.started, self.release = threading.Event(), threading.Event()
         self.requests = []
@@ -60,7 +62,7 @@ class SessionTitles(unittest.TestCase):
         for provider in ("codex", "claude"):
             cid = self.send(provider, "How do I move ORION cron jobs to a queue?", provider=provider)
             data = self.wait(cid)
-            expected = "ORION Queue migration" if provider == "claude" else core.initial_title("How do I move ORION cron jobs to a queue?")
+            expected = core.initial_title("How do I move ORION cron jobs to a queue?")
             self.assertEqual(data["title"], expected)
             self.assertEqual(data["messages"][0]["reply"], "OK")
             self.assertNotIn("chat-title", repr(events.read(provider)))
@@ -115,29 +117,64 @@ class SessionTitles(unittest.TestCase):
             self.assertEqual(self.requests[-1], (key, requested))
             self.assertEqual(data["status"], "error" if key == "failure" else "done")
 
-    def test_invalid_or_unrelated_metadata(self):
-        for name in ("https://example.test/a", "user@example.test issue", "API_TOKEN abc", "12345678 test",
-                     "Project Topic", "x", "One two three four five six seven", "<img src=x>", "a"*70):
-            titles = []
-            hint = sources.TitleHint(titles.append)
-            self.assertEqual(hint.clean("<chat-title>"+name+"</chat-title>\nOK"), "OK")
-            self.assertFalse(titles)
-        title = "<chat-title>ORION Queue migration</chat-title>"
-        for kind in ("reply", "commentary"):
-            titles = []
-            hint = sources.TitleHint(titles.append)
-            for i, char in enumerate(title):
-                event = dict(type=kind, text=char if kind == "commentary" else title[:i+1])
-                self.assertEqual(hint.filter_event(event)["text"], "")
-            self.assertEqual(titles, ["ORION Queue migration"])
-            self.assertEqual(hint.clean("Example: "+title), "Example: "+title)
-            self.assertEqual(hint.clean("  <code>OK</code>"), "  <code>OK</code>")
-        titles = []
-        hint = sources.TitleHint(titles.append)
-        hint.filter_event(dict(type="reply", text=title, parent_tool_use_id="subtask"))
-        self.assertFalse(titles)
-        self.assertEqual(hint.clean("OK"), "OK")
+    def test_provider_output_cannot_rename_a_local_chat(self):
+        for provider in ("codex", "claude"):
+            key = "metadata-" + provider
+            reply = "<chat-title>Do not use this</chat-title>\nOK"
+            with patch.object(providers, "_invoke", return_value=reply) as invoke:
+                data = self.wait(self.send(key, "Fix search in Kestir Code.", provider=provider))
+            self.assertEqual(data["title"], "Search Kestir Code")
+            self.assertEqual(data["messages"][0]["reply"], reply)
+            self.assertNotIn("title_hint", invoke.call_args.args[4])
 
     def test_product_and_link(self):
         self.assertEqual(sources.title_for("When did I first buy Claude Code on this account?"), "Claude Code Purchase date")
         self.assertEqual(sources.title_for("https://example.test/secret\nFix search in Kestir Code."), "Search Kestir Code")
+
+    def test_local_style_is_scoped_and_never_asks_another_model(self):
+        for key in ("first", "second"):
+            cid = self.send(key, "Fix the filter in ORION")
+            self.wait(cid)
+            self.chat.edit(cid, {"title": "Private " + key + " - Example"})
+        self.assertNotIn("title_source", self.chat.detail(cid))
+        for key, text, expected, settings in (
+                ("local", "Check the budget for ORION.", "ORION - Budget", {}),
+                ("english", "Please check the budget for ORION.", "ORION - Budget", {}),
+                ("other", "Check the budget for ORION.", "ORION Budget", {"group": "Other"}),
+                ("private", "Check the budget for ORION. Without memory.", "ORION Budget", {}),
+                ("manual", "ORION - My topic", "ORION - My topic", {})):
+            cid = self.send(key, text, **settings)
+            self.assertEqual(self.wait(cid)["title"], expected)
+            self.assertEqual(self.requests.count((key, False)), 1)
+        self.assertEqual(len(self.requests), 7)
+        with patch.object(self.chat.accounts, "invoke", side_effect=AssertionError) as invoke:
+            self.chat.edit(cid, {"auto_title": True})
+            invoke.assert_not_called()
+        self.assertIsNone(self.chat.db.execute("SELECT title_source FROM chats WHERE id=?", (cid,)).fetchone()[0])
+
+    def test_no_subscription_still_names_locally(self):
+        with patch("provider_setup.subscription_login", return_value=False):
+            data = self.wait(self.send("offline", "Check the budget for ORION."))
+        self.assertEqual(data["title"], "ORION Budget")
+        self.assertEqual(data["status"], "error")
+        self.assertEqual(self.requests, [])
+
+    def test_spoken_topic_in_original_language(self):
+        self.assertEqual(sources.title_for("Potřeboval bych od tebe, abys mi prosím opravil vyhledávání zpráv."),
+                         "Vyhledávání zpráv")
+        self.assertEqual(sources.title_for("Můžeš prosím zjistit proč nefungují notifikace na mobilu?"),
+                         "Nefungují notifikace na mobilu")
+        self.assertEqual(sources.title_for("Ahoj, mám pro tebe takový úkol. Oprav chybu přihlášení."),
+                         "Oprav chybu přihlášení.")
+
+    def test_paid_api_receives_only_the_user_turn(self):
+        text = "Check the budget for ORION."
+        with patch.object(self.chat.accounts, "models", return_value=[{"id": "custom-demo"}]), \
+                patch.object(self.chat.accounts, "invoke", return_value="OK") as invoke:
+            cid = self.chat.submit(dict(request_id="custom", provider="custom", model="custom-demo",
+                                        text=text, machine="mac", speed="standard",
+                                        permission="read-only", effort="auto"))["chat_id"]
+            self.assertEqual(self.wait(cid)["title"], "ORION Budget")
+            self.chat.edit(cid, {"auto_title": True})
+            invoke.assert_called_once()
+            self.assertEqual(invoke.call_args.args[1:3], (text, []))

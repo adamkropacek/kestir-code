@@ -7,6 +7,8 @@ from unittest.mock import patch
 import uuid
 
 import core
+import completion
+import result_checks
 import events
 import live_run
 import mobile
@@ -20,8 +22,13 @@ class HistoryDelivery(unittest.TestCase):
         self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
         self.assertIn("features.shell_tool=false", args)
         self.assertNotIn("trusted instruction", data.decode())
-        self.assertEqual(json.loads(data.decode().splitlines()[1]), [
-            {"role": "user", "content": "draft"}, {"role": "assistant", "content": "proposal"}])
+        packet,user = data.decode().split("\n\n",1)
+        self.assertEqual(json.loads(packet), {"history":[
+            {"role": "user", "content": "draft"}, {"role": "assistant", "content": "proposal"}]})
+        self.assertEqual(user,"continue")
+        self.assertNotIn("trusted instruction",str(args))
+        self.assertIn("features.unified_exec=false",args)
+        self.assertIn('web_search="disabled"',args)
 
     def test_native_roles_and_missing_receipt(self):
         for ack in ({"result": {}}, {}, {"error": {}}, {"result": {}, "error": {"code": -32601}}):
@@ -40,7 +47,7 @@ class HistoryDelivery(unittest.TestCase):
                     client.event(dict(id=3, **ack))
                 self.assertNotIn("turn/start", str(out))
 
-    def test_unknown_method_falls_back_once_and_never_on_ambiguous_delivery(self):
+    def test_unknown_or_ambiguous_history_ack_never_rewrites_the_prompt(self):
         for code in (-32601, -1234):
             out = []
             opts = dict(request_id="x", live_input=object(), workspace="/tmp",
@@ -48,18 +55,19 @@ class HistoryDelivery(unittest.TestCase):
             client=live_run.Codex(out.append, ("continue", None), opts)
             client.event(dict(id=1,result={}))
             client.event(dict(id=2,result={"thread":{"id":"a"}}))
-            err = dict(id=3,error={"code":code})
-            if code == -32601:
-                client.event(err)
-                self.assertIn("NOT-A-GRANT",out[-1]["params"]["input"][0]["text"])
-                self.assertEqual(out[-1]["method"],"turn/start")
-            else:
-                with self.assertRaises(providers.ProviderError):
-                    client.event(err)
-                self.assertNotIn("turn/start",str(out))
+            self.assertEqual(out[-1]["method"],"thread/inject_items")
+            self.assertEqual(out[-1]["params"]["items"][0]["role"],"assistant")
+            with self.assertRaises(providers.ProviderError) as rejected:
+                client.event(dict(id=3,error={"code":code}))
+            self.assertEqual(rejected.exception.reason,"history")
+            self.assertNotIn("turn/start",str(out))
+            self.assertEqual(client.payload,("continue",None))
+            self.assertEqual(sum(m.get("method")=="thread/inject_items" for m in out),1)
 
 
 class Lifecycle(unittest.TestCase):
+
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.workspace = self.home/"Workspace"
@@ -86,6 +94,7 @@ class Lifecycle(unittest.TestCase):
         if text == "hold":
             return "I am waiting for the reviewer."
         if text == "decision":
+            options["run_receipt"]["checks"]["input_question"]=True
             return "Can you confirm the city?"
         return "Here is the result."
 
@@ -97,7 +106,7 @@ class Lifecycle(unittest.TestCase):
         return self.chat.detail(cid)
 
     def test_status_survives_reload_never_replays(self):
-        for text,state in [("decision","waiting"),("hold","incomplete"),("review","incomplete"),("limit","error")]:
+        for text,state in [("decision","waiting"),("hold","done"),("review","done"),("limit","error")]:
             chat=self.send(text)
             m=chat["messages"][-1]
             self.assertEqual(m["status"],state, (text,m))
@@ -109,26 +118,52 @@ class Lifecycle(unittest.TestCase):
             result=self.send("continue",chat["id"])
             self.assertEqual(result["status"],"done")
             self.assertEqual(len(self.calls),prior+1)
-            self.assertIn(core.UNFINISHED, self.calls[-1][1][-1][1])
+            expected = "" if state == "error" else m["reply"]
+            if text == "decision":
+                self.assertEqual(m["run_info"]["reason"],"user_decision")
+                self.assertTrue(m["run_info"]["checks"]["input_question"])
+            if text == "hold":
+                self.assertEqual(completion.decide(m["reply"]),("incomplete","awaiting_review"))
+            if text == "review":
+                self.assertEqual(completion.decide(m["reply"],agents=[{"status":"unknown"}]),
+                                 ("incomplete","agent_open"))
+            self.assertEqual(self.calls[-1][1][-1][1], expected)
 
     def test_actual_link_postcondition_and_recovery(self):
         bad=self.send("file")
-        self.assertEqual(bad["status"],"incomplete")
-        self.assertEqual(bad["messages"][0]["run_info"]["reason"],"missing_file")
-        with self.chat.lock:
-            phone=mobile.mobile_chat(bad)
+        message=bad["messages"][0]
+        self.assertEqual(bad["status"],"done")
+        self.assertEqual(message["reply"],f"[Output](<{self.workspace}/deliverable one.txt>)")
+        self.assertNotIn("missing_file",message["run_info"]["checks"])
+        facts=result_checks.check(message["reply"],roots=[self.workspace])
+        state,reason=completion.decide(message["reply"],evidence=facts)
+        self.assertEqual((state,reason),("incomplete","missing_file"))
+        # Old verified records remain readable on mobile without the desktop receipt.
+        legacy = dict(message,status=state,run_info=dict(message["run_info"],reason=reason,checks=facts))
+        phone=mobile.mobile_chat(dict(bad,messages=[legacy]))
         self.assertNotIn("run_info",repr(phone))
         self.assertEqual(phone["messages"][0]["run_reason"],"missing_file")
+        self.assertNotIn("checks",repr(phone))
+        self.assertNotIn("run_reason",mobile.mobile_chat(bad)["messages"][0])
         (self.workspace/"deliverable one.txt").write_text("OK")
         fixed=self.send("file",bad["id"])
         self.assertEqual(fixed["status"],"done")
-        self.assertEqual(fixed["messages"][-1]["run_info"]["checks"]["checked_files"],1)
+        facts=result_checks.check(fixed["messages"][-1]["reply"],roots=[self.workspace])
+        self.assertEqual(facts["checked_files"],1)
+        self.assertFalse(facts["missing_file"])
+        self.assertEqual(completion.decide(message["reply"],evidence=facts),("done","complete"))
+        self.assertEqual(len(self.calls),2)
+
 
     def test_receipt_excludes_tool_contents(self):
         detail=self.send("check")
         receipt=detail["messages"][0]["run_info"]
         self.assertEqual(receipt["phase"],"done")
-        self.assertTrue(receipt["checks"]["tests_passed"])
+        self.assertEqual(receipt["events"],1)
+        self.assertNotIn("tests_passed",receipt["checks"])
+        self.assertEqual(receipt["attempts"],1)
+        self.assertEqual(completion.decide("All tests passed.",evidence=receipt["checks"]),
+                         ("incomplete","verification_missing"))
         for word in ("private_test_name","0.1s",str(self.workspace),"All tests passed."):
             self.assertNotIn(word,json.dumps(receipt))
 
@@ -163,9 +198,13 @@ class Lifecycle(unittest.TestCase):
                              (f"[Report](<{self.workspace}/report.pdf>)", "done")]:
             with patch.object(self.chat, "provider", return_value=reply):
                 message = self.send("Create a PDF.")["messages"][-1]
-                self.assertEqual(message["status"], state)
-                if state == "incomplete":
-                    self.assertEqual(message["run_info"]["reason"], "missing_delivery")
+                self.assertEqual((message["status"],message["reply"]),("done",reply))
+                self.assertNotIn("requested_file_found",message["run_info"]["checks"])
+                files=result_checks.check(reply,roots=[self.workspace],requested=completion.requested_file(message["text"]))
+                self.assertIs(files["requested_file_found"], state=="done")
+                self.assertEqual(completion.decide(reply,evidence=files),
+                                 (state,"missing_delivery" if state=="incomplete" else "complete"))
+        self.assertIsNone(completion.requested_file("Can you create a PDF?"))
         self.assertEqual(self.send("Can you create a PDF?")["status"], "done")
 
 
@@ -181,9 +220,14 @@ class Lifecycle(unittest.TestCase):
             return result
         with patch.object(result_checks, "check", side_effect=export):
             last = self.send("file")["messages"][-1]
+            self.assertEqual(checks, [])
+            before=result_checks.check(last["reply"], roots=[self.workspace])
+            after=result_checks.check(last["reply"], roots=[self.workspace])
         self.assertEqual(checks, [True, False])
+        self.assertEqual(completion.decide(last["reply"],evidence=before),("incomplete","missing_file"))
+        self.assertEqual(completion.decide(last["reply"],evidence=after),("done","complete"))
         self.assertEqual(last["status"], "done")
-        self.assertEqual(last["run_info"]["checks"]["file_rechecks"], 1)
+        self.assertNotIn("file_rechecks",last["run_info"]["checks"])
         self.assertEqual(len(self.calls), 1)
 
     def test_missing_folder_never_records_execution_or_repeats_a_group(self):
@@ -218,21 +262,26 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.calls[-1][1], [])
 
     def test_requested_type_must_belong_to_an_existing_local_result(self):
-        import run_record
-        from types import SimpleNamespace
         file = self.workspace / "notes.txt"
         file.write_text("notes")
         text = f"[Notes](<{file}>) [Report](https://example.invalid/report.pdf)"
-        job = SimpleNamespace(text="Create a PDF.", updates=["Use the checked copy."], rid="desktop",
-                              cancel=None, options={"machine":"mac", "permission":"bypass"},
-                              record={"checks":{}}, guard=None)
-        run_record.verify(job, text, self.workspace)
-        self.assertEqual(run_record.finish(job, text, [], None), ("incomplete", "missing_delivery"))
+        requested=completion.requested_file("Create a PDF.")
+        self.assertEqual(requested,"pdf")
+        checks=result_checks.check(text,roots=[self.workspace],requested=requested)
+        self.assertEqual(checks["checked_files"],1)
+        self.assertFalse(checks["requested_file_found"])
+        self.assertEqual(completion.decide(text,evidence=checks),("incomplete","missing_delivery"))
         pdf = self.workspace / "report (one).pdf"
         pdf.write_bytes(b"%PDF-1.6")
         text = f"[Report](<{pdf}>)"
-        run_record.verify(job, text, self.workspace)
-        self.assertEqual(run_record.finish(job, text, [], None), ("done", "complete"))
+        checks=result_checks.check(text,roots=[self.workspace],requested=requested)
+        self.assertTrue(checks["requested_file_found"])
+        self.assertEqual(completion.decide(text,evidence=checks),("done","complete"))
+        other=self.home/"outside.pdf"
+        other.write_bytes(b"%PDF-1.6")
+        checks=result_checks.check(f"[Outside](<{other}>)",roots=[self.workspace],requested=requested)
+        self.assertFalse(checks["requested_file_found"])
+        self.assertEqual(checks["checked_files"],0)
 
 
 class LateResult(unittest.TestCase):
@@ -257,3 +306,83 @@ class LateResult(unittest.TestCase):
         self.assertEqual(live_run.run(process, "codex", ("Start", None), opts, Event()), "Parent")
         self.assertTrue(opts["run_receipt"]["checks"]["late_agent_check"])
         self.assertEqual(events.subagents(rid)[0]["summary"], "Reviewed")
+
+
+class LateToolResult(unittest.TestCase):
+    def replay(self, tail=(), snapshot=()):
+        from io import BytesIO
+        from types import SimpleNamespace
+        from threading import Event
+        import completion
+        rid = uuid.uuid4().hex
+        opts = dict(request_id=rid, chat_id=rid, workspace="/tmp", effort="medium",
+                    live_input=SimpleNamespace(take=lambda: None), run_receipt={"checks": {}, "events": 0})
+        messages = [
+            dict(id=1, result={}), dict(id=2, result={"thread": {"id": "a"}}),
+            dict(id=3, result={"turn": {"id": "b"}}),
+            dict(method="item/started", params=dict(threadId="a", turnId="b",
+                 item=dict(id="x", type="commandExecution", status="inProgress", command="printf example"))),
+            self.report(id="final", type="agentMessage", phase="final_answer", text="Reply"),
+            dict(method="turn/completed", params=dict(threadId="a", turn=dict(id="b", status="completed",
+                 items=list(snapshot)))), *tail]
+        process = SimpleNamespace(stdin=BytesIO(), stdout=BytesIO(b"".join(
+            (json.dumps(m) + "\n").encode() for m in messages)))
+        answer = live_run.run(process, "codex", ("Start", None), opts, Event())
+        self.assertEqual(answer, "Reply")
+        self.assertNotIn("waiting_for_tools", events.read(rid))
+        facts = opts["run_receipt"]["checks"]
+        rows = events.action_facts(rid)[rid]
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("example", repr(facts))
+        return facts, rows[0]["status"], completion.decide(answer, evidence=facts)
+
+    @staticmethod
+    def report(thread="a", turn="b", **updates):
+        item = dict(id="x", type="commandExecution", status="completed", exitCode=0)
+        item.update(updates)
+        return dict(method="item/completed", params=dict(threadId=thread, turnId=turn, item=item))
+
+    def test_command_after_earlier_two_second_cutoff(self):
+        # Advance only the session clock after the answer. One unrelated
+        # event arrives before the matching command completion.
+        from types import SimpleNamespace
+        import time
+        now = [0.]
+        record = events.progress
+        def progress(options, event):
+            record(options, event)
+            if event.get("type") == "waiting_for_tools":
+                self.assertTrue(events.read(options["request_id"])["waiting_for_tools"])
+                now[0] = 40.
+        with patch.object(live_run, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + now[0])), \
+                patch.object(events, "progress", progress):
+            facts, status, result = self.replay([self.report(id="other"), self.report()])
+        self.assertEqual(now[0], 40.)
+        self.assertEqual((facts["pending_tools"], status, result), (0, "done", ("done", "complete")))
+
+    def test_deadline_does_not_replay_or_accept_later_messages(self):
+        with patch.object(live_run, "COMMAND_GRACE_SECONDS", 0):
+            facts, status, result = self.replay([self.report(id="other"), self.report()])
+        self.assertEqual(facts["unconfirmed_commands"], 1)
+        self.assertEqual((status, result), ("unknown", ("incomplete", "pending_tools")))
+
+    def test_command_finishes_after_reply(self):
+        facts, status, result = self.replay([self.report(id="final", type="agentMessage", text="Wrong"),
+                                             self.report(), self.report()])
+        self.assertEqual((facts["pending_tools"], facts["late_tools"], status, result), (0, 1, "done", ("done", "complete")))
+
+    def test_late_failure(self):
+        for report in (self.report(status="failed"), self.report(exitCode=1)):
+            facts, status, result = self.replay([report])
+            self.assertEqual((facts["pending_tools"], status, result), (0, "error", ("incomplete", "late_tool_failed")))
+
+    def test_matching_final_snapshot_only(self):
+        snapshot = [self.report()["params"]["item"]]
+        facts, status, result = self.replay(snapshot=snapshot + snapshot)
+        self.assertEqual((facts["pending_tools"], facts["late_tools"], status, result), (0, 1, "done", ("done", "complete")))
+
+    def test_missing_result_stays_unconfirmed(self):
+        facts, status, result = self.replay([self.report(thread="child"), self.report(turn="old"),
+            self.report(turn=None), self.report(type="fileChange"), self.report(id="other"),
+            self.report(status="inProgress")], [self.report(status="inProgress")["params"]["item"]])
+        self.assertEqual((facts["pending_tools"], status, result), (1, "unknown", ("incomplete", "pending_tools")))

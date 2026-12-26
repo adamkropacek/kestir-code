@@ -35,7 +35,7 @@ class UpdateButton(unittest.TestCase):
         swift = (Path(__file__).parent / "macos/KestirLocal.swift").read_text(encoding="utf-8")
         script = swift.split('let updateClicks = WKUserScript(source: """', 1)[1].split('"""', 1)[0]
         self.assertNotIn("NSTitlebarAccessoryViewController", swift)
-        with patch.object(providers, "_invoke", self.invoke), self.site(self.playwright.chromium, width, 834) as (page, server):
+        with patch("provider_setup.subscription_login", return_value=True), patch.object(providers, "_invoke", self.invoke), self.site(self.playwright.chromium, width, 834) as (page, server):
             # Skip first-launch installation in the isolated profile. From this
             # point the real dispatcher runs up to the mocked CLI boundary.
             server.chat.provider = providers.native_provider
@@ -51,6 +51,8 @@ class UpdateButton(unittest.TestCase):
                 self.assertEqual(button.is_visible(), state != "hidden")
                 self.assertEqual(button.is_enabled(), state in ("available", "failed", "restart"))
                 self.assertTrue(q(".brand").evaluate("el=>el.scrollWidth<=el.clientWidth+1"))
+            expect(button).to_have_accessible_name(button.get_attribute('title'))
+            expect(button.locator('span')).to_have_css('clip-path', 'inset(50%)')
             button.evaluate("el=>el.click()")
             self.assertEqual(page.evaluate("clicks"), [])
             button.locator("svg").click()

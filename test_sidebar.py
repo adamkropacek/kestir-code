@@ -90,7 +90,7 @@ class Sidebar(unittest.TestCase):
                 expect(q("#chats .list-heading")).to_have_count(1)
                 expect(q("#chats .project-group").first).to_have_text("MacBook")
                 expect(q("#chats .project-group").first).to_have_attribute("aria-expanded","false")
-                expect(q("#conversations-label")).to_have_text("Latest chats")
+                expect(q("#conversations-label")).to_have_text("More environments")
                 expect(q("#active-filter")).to_be_hidden()
                 expect(q("#chats")).not_to_contain_text("At import")
                 expect(q("#chats .chat")).to_have_count(11)

@@ -16,7 +16,207 @@ class GroupUI(unittest.TestCase):
     provider = test_browser.BrowserTest.provider
     site = test_browser.BrowserTest.site
 
-    def test_closed_folder_shows_running_chats_only(self):
+    def test_collapsed_unread_main_chat(self):
+        with self.site(self.playwright.chromium, 1360, 900) as (page, server):
+            now = int(time.time() * 1000)
+            with server.chat.lock, server.chat.db as db:
+                db.executemany('''INSERT INTO chats(id,title,provider,updated_at,group_name,sidebar_parent,
+                               parent_id,is_subsession,unread_request_id) VALUES (?,?,'codex',?,'Studio',?,?,?,?)''',
+                               [('root','Project',now,'',None,0,None),
+                                ('main','Checklist',now,'root',None,0,'reply'),
+                                ('branch','Branch',now,'','root',0,'fork'),
+                                ('sub','Parallel',now,'root','root',1,'side'),
+                                ('build','Build the package',now,'',None,0,None),
+                                ('review','Review the layout',now,None,'branch',1,None)])
+                db.executemany('''INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,started_at)
+                               VALUES (?,?,randomblob(32),'Check',0,?,'running',?)''',
+                               [('build','build',now-91000,now-90000), ('review','review',now-61000,now-60000)])
+                db.executemany('''INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply)
+                               VALUES (?,?,randomblob(32),'Check',0,?,'done','Complete')''',
+                               [('reply','main',now), ('fork','branch',now), ('side','sub',now)])
+            page.reload()
+            q = page.locator
+            folder = q('.custom-group[data-group="Studio"] .group')
+            expect(q('#chats .chat')).to_have_count(6)
+            folder.click()
+            expect(q('#chats .chat')).to_have_count(3)
+            expect(q('#chats .chat time[data-since]')).to_have_count(2)
+            expect(q('#chats .chat[data-chat-id=review]')).to_be_visible()
+            expect(q('#conversation-heading ~ .tree-row .chat')).to_have_count(0)
+            main = q('.chat[data-chat-id=main][data-unread]')
+            expect(main.locator('.session-dot[data-state=done]')).to_be_visible()
+            page.route('**/api/read', lambda route: route.fulfill(status=503, json={}))
+            with page.expect_response('**/api/read'):
+                main.click()
+            expect(q('#thread .reply')).to_contain_text('Complete')
+            expect(main).to_be_visible()
+            page.unroute('**/api/read')
+            page.evaluate('kestir.readVisibleReply()')
+            expect(q('#chats .chat')).to_have_count(2)
+            expect(q('#chats .chat time[data-since]')).to_have_count(2)
+            self.assertIsNone(server.chat.detail('main')['unread_request_id'])
+            expect(folder).to_have_attribute('aria-expanded', 'false')
+            folder.click()
+            expect(q('#chats .chat')).to_have_count(6)
+            expect(q('#chats .chat[data-unread]')).to_have_count(2)
+
+    def test_more_environments_keeps_unassigned_and_collapsed_chats(self):
+        with self.site(self.playwright.chromium, 1360, 960) as (page, server):
+            q = page.locator
+            folder = self.root / "Studio"
+            folder.mkdir()
+            wid = server.chat.register_workspace(folder)["id"]
+            now = int(time.time() * 1000)
+            with server.chat.lock, server.chat.db as db:
+                db.executemany("""INSERT INTO chats(id,title,provider,updated_at,workspace_id,pinned)
+                                VALUES (?,?,'codex',?,?,?)""",
+                               [('plan', 'Release plan', now, wid, 0),
+                                ('review', 'Check the build', now-1, 'default', 0),
+                                ('guide', 'User guide', now-2, 'default', 1)])
+            page.reload()
+            env = q('.environment').filter(has_text='Studio')
+            more = q('.more-environments')
+            latest = q('#conversation-heading ~ .tree-row .chat')
+            expect(q('.environment ~ .list-heading ~ #conversation-heading .more-environments')).to_have_count(1)
+            expect(latest).to_have_count(2)
+            env.locator('.project-group').click()
+            expect(latest).to_have_count(1)
+            expect(latest).to_have_attribute('data-chat-id', 'review')
+            expect(q('.chat[data-chat-id=plan]')).to_have_count(1)
+            more.click()
+            expect(latest).to_have_count(1)
+            env.locator('.project-group').click()
+            expect(latest).to_have_count(2)
+            more.click()
+            q('.list-heading .group').click()
+            expect(latest).to_have_count(3)
+            q('.list-heading .group').click()
+            expect(latest).to_have_count(2)
+            expect(q('#chats .chat')).to_have_count(3)
+            if output := os.environ.get('KESTIR_GROUP_QA'):
+                page.mouse.move(800, 600)
+                q('#sidebar').screenshot(path=Path(output)/'order.png', animations='disabled')
+
+    def test_hide_and_restore_sidebar_without_changing_the_chat(self):
+        with self.site(self.playwright.chromium, 1360, 960) as (page, server):
+            q = page.locator
+            folder = self.root / "Studio"
+            folder.mkdir()
+            wid = server.chat.register_workspace(folder)["id"]
+            with server.chat.lock, server.chat.db as db:
+                db.execute("""INSERT INTO chats(id,title,provider,updated_at,group_name,sidebar_parent,workspace_id)
+                              VALUES ('plan','Release plan','codex',?,'Studio','',?)""",
+                           (int(time.time() * 1000), wid))
+            page.reload()
+            group = q('.custom-group[data-group="Studio"]')
+            env = q('.environment').filter(has_text="Studio")
+            chat = q('.chat[data-chat-id=plan]')
+            expect(group).to_be_visible()
+            expect(env).to_be_visible()
+            group.hover()
+            page.route('**/api/preferences', lambda r: r.fulfill(status=400, json={'error': 'Not saved'})
+                       if r.request.method == 'POST' else r.fallback())
+            group.locator('.hide-sidebar').click()
+            expect(q('.visibility-error')).to_be_visible()
+            expect(group).to_be_visible()
+            page.unroute('**/api/preferences')
+            group.locator('.hide-sidebar').click()
+            expect(q('.visibility-error')).to_have_count(0)
+            expect(group).to_have_count(0)
+            expect(chat).to_be_visible()
+            if output := os.environ.get('KESTIR_GROUP_QA'):
+                env.hover()
+                q('#sidebar').screenshot(path=Path(output)/'environment.png', animations='disabled')
+            env.locator('.project-group').click()
+            env.locator('.hide-sidebar').click()
+            expect(env).to_have_count(0)
+            expect(chat).to_have_count(1)
+            page.reload()
+            expect(q('.more-environments')).to_be_visible()
+            expect(group).to_have_count(0)
+            expect(env).to_have_count(0)
+            expect(chat).to_be_visible()
+            q('.more-environments').click()
+            expect(q('.hidden-sidebar')).to_have_text('Hidden (2)')
+            if output := os.environ.get('KESTIR_GROUP_QA'):
+                q('#sidebar').screenshot(path=Path(output)/'restore.png', animations='disabled')
+            page.get_by_role('button', name='Restore folder Studio').click()
+            expect(group).to_be_visible()
+            expect(env).to_have_count(0)
+            page.get_by_role('button', name=re.compile('Restore environment Studio')).click()
+            expect(env).to_be_visible()
+            expect(q('.hidden-sidebar')).to_have_count(0)
+            expect(chat).to_have_count(1)
+            self.assertEqual(server.chat.detail('plan')['group'], 'Studio')
+            self.assertEqual(server.chat.detail('plan')['workspace_id'], wid)
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(page.evaluate("kestir.api('preferences').then(p=>p.hiddenSidebar)"), [])
+
+    def test_parent_age_follows_child_activity(self):
+        with self.site(self.playwright.chromium, 1360, 960) as (page, server):
+            now = int(time.time() * 1000)
+            last = now - 25 * 3600000
+            with server.chat.lock, server.chat.db as db:
+                db.executemany("""INSERT INTO chats(id,title,parent_id,provider,updated_at)
+                                  VALUES (?,?,?,'codex',?)""",
+                               [('plan','Release plan',None,now), ('notes','Release notes','plan',now)])
+                db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,options,finished_at)
+                              VALUES ('notes','notes',randomblob(32),'Review',0,?,'done','{"model":"test"}',?)""",
+                           (last - 86400000, last))
+            page.reload()
+            row = page.locator('.tree-row:has(.chat[data-chat-id=plan])')
+            age = row.locator('time')
+            timestamp = page.evaluate('t => new Date(t).toLocaleString()', last)
+            date = page.evaluate("""t => new Date(t).toLocaleDateString(undefined, {
+                day:'numeric', month:'short', year:new Date(t).getFullYear()===new Date().getFullYear()?undefined:'2-digit'
+            })""", last)
+            page.evaluate("kestir.reload()")
+            for expanded in ('true', 'false'):
+                expect(row.locator('.toggle')).to_have_attribute('aria-expanded', expanded)
+                row.hover()
+                expect(row.locator('.row-pin')).to_be_visible()
+                expect(row.locator('.row-more')).to_be_visible()
+                expect(age).to_be_visible()
+                expect(age).to_have_text(date)
+                if output := os.environ.get('KESTIR_GROUP_QA'):
+                    page.locator('#sidebar').screenshot(path=Path(output)/('family-'+expanded+'.png'), animations='disabled')
+                expect(age).to_have_attribute('title', timestamp)
+                if expanded == 'true':
+                    row.locator('.toggle').click()
+
+    def test_finished_parent_with_only_four_agents_keeps_date(self):
+        with self.site(self.playwright.chromium, 1360, 960) as (page, server):
+            last = int(time.time()*1000) - 48*3600000
+            with server.chat.lock, server.chat.db as db:
+                db.execute("""INSERT INTO chats(id,title,provider,updated_at,pinned)
+                              VALUES ('review','Review','codex',?,1)""", (last,))
+                db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,options,finished_at)
+                              VALUES ('review','review',randomblob(32),'Review',0,?,'done','{"model":"test"}',?)""",
+                           (last - 86400000, last))
+            page.evaluate("kestir.reload()")
+            page.evaluate("""last => kestir.setSidebarAgents('review',
+                ['Files','Navigation','Tests','Packaging'].map((name,i)=>({
+                 id:'check'+i,name,status:'done',created_at:last-75000-i*5000,finished_at:last-1000})))""", last)
+            q = page.locator
+            row = q('.tree-row:has(.chat[data-chat-id=review])')
+            expect(q('#chats .chat')).to_have_count(1)
+            q('.sidebar-agent-more').click()
+            expect(q('.sidebar-agent')).to_have_count(4)
+            day = page.evaluate("""t => new Date(t).toLocaleDateString(undefined, {
+                day:'numeric', month:'short', year:new Date(t).getFullYear()===new Date().getFullYear()?undefined:'2-digit'
+            })""", last)
+            for expanded in ('true', 'false'):
+                expect(row.locator('.toggle')).to_have_attribute('aria-expanded', expanded)
+                row.hover()
+                expect(row.locator('time')).to_be_visible()
+                expect(row.locator('time')).to_have_text(day)
+                expect(row.locator('.row-more')).to_be_visible()
+                if output := os.environ.get('KESTIR_GROUP_QA'):
+                    q('#sidebar').screenshot(path=Path(output)/('agents-'+expanded+'.png'), animations='disabled')
+                if expanded == 'true':
+                    row.locator('.toggle').click()
+
+    def test_closed_folder_keeps_only_running_chats_under_its_name(self):
         with self.site(self.playwright.chromium, 1440, 900) as (page, server):
             q = page.locator
             now = int(time.time()*1000)
@@ -30,7 +230,7 @@ class GroupUI(unittest.TestCase):
                 db.executemany("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,started_at)
                     VALUES (?,?,randomblob(32),'Check the release',0,?,?,?)""",
                     [(cid, cid, now-572000, state, now-570000 if state=='running' else None)
-                     for cid,state in [('studio','running'), ('peer','queued'), ('branch','done')]])
+                     for cid,state in [('studio','running'), ('peer','queued'), ('branch','done'), ('child','running')]])
             page.reload()
             folder = q('.custom-group[data-group="Studio"] .group')
             main = q('.chat[data-chat-id=studio]')
@@ -45,10 +245,15 @@ class GroupUI(unittest.TestCase):
             expect(q(".sidebar-agent")).to_have_count(2)
             folder.click()
             expect(folder).to_have_attribute("aria-expanded", "false")
-            expect(q("#chats .chat")).to_have_count(1)
+            latest = q("#conversation-heading ~ .tree-row .chat")
+            expect(latest).to_have_count(0)
+            expect(q("#chats .chat")).to_have_count(2)
+            expect(q('.custom-group[data-group="Studio"] + .tree-row .chat')).to_have_attribute('data-chat-id', 'studio')
+            expect(q('.custom-group[data-group="Studio"] + .tree-row + .tree-row .chat')).to_have_attribute('data-chat-id', 'child')
+            expect(q('.chat[data-chat-id=child] time[data-since]')).to_be_visible()
             expect(main.locator(".session-dot[data-state=running]")).to_be_visible()
             expect(main.locator("time[data-since]")).to_be_visible()
-            expect(q(".sidebar-agent,.tree-row .toggle,.tree-row .child-count")).to_have_count(0)
+            expect(q(".sidebar-agent")).to_have_count(0)
             main.click()
             expect(q("#title")).to_have_text("Build the desktop app")
             expect(folder).to_have_attribute("aria-expanded", "false")
@@ -58,15 +263,21 @@ class GroupUI(unittest.TestCase):
                 db.execute("UPDATE turns SET status='running',started_at=? WHERE chat_id='branch'", (now,))
                 db.execute("UPDATE chats SET updated_at=updated_at+1")
             page.evaluate("kestir.reload()")
-            expect(q("#chats .chat")).to_have_count(2)
+            expect(q("#chats .chat")).to_have_count(3)
             expect(branch).to_be_visible()
+            expect(latest).to_have_count(0)
             with server.chat.lock, server.chat.db as db:
                 db.execute("UPDATE turns SET status='done',reply='Complete' WHERE status='running'")
                 db.execute("UPDATE chats SET updated_at=updated_at+1")
             page.evaluate("kestir.reload()")
             expect(q("#chats .chat")).to_have_count(0)
+            expect(folder).to_have_attribute("aria-expanded", "false")
+            expect(folder.locator(".group-count")).to_have_text("4")
+            self.assertEqual(server.chat.detail("child")["group"], "Studio")
             folder.click()
             expect(q("#chats .chat")).to_have_count(4)
+            expect(latest).to_have_count(0)
+            expect(q('.tree-row:has(.chat[data-chat-id=branch]) + .tree-row .chat[data-chat-id=child]')).to_be_visible()
             expect(branch).to_be_visible()
 
     def test_sidebar_webkit(self):
@@ -108,6 +319,7 @@ class GroupUI(unittest.TestCase):
             plan.drag_to(group)
             expect(group.locator('.group-count')).to_have_text('2')
             expect(q('#chats .chat')).to_have_count(4)
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q('#edit-chat').click()
             expect(q('#edit-group')).to_have_value('Release')
             expect(q('#known-groups option')).to_have_count(2)
@@ -149,7 +361,7 @@ class GroupUI(unittest.TestCase):
             q('#group-destination').select_option('c:checks')
             q('#group-save').click()
             expect(group.locator('.group-count')).to_have_text('4')
-            group.locator('.icon').click()
+            group.get_by_role('button', name='Edit group Release').click()
             q('#group-name').fill('Launch')
             q('#group-save').click()
             launch = q('.custom-group[data-group="Launch"]')
@@ -157,7 +369,7 @@ class GroupUI(unittest.TestCase):
             page.reload()
             expect(launch.locator('.group-count')).to_have_text('4')
             expect(q('#chats .chat')).to_have_count(4)
-            launch.locator('.icon').click()
+            launch.get_by_role('button', name='Edit group Launch').click()
             q('#group-remove').click()
             expect(launch).to_have_count(0)
             expect(q('#chats .chat')).to_have_count(4)
@@ -206,6 +418,8 @@ class GroupUI(unittest.TestCase):
             with server.chat.lock, server.chat.db as db:
                 db.execute("""INSERT INTO chats(id,title,provider,updated_at,remote_enabled)
                               VALUES ('sample','Shared chat','codex',?,1)""", (int(time.time() * 1000),))
+                db.execute("""INSERT INTO chats(id,title,provider,updated_at,remote_enabled,parent_id,is_subsession)
+                              VALUES ('sub','Release notes','codex',?,1,'sample',1)""", (int(time.time() * 1000),))
             mac.reload()
             mac.locator('#show-more').click()
             mac.on('dialog', lambda dialog: dialog.accept())
@@ -219,7 +433,16 @@ class GroupUI(unittest.TestCase):
                 mac.get_by_role('button', name='Approve phone').click()
                 expect(phone.locator('#message')).to_be_visible()
                 phone.locator('#open-sidebar').click()
+                expect(phone.locator('#chats .chat')).to_have_count(2)
+                expect(phone.locator('.hide-sidebar,.hidden-sidebar,.restore-sidebar')).to_have_count(0)
+                date = phone.locator('#chats .family-age')
+                expect(date).to_be_visible()
+                expect(date).to_have_text(phone.evaluate("new Date().toLocaleDateString(undefined,{day:'numeric',month:'short'})"))
+                if output := os.environ.get('KESTIR_GROUP_QA'):
+                    phone.screenshot(path=Path(output)/'phone.png', animations='disabled')
+                phone.locator('#chats .toggle').tap()
                 expect(phone.locator('#chats .chat')).to_have_count(1)
+                expect(date).to_be_visible()
                 expect(phone.locator('#chats .chat[draggable=true]')).to_have_count(0)
                 expect(phone.locator('#new-group')).to_be_hidden()
             finally:
@@ -246,7 +469,10 @@ class GroupUI(unittest.TestCase):
             q('.tree-row:has(.chat[data-chat-id=sample]) .toggle').click()
             header = q('.list-heading .group' if pinned else '.custom-group .group')
             header.click()
-            expect(parent).to_have_count(0)
+            if pinned:
+                expect(parent).to_be_visible()
+            else:
+                expect(parent).to_have_count(0)
             q('#show-agents').click()
             q('#new-subsession').click()
             q('#message').fill('Review the signed build')
@@ -266,9 +492,11 @@ class GroupUI(unittest.TestCase):
             q('#message').fill('Separate child draft')
             if output := os.environ.get('KESTIR_GROUP_QA'):
                 page.screenshot(path=Path(output)/f'{engine.name}-parallel.png', animations='disabled')
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q('#relatives [data-relation=parent]').click()
             expect(q('#message')).to_have_value('Keep this parent draft')
             expect(q('#thread')).to_contain_text('Question 0')
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q('#relatives [data-relation=parallel]').click()
             expect(q('#message')).to_have_value('Separate child draft')
             # Draft text is restored before the selected chat finishes loading.
@@ -281,6 +509,7 @@ class GroupUI(unittest.TestCase):
             expect(q('#chats [data-child] .chat[data-subsession]')).to_have_count(0)
             self.assertEqual(server.chat.detail(cid)['sidebar_parent'], '')
             self.assertEqual(server.chat.detail(cid)['parent_id'], 'sample')
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q('#relatives [data-relation=parent]').click()
             expect(q('#message')).to_have_value('Keep this parent draft')
 

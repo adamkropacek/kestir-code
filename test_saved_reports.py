@@ -37,6 +37,63 @@ class SavedReports(unittest.TestCase):
         events.progress(options,{'type':'turn.completed'})
         return 'Complete.'
 
+    def test_tool_loop_total_does_not_replace_context(self):
+        opts = dict(request_id=self.rid,chat_id='example')
+        events.progress(opts, dict(type='usage', usage=dict(input_tokens=42)))
+        events.progress(opts, {'type':'turn.completed','cumulative_only':True,
+                               'usage':dict(input_tokens=900,output_tokens=11)})
+        self.assertEqual(events.turn_usage('example',self.rid),('',900,11))
+        self.assertEqual(events.context_tokens('example',self.rid),42)
+        self.assertIsNone(events.context_tokens('different',self.rid))
+
+    def test_context_survives_restart_without_using_cumulative_usage(self):
+        chat = core.Chat(self.base, self.provider)
+        try:
+            cid = chat.submit(dict(request_id=self.rid,text='Review',provider='codex'))['chat_id']
+            with chat.lock:
+                self.assertTrue(chat.lock.wait_for(lambda: not chat.busy(),timeout=4))
+        finally:
+            chat.close()
+        events.forget_chat(cid, [self.rid])
+        chat = core.Chat(self.base, self.provider)
+        self.addCleanup(chat.close)
+        self.assertEqual(chat.saved_context(self.rid),40)
+        self.assertIsNone(chat.saved_context('unknown'))
+        with chat.lock, chat.db as db:
+            self.assertEqual(db.execute("SELECT input_tokens FROM turn_usage WHERE request_id=?", (self.rid,)).fetchone()[0],210)
+            db.execute("UPDATE turns SET context_tokens=NULL WHERE request_id=?", (self.rid,))
+        self.assertIsNone(chat.saved_context(self.rid))
+
+    def test_context_recovery_requires_matching_thread_turn_and_totals(self):
+        from datetime import datetime
+        import run_history
+        thread='01988888-0000-7000-a000-000000000001'
+        when=datetime.fromtimestamp(int('019888880000',16)/1000)
+        folder=self.base/'.codex'/'sessions'/when.strftime('%Y/%m/%d')
+        folder.mkdir(parents=True)
+        path=folder/('rollout-test-'+thread+'.jsonl')
+        meta=dict(type='session_meta',payload=dict(id=thread))
+        data=[dict(type='event_msg',payload=p) for p in [
+            dict(type='task_started', turn_id='a'),
+            dict(type='token_count',info=dict(last_token_usage=dict(input_tokens=137),
+                                               total_token_usage=dict(input_tokens=4100,output_tokens=42))),
+            dict(type='task_complete',turn_id='a')]]
+        with patch.object(Path,'home',return_value=self.base.resolve()):
+            def load(turn='a',total=4100):
+                return run_history.codex_context(thread,turn,total,42)
+            def write(rows):
+                path.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+            write([meta,*data])
+            self.assertEqual(load(),137)
+            self.assertIsNone(load('b'))
+            self.assertIsNone(load(total=4000))
+            write([meta,*data[:-1]])
+            self.assertIsNone(load())
+            write([dict(type='session_meta',payload=dict(id='other')),*data])
+            self.assertIsNone(load())
+            path.write_text('broken')
+            self.assertIsNone(load())
+
     def test_persist_clean_result_and_cumulative_usage_once(self):
         chat = core.Chat(self.base, self.provider)
         try:

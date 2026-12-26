@@ -15,7 +15,9 @@ DEFAULT_PERMISSION = "read-only"
 
 
 def choices(rows):
-    return [{key: row[key] for key in ("id", "name", "efforts", "speeds") if key in row} for row in rows]
+    return [{key: row[key] for key in ("id", "name", "efforts", "speeds", "context")
+             if key in row and (key != "context" or type(row[key]) is int and 0 < row[key] <= 10**12)}
+            for row in rows]
 
 
 def folder_name(chat, record):
@@ -47,6 +49,19 @@ def _permissions(target, available, shared):
             allowed.discard("bypass")
         result[provider] = [p for p in core.PERMISSIONS if p in allowed]
     return result
+
+
+def chat_providers(chat, record):
+    """Reuse the phone's existing rights for this exact computer, folder and mode."""
+    target = record["machine"]
+    field = core.REMOTE_FOLDERS.get(target, "workspace_id")
+    shared = defaultdict(set)
+    for provider, mode in chat.db.execute(
+            f"SELECT DISTINCT provider,permission FROM chats WHERE machine=? AND {field}=? AND remote_enabled=1",
+            (target, record[field])):
+        shared[provider].add(mode)
+    allowed = _permissions(target, core.PROVIDERS, shared)
+    return [p for p, modes in allowed.items() if record["permission"] in modes]
 
 
 def _folders(chat, target, info):
@@ -110,7 +125,7 @@ def selection(chat, remote, body):
     handle = body.get("phone_target")
     match = HANDLE.fullmatch(handle) if isinstance(handle, str) else None
     if not match or not remote or body.get("chat_id") is not None or body.keys() - {
-            "phone_target", "request_id", "chat_id", "text", "image", "images", "provider",
+            "phone_target", "request_id", "chat_id", "text", "image", "images", "save_previews", "provider",
             "model", "effort", "speed", "permission"}:
         raise core.Problem(403, "Choose an environment for a new chat.")
     target = match[1]
@@ -126,7 +141,7 @@ def selection(chat, remote, body):
     if body.get("permission") not in permissions[provider]:
         raise core.Problem(403, "Check the access for this environment on the Mac.")
     models = data["claude" if provider == "claude" else "models"]
-    if "model" in body and not any(m["id"] == body["model"] for m in models):
+    if "model" in body and body["model"] != "" and not any(m["id"] == body["model"] for m in models):
         raise core.Problem(400, "Choose a model available on this computer.")
     settings = dict(body, machine=target)
     del settings["phone_target"]

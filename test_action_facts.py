@@ -46,7 +46,13 @@ class Base(unittest.TestCase):
 class CodexCommands(Base):
     def test_search_behind_zsh_and_cd(self):
         fact = self.command("/bin/zsh -lc \"cd /work/app && rg -n 'TODO' src\"", "a\nb\n", exit_code=1)
-        self.assertEqual(fact, {"title": "Search", "target": "src", "status": "error", "lines": 2})
+        self.assertEqual(fact, {"title": "Search", "target": "src", "status": "error", "lines": 2, "exit_code": 1})
+
+    def test_declined_is_distinct_from_command_failure(self):
+        item = dict(type="command_execution", id="denied", command="cat report.py")
+        self.send(dict(type="item.started", item=item))
+        self.send(dict(type="item.completed", item=dict(item, status="declined", exit_code=1)))
+        self.assertEqual(self.facts()[-1], dict(title="Read", target="report.py", status="error", blocked=True))
 
     def test_sed_read_is_file_name_only(self):
         fact = self.command("/bin/zsh -lc \"sed -n '1,200p' /work/app/events.py\"", "x\ny\nz")

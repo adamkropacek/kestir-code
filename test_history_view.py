@@ -45,6 +45,7 @@ class HistoryView(unittest.TestCase):
                 expect(turns).to_have_count(size)
                 self.assertAlmostEqual(anchor.bounding_box()["y"], before, delta=1)
                 if size == 80:
+                    if q('#session-actions').is_hidden(): q('#session-options').click()
                     q("#edit-chat").click()
                     q("#edit-title").fill("Updated sample")
                     q("#edit-save").click()

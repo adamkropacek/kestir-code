@@ -43,6 +43,23 @@ def requested_file(prompt):
     return match[1].casefold() if match and not text.endswith("?") else None
 
 
+def plan_question(text):
+    """Treat questions followed by numbered or bulleted options as a decision."""
+    for line in reversed(_prose(text).splitlines()):
+        line = line.strip()
+        if line.endswith(("?", "？")):
+            return True
+        if line and not re.fullmatch(r"(?:[-*•]|\d{1,2}[.)]|[a-z][.)])\s+.+", line):
+            break
+    return False
+
+
+def has_agent_result(agent):
+    """Check receipt separately from terminal status and the availability of a public preview."""
+    summary = agent.get("summary")
+    return agent.get("summary_kind") == "withheld" or (isinstance(summary, str) and bool(summary.strip()))
+
+
 def decide(reply, *, agents=(), workflow=None, plan=None, evidence=None, prompt="", permission=None):
     """Return a status and stable public reason. Missing evidence means unknown.
 
@@ -55,6 +72,8 @@ def decide(reply, *, agents=(), workflow=None, plan=None, evidence=None, prompt=
     pending = facts.get("pending_tools")
     if type(pending) is int and pending > 0:
         return "incomplete", "pending_tools"
+    if facts.get("late_tool_failed") is True:
+        return "incomplete", "late_tool_failed"
     for key in ("missing_file", "server_unavailable"):
         if facts.get(key) is True:
             return "incomplete", key
@@ -64,11 +83,13 @@ def decide(reply, *, agents=(), workflow=None, plan=None, evidence=None, prompt=
             return "incomplete", "agent_failed"
         if status not in ("done", "completed"):
             return "incomplete", "agent_open"
-        summary = agent.get("summary")
-        if not isinstance(summary, str) or not summary.strip():
+        if not has_agent_result(agent):
             return "incomplete", "agent_no_result"
     if not reply or not reply.strip():
         return "incomplete", "empty_reply"
+    if (facts.get("input_question") is True or facts.get("plan_question") is True
+            or (workflow == "plan" and plan_question(reply))):
+        return "waiting", "user_decision"
     if workflow in ("plan", "revise") or (workflow != "run" and re.search(
             r"\bplan only\b", prompt or "", re.I)):
         return "done", "complete"
@@ -76,7 +97,17 @@ def decide(reply, *, agents=(), workflow=None, plan=None, evidence=None, prompt=
     prose = _prose(reply)
     sentences = re.split(r"(?<=[.!?])\s+|\n+", prose)
     last = sentences[-1].strip()
-    if _DECISION.search(last):
+    # A decision often comes before a short list of choices, not at the end.
+    rows = prose.splitlines()
+    choices = 0
+    while rows and choices < 8 and re.fullmatch(r"(?:[-*]|[1-8a-h][.)])\s+.{1,650}", rows[-1]):
+        rows.pop()
+        choices += 1
+        while rows and not rows[-1].strip():
+            rows.pop()
+    question = rows[-1] if rows and choices >= 2 else last
+    if _DECISION.search(question) or re.fullmatch(
+            r"(?:which|what|where|when)\b.{0,180}\b(?:should i|should we|do you prefer|do you want)\b.*[?？]", question):
         return "waiting", "user_decision"
     if _WAIT.search(last):
         return "incomplete", "awaiting_review"
@@ -94,8 +125,11 @@ def decide(reply, *, agents=(), workflow=None, plan=None, evidence=None, prompt=
         opening = _OPEN.search(sentence) and (_BROWSER.search(sentence) or open_requested)
         if opening or _VERIFY.search(sentence):
             key = "opened" if opening else "verified"
-            if key == "verified" and re.search(r"\btests\b", sentence) and facts.get("tests_passed") is True:
-                continue
+            if key == "verified" and re.search(r"\btests\b", sentence):
+                if facts.get("tests_passed") is False:
+                    return "incomplete", "verification_failed"
+                if facts.get("tests_passed") is True:
+                    continue
             if facts.get(key) is True:
                 continue
             if facts.get("tools_available") is False:

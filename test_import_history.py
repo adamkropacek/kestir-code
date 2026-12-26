@@ -209,7 +209,8 @@ class CoreTest(unittest.TestCase):
             self.assertEqual(self.calls, [])
             app.submit({"request_id": "next", "chat_id": summary["id"], "provider": "codex", "text": "continue"})
             self.assertTrue(self.called.wait(4))
-            self.assertEqual(self.calls, [("codex", "continue", [("first", "one"), ("unanswered", core.UNFINISHED), ("second", "two")])])
+            # Imported requests without a reply have no start time and stay in the UI only.
+            self.assertEqual(self.calls, [("codex", "continue", [("first", "one"), ("second", "two")])])
         finally:
             app.close()
 

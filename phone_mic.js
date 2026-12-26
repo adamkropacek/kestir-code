@@ -163,12 +163,22 @@
     show('Transcribing on Mac…');
     s.limit = setTimeout(() => end(s, 'Dictation timed out. Check your Mac and try again.'), 110000);
     try {
-      const response = await fetch('/api/dictate', {
+      const send = () => fetch('/api/dictate', {
         method:'POST', cache:'no-store', signal:s.controller.signal,
         headers:{'X-Kestir':'1','Content-Type':'application/octet-stream'},
         body:s.samples.subarray(0, s.length)
       });
-      const result = await response.json();
+      let response = await send(), result;
+      try {
+        result = await response.json();
+      } catch (error) {
+        // Retry only once if the connection broke after successful headers.
+        // Reuse the same PCM, timeout and cancellation signal. Insert text once.
+        if (session !== s || s.controller.signal.aborted) return;
+        if (response.status !== 200 || !(error instanceof TypeError)) throw error;
+        response = await send();
+        result = await response.json();
+      }
       if (session !== s) return;
       if (!response.ok || !result.text) {end(s, result.error || 'No speech detected. Try again.'); return;}
       if (!draftActive(s.draft) || s.draft !== draftFor(active) || input.readOnly || form.hidden) {end(s); return;}

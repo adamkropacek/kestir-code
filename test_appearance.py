@@ -72,11 +72,12 @@ class Appearance(unittest.TestCase):
             q("[data-chat-id=sample0]").click()
             expect(q("#relatives button")).to_have_count(3)
             expect(q("#thread .reply")).to_have_count(2)
-            expect(q(".tool-steps summary")).to_have_text("2 commands, 1 edit")
+            expect(q(".tool-steps summary")).to_have_text("Show all 3 actions")
             q(".tool-steps summary").click()
             expect(q(".tool-steps li")).to_have_text(["Run command", "Edit", "Run command"])
             self.assertNotIn("never-show-this",p.content())
             q(".tool-steps summary").click()
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q("#edit-chat").click()
             q("#edit-pin").check()
             q("#edit-save").click()
@@ -84,13 +85,17 @@ class Appearance(unittest.TestCase):
             expect(q("#chats .group").first).to_have_text("Pinned")
             expect(q("#chats .chat").first).to_have_attribute("data-chat-id","sample0")
             q("#chats .group").first.click()
-            expect(q("[data-chat-id=sample0]")).to_have_count(0)
+            # A collapsed Pinned section leaves exactly one regular row for the active chat.
+            expect(q("#chats .group").first).to_have_attribute("aria-expanded", "false")
+            expect(q("#chats .chat[data-chat-id=sample0]")).to_have_count(1)
+            expect(q("#chats [data-shortcut] [data-chat-id=sample0]")).to_have_count(0)
+            expect(q("#thread .reply")).to_have_count(2)
             q("#chats .group").first.click()
             expect(q("#chats [data-child]")).to_have_count(2)
             p.evaluate("document.getElementById('dictate').hidden=false")
-            for selector, prop, value in [("#sidebar","width",450),("header","height",63),(".relations","height",46),
+            for selector, prop, value in [("#sidebar","width",450),("header","height",42),
                                           ("#thread","width",818),("#composer","width",850),("#extra-tools","width",68),
-                                          ("#composer","height",110),(".chat","height",34)]:
+                                          ("#composer","height",94),(".chat","height",34)]:
                 self.assertAlmostEqual(q(selector).first.bounding_box()[prop], value,delta=1, msg=selector)
             self.guard_view(p)
             p.mouse.move(1,1)
@@ -116,11 +121,13 @@ class Appearance(unittest.TestCase):
             expect(q("#message")).to_have_value("Review the pending changes")
             expect(q("#draft-section")).to_be_visible()
             q("[data-chat-id=sample0]").click()
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q("#edit-chat").click()
             q("#edit-pin").uncheck()
             q("#edit-save").click()
             expect(q("#chats .chat").first).to_have_attribute("data-chat-id","sample3")
             q("[data-chat-id=sample1]").click()
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q("#edit-chat").click()
             q("#edit-pin").check()
             q("#edit-save").click()

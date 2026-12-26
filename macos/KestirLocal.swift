@@ -19,11 +19,17 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var update = UpdateFlow()
     private var updateAlert: NSAlert?
     private var updateAttempt: UUID?
+    private var previewRequest: UUID?
+    private var installedVersion: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        return "\(version) (\(build))"
+    }
 
     private static let updateWorld = WKContentWorld.world(name: "KestirUpdate")
     private static let updateConfirmation = (
         message: "Updating requires restarting the app.",
-        detail: "Running tasks finish and drafts are saved first. Then the app restarts.",
+        detail: "The app will restart as soon as the update is ready. Running tasks will be interrupted. Review their progress before continuing. Unsent queued text messages may start after the restart.",
         confirm: "Update and Restart",
         cancel: "Cancel")
 
@@ -39,30 +45,82 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case .status(let status):
             if update.receive(status) { dismissUpdateConfirmation() }
             if !update.requested { updateAttempt = nil }
-        case .ready:
-            if update.ready() { waitForIdle() }
-        case .busy:
-            if applyingUpdate {
+            if status == .failed && applyingUpdate {
                 applyingUpdate = false
                 quitting = false
                 NSApp.reply(toApplicationShouldTerminate: false)
             }
-            if update.busy() { retryUpdate() }
+        case .ready:
+            if update.ready() { saveAndRestart() }
         }
         publishUpdateState()
     }
 
-    // Reached only from a genuine main-frame click relayed by the isolated update world.
-    private func confirmUpdate() {
+    // Accessible from the native application menu even without a sidebar badge.
+    @objc private func checkUpdate() {
+        guard !quitting, !update.requested, previewRequest == nil,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        let request = UUID()
+        previewRequest = request
+        do { try commands.fileHandleForWriting.write(contentsOf: Data("check-update\n".utf8)) }
+        catch { presentPreview(.unavailable); return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            if self?.previewRequest == request { self?.presentPreview(.unavailable) }
+        }
+    }
+
+    private func presentPreview(_ preview: UpdateFlow.Preview) {
+        guard previewRequest != nil else { return }
+        previewRequest = nil
+        guard !quitting, !update.requested, window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        let detail: String
+        switch preview {
+        case .local(let digest, let version, let build):
+            confirmUpdate(digest, target: "\(version) (\(build))")
+            return
+        case .git(let sha):
+            confirmUpdate("git " + sha, target: "Git \(sha.prefix(8))")
+            return
+        case .portable: detail = "This installation is not linked to an update source. Install a newer release manually."
+        case .current: detail = "No verified update is pending. Linked installations check the public repository every 15 minutes."
+        case .older: detail = "The source is older than this installation."
+        case .unavailable: detail = "Cannot verify the update source. Check your connection and try again."
+        }
+        let alert = NSAlert()
+        alert.messageText = title + " " + installedVersion
+        alert.informativeText = detail
+        alert.addButton(withTitle: "OK")
+        alert.beginSheetModal(for: window, completionHandler: nil)
+    }
+
+    private func confirmUpdate(_ digest: String, target: String) {
+        receiveUpdate(.status(.available))
         guard !quitting, server.isRunning, window.attachedSheet == nil, NSApp.modalWindow == nil,
               let token = update.beginConfirmation() else { return }
+        // Surface unsaved attachments before asking for consent.
+        browser.callAsyncJavaScript("return await window.kestir?.readyForUpdate?.(true)",
+                                    arguments: [:], in: nil, in: .page) { [weak self] result in
+            guard let self, self.update.isConfirming(token) else { return }
+            guard case .success(let ready) = result, ready as? Bool == true,
+                  !self.quitting, self.server.isRunning, self.origin != nil, self.browser.url == self.origin,
+                  self.window.attachedSheet == nil, NSApp.modalWindow == nil else {
+                self.update.cancelConfirmation()
+                return
+            }
+            self.showUpdateConfirmation(token, digest: digest, target: target)
+        }
+    }
+
+    private func showUpdateConfirmation(_ token: UUID, digest: String, target: String) {
         let text = Self.updateConfirmation
         let alert = NSAlert()
         alert.messageText = text.message
-        alert.informativeText = text.detail
+        alert.informativeText = "Installed \(installedVersion)\nAvailable \(target)\n\n" + text.detail
         // Cancel is the safe default and answers Escape. Return confirms nothing.
         alert.addButton(withTitle: text.cancel).keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle: text.confirm).keyEquivalent = ""
+        let restart = alert.addButton(withTitle: text.confirm)
+        restart.keyEquivalent = ""
+        restart.hasDestructiveAction = true
         updateAlert = alert
         alert.beginSheetModal(for: window) { [weak self] answer in
             guard let self else { return }
@@ -70,24 +128,23 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             let accepted = answer == .alertSecondButtonReturn && !self.quitting && self.server.isRunning
                 && self.origin != nil && self.browser.url == self.origin
             guard self.update.finishConfirmation(token, accepted: accepted) else { return }
-            do { try self.commands.fileHandleForWriting.write(contentsOf: Data("prepare-update\n".utf8)) }
+            do { try self.commands.fileHandleForWriting.write(contentsOf: Data("prepare-update \(digest)\n".utf8)) }
             catch { self.update.receive(.failed) }
             self.publishUpdateState()
         }
     }
 
     private func dismissUpdateConfirmation() {
+        previewRequest = nil
         update.cancelConfirmation()
         guard let alert = updateAlert else { return }
         updateAlert = nil
         if alert.window.sheetParent != nil { window.endSheet(alert.window, returnCode: .cancel) }
     }
 
-    private func waitForIdle() {
+    private func saveAndRestart() {
         updateAttempt = nil
-        let previous = update.state
-        guard !quitting, server.isRunning, update.prepared, update.ready() else { return }
-        if update.state != previous { publishUpdateState() }
+        guard !quitting, server.isRunning, update.prepared else { return }
         let attempt = UUID()
         updateAttempt = attempt
         browser.callAsyncJavaScript("return await window.kestir?.readyForUpdate?.()",
@@ -95,7 +152,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             guard let self, self.updateAttempt == attempt, self.update.requested,
                   !self.quitting, self.server.isRunning else { return }
             self.updateAttempt = nil
-            // Restart only with drafts saved, an idle queue, no sheet or picker and no live dictation.
+            // Restart only with drafts saved, no sheet or picker and no live dictation.
             if case .success(let ready) = result, ready as? Bool == true, self.origin != nil,
                self.browser.url == self.origin, self.window.attachedSheet == nil, NSApp.modalWindow == nil,
                !self.choosing, !self.opening, !self.dictation.isActive {
@@ -121,7 +178,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         updateAttempt = attempt
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, self.updateAttempt == attempt else { return }
-            self.waitForIdle()
+            self.saveAndRestart()
         }
     }
 
@@ -161,6 +218,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         config.userContentController.add(self, contentWorld: Self.updateWorld, name: "appUpdate")
         config.userContentController.add(self, name: "openLink")
         config.userContentController.add(self, name: "revealLink")
+        config.userContentController.add(self, name: "fileAction")
         config.userContentController.add(self, name: "dictate")
         config.userContentController.add(self, name: "chooseFolder")
         config.userContentController.add(self, name: "openDocument")
@@ -176,7 +234,8 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                           backing: .buffered, defer: false)
         fullScreen.configure(window)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        window.title = title + (version.map { " " + $0 } ?? "")
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        window.title = title + (version.map { " " + $0 } ?? "") + (build.map { " (" + $0 + ")" } ?? "")
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 460, height: 520)
@@ -225,6 +284,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return sub
         }
         let app = menu(title)
+        app.addItem(withTitle: "Update Status…", action: #selector(checkUpdate), keyEquivalent: "").target = self
         app.addItem(withTitle: "About \(title)", action: #selector(NSApp.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Hide \(title)", action: #selector(NSApp.hide(_:)), keyEquivalent: "h")
@@ -292,6 +352,10 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func receive(_ line: String) {
+        if line.hasPrefix("update preview ") {
+            presentPreview(.parse(String(line.dropFirst("update preview ".count))))
+            return
+        }
         if let parsed = UpdateFlow.parse(line) {
             receiveUpdate(parsed)
             return
@@ -303,6 +367,10 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             guard origin != nil, browser.url == origin, !quitting else { return }
             if let item, item["reveal"] == "1" {
                 if !openChecked(item) { showView(nil, target) }
+                return
+            }
+            if let item, item["native"] == "1" {
+                if !openChecked(item) { showView(item, target) }
                 return
             }
             // Only the answer to this clicked link can open a page, and only the file checked here.
@@ -328,10 +396,13 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         if line == "busy", quitting {
             let alert = NSAlert()
-            alert.messageText = "Stop work and quit?"
-            alert.informativeText = "Some messages are running or queued. Quitting will interrupt them."
-            alert.addButton(withTitle: "Keep Working")
-            alert.addButton(withTitle: "Stop and Quit").hasDestructiveAction = true
+            let pending = update.requested
+            alert.messageText = pending ? "Interrupt tasks and cancel the update?" : "Stop work and quit?"
+            alert.informativeText = pending
+                ? "Quitting cancels installation and interrupts running tasks. Continue updating to restart with the new version."
+                : "Some messages are running or queued. Quitting will interrupt them."
+            alert.addButton(withTitle: pending ? "Continue Update" : "Keep Working")
+            alert.addButton(withTitle: pending ? "Stop and Quit" : "Stop and Quit").hasDestructiveAction = true
             if alert.runModal() == .alertFirstButtonReturn {
                 quitting = false
                 applyingUpdate = false
@@ -443,7 +514,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
         let picker = NSOpenPanel()
-        picker.allowedContentTypes = parameters.allowsMultipleSelection ? [.png, .jpeg] : [.json]
+        picker.allowedContentTypes = parameters.allowsMultipleSelection ? [.png, .jpeg, .webP, .heic, .heif] : [.json]
         picker.canChooseDirectories = false
         picker.allowsMultipleSelection = parameters.allowsMultipleSelection
         picker.beginSheetModal(for: window) { answer in completionHandler(answer == .OK ? picker.urls : nil) }
@@ -492,14 +563,17 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
           let click = null;
           addEventListener('click', event => {
             click = null;
-            const item = event.target?.closest?.('a[data-open],button[data-reveal]');
+            const item = event.target?.closest?.('a[data-open],button[data-reveal],button[data-file-action]');
             if (!item || !event.isTrusted || event.button !== 0) return;
-            click = {target:item.dataset.reveal || item.dataset.open, reveal:!!item.dataset.reveal, at:performance.now()};
+            click = {target:item.dataset.reveal || item.dataset.open, reveal:!!item.dataset.reveal,
+                     action:item.dataset.fileAction || '', folder:item.closest('[data-folder]')?.dataset.folder,
+                     at:performance.now()};
           }, true);
-          globalThis.consumeLinkClick = (target, reveal) => {
+          globalThis.consumeLinkClick = (target, reveal, action = '', folder) => {
             const last = click;
             click = null;
-            return !!last && last.target === target && last.reveal === reveal && performance.now() - last.at < 1500;
+            return !!last && last.target === target && last.reveal === reveal && last.action === action &&
+              (folder === undefined || !last.folder || last.folder === folder) && performance.now() - last.at < 1500;
           };
         })();
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient)
@@ -545,7 +619,7 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if message.name == "appUpdate" {
             guard message.world.name == Self.updateWorld.name, message.frameInfo.isMainFrame,
                   (message.body as? [String: Any])?.isEmpty == true else { return }
-            confirmUpdate()
+            checkUpdate()
             return
         }
         if message.name == "dictate" {
@@ -559,20 +633,25 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             }
             return
         }
-        if message.name == "openLink" || message.name == "revealLink" {
+        if message.name == "openLink" || message.name == "revealLink" || message.name == "fileAction" {
             let reveal = message.name == "revealLink"
-            guard let body = message.body as? [String: String], body.count == 2, let id = body["workspace_id"],
+            let explicit = message.name == "fileAction"
+            guard let body = message.body as? [String: String], body.count == (explicit ? 3 : 2), let id = body["workspace_id"],
                   let target = body["target"], !target.isEmpty, target.utf8.count <= 4096 else { return }
-            browser.callAsyncJavaScript("return globalThis.consumeLinkClick(target, reveal)",
-                                        arguments: ["target": target, "reveal": reveal], in: nil, in: .defaultClient) { [weak self] result in
+            let action = body["action"] ?? ""
+            guard explicit ? ["preview", "native"].contains(action) : action.isEmpty else { return }
+            browser.callAsyncJavaScript("return globalThis.consumeLinkClick(target, reveal, action, folder)",
+                                        arguments: ["target": target, "reveal": reveal, "action": action, "folder": id],
+                                        in: nil, in: .defaultClient) { [weak self] result in
                 guard let self, case .success(let granted) = result, granted as? Bool == true,
                       self.trustedFrame(message.frameInfo), self.window.isKeyWindow else { return }
                 if target.lowercased().hasPrefix("http://") || target.lowercased().hasPrefix("https://") {
-                    if reveal || !self.openWeb(target) { NSSound.beep() }
+                    if reveal || explicit || !self.openWeb(target) { NSSound.beep() }
                 } else if self.viewing == nil {
                     self.viewing = target
                     var command = ["view": target, "workspace_id": id]
                     if reveal { command["action"] = "reveal" }
+                    if explicit { command["action"] = action }
                     do { try self.send(command) } catch { self.viewing = nil; self.showView(nil, target) }
                 }
             }
@@ -638,13 +717,49 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return apps.first == apps.last ? Array(apps.prefix(1)) : apps
     }
 
+    // Build the URL only after checking the actual file. A section never changes its path.
+    static func pageURL(_ file: URL, fragment: String?) -> URL? {
+        guard let fragment, !fragment.isEmpty else { return file }
+        guard file.isFileURL, var parts = URLComponents(url: file, resolvingAgainstBaseURL: false) else { return nil }
+        parts.fragment = fragment
+        guard let url = parts.url, url.isFileURL, url.path == file.path else { return nil }
+        return url
+    }
+
+    // Launch Services delivers file URLs as paths, dropping #sections.
+    // Only the browser follows this local, script-free handoff. No server
+    // and no copy of the user's document, even for an interactive report.
+    static func browserFile(_ url: URL) throws -> URL {
+        guard url.fragment != nil else { return url }
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("kestir-link-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let link = folder.appendingPathComponent("section.html")
+        let href = url.absoluteString.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let html = """
+            <!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+            <meta http-equiv="refresh" content="0;url=\(href)"><a href="\(href)">Open section</a>
+            """
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) {
+            _ = unlink(link.path)
+            _ = rmdir(folder.path)
+        }
+        try Data(html.utf8).write(to: link, options: .withoutOverwriting)
+        return link
+    }
+
     // If no browser takes the page, the clicked link falls back to the usual read-only preview.
     private func openPage(_ page: URL, in browsers: [URL], item: [String: String], target: String) -> Bool {
-        guard let app = browsers.first else {
+        guard let app = browsers.first, let url = Self.pageURL(page, fragment: item["fragment"]),
+              let destination = try? Self.browserFile(url) else {
             showView(item, target)
             return true
         }
-        NSWorkspace.shared.open([page], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+        let configuration = NSWorkspace.OpenConfiguration()
+        if destination != page { configuration.addsToRecentItems = false }
+        NSWorkspace.shared.open([destination], withApplicationAt: app, configuration: configuration) { _, error in
             guard error != nil else { return }
             Self.deliver { [weak self] in
                 _ = self?.openPage(page, in: Array(browsers.dropFirst()), item: item, target: target)
@@ -789,9 +904,9 @@ final class KestirLocal: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func requestStop(_ request: UUID) {
         guard awaitingFlush == request, quitting, server.isRunning else { return }
         awaitingFlush = nil
-        // apply-update only for the terminate started by waitForIdle after an explicit confirmation.
+        // restart-after-update only for the terminate started by saveAndRestart after an explicit confirmation.
         let apply = applyingUpdate && update.prepared
-        do { try commands.fileHandleForWriting.write(contentsOf: Data((apply ? "apply-update\n" : "quit\n").utf8)) }
+        do { try commands.fileHandleForWriting.write(contentsOf: Data((apply ? "restart-after-update\n" : "quit\n").utf8)) }
         catch { try? commands.fileHandleForWriting.close() }
     }
 

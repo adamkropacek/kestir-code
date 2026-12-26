@@ -1,7 +1,7 @@
 /* Local image previews. No model-supplied path or URL is ever assigned to an image src. */
 (() => {
   'use strict';
-  if (location.protocol === 'https:') return;
+  const phone=location.protocol==='https:';
   const make = (tag, cls, text) => {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -231,7 +231,7 @@ img[data-preview] {cursor:zoom-in}
   });
   function open(image) {
     if (!image.naturalWidth || dialog.open) return;
-    const group = image.closest('.reply,#attachment');
+    const group = image.closest('.reply,#attachment,.sent-images');
     gallery = group ? [...group.querySelectorAll('img[data-preview]')].filter(el=>el.naturalWidth) : [image];
     const input = document.getElementById('message');
     show(document.activeElement===input ? input : image,'Image preview');
@@ -314,7 +314,8 @@ img[data-preview] {cursor:zoom-in}
       queue.delete(holder);
       if (!holder.isConnected) continue;
       active++;
-      load(holder,request_id).finally(()=>{active--;drain()});
+      const read=holder.classList.contains('sent-image') ? loadAttachment : load;
+      read(holder,request_id).finally(()=>{active--;drain()});
     }
   }
   function keepPosition(holder,change) {
@@ -346,7 +347,65 @@ img[data-preview] {cursor:zoom-in}
       if (holder.isConnected) keepPosition(holder,()=>holder.append(make('span','md-unavailable','Preview unavailable')));
     }
   }
+  function attachments(id,count,urls) {
+    const strip=make('div','sent-images');
+    strip.setAttribute('role','list');
+    strip.setAttribute('aria-label','Attached images');
+    for (let i=0;i<count;i++) {
+      const holder=make('div','sent-image');
+      holder.setAttribute('role','listitem');
+      holder.requestID=id;
+      holder.ordinal=i;
+      strip.append(holder);
+      if (urls?.[i]) {
+        const image=attachmentImage(holder);
+        image.src=urls[i];
+        holder.append(image);
+      } else {
+        holder.textContent='Loading…';
+        observer.observe(holder);
+      }
+    }
+    return strip;
+  }
+  function attachmentImage(holder) {
+    const image=make('img');
+    image.alt='Image '+(holder.ordinal+1);
+    image.decoding='async';
+    image.loading='lazy';
+    image.onload=()=>{if (holder.isConnected && holder.parentElement.childElementCount===1) holder.classList.add('loaded')};
+    image.onerror=()=>{if (holder.isConnected) unavailable(holder)};
+    bind(image);
+    return image;
+  }
+  function unavailable(holder) {
+    const retry=make('button','','Retry image '+(holder.ordinal+1));
+    retry.type='button';
+    retry.onclick=()=>{
+      holder.textContent='Loading…';
+      observer.observe(holder);
+    };
+    holder.replaceChildren(retry);
+  }
+  async function loadAttachment(holder,id) {
+    try {
+      const data=await window.kestir.api('prompt-image/'+encodeURIComponent(id)+'/'+holder.ordinal);
+      if (!holder.isConnected) return;
+      if (!data.content || typeof data.content!=='string') throw Error();
+      const image=attachmentImage(holder);
+      image.loading='eager';
+      image.src='data:image/png;base64,'+data.content;
+      await image.decode();
+      if (holder.isConnected) keepPosition(holder,()=>{
+        holder.classList.add('loaded');
+        holder.replaceChildren(image);
+      });
+    } catch {
+      if (holder.isConnected) unavailable(holder);
+    }
+  }
   function prepare(reply,id) {
+    if (phone) return;
     for (const holder of reply.querySelectorAll('.md-picture')) {
       holder.requestID = id;
       observer.observe(holder);
@@ -356,8 +415,8 @@ img[data-preview] {cursor:zoom-in}
   new MutationObserver(records=>{
     for (const record of records) for (const removed of record.removedNodes) {
       if (removed.nodeType!==1 || removed.isConnected) continue;
-      for (const holder of removed.querySelectorAll('.md-picture')) observer.unobserve(holder);
+      for (const holder of removed.querySelectorAll('.md-picture,.sent-image')) observer.unobserve(holder);
     }
   }).observe(document.getElementById('thread'),{childList:true});
-  window.kestirViewer = {bind,prepare,escape,expand};
+  window.kestirViewer = {bind,prepare,escape,expand,attachments};
 })();

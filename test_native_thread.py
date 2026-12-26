@@ -29,6 +29,19 @@ class NativeProtocol(unittest.TestCase):
     def reply(self, value):
         self.client.event(dict(id=self.sent[-1]["id"], result=value))
 
+    def test_wrong_profile_never_opens_saved_thread(self):
+        import hashlib
+        sent = []
+        self.state["expected_account"] = hashlib.sha256(b"first@example.invalid").hexdigest()
+        client = live_run.Codex(sent.append, ("continue", None), self.opts)
+        client.event(dict(id=1, result={}))
+        self.assertEqual(sent[-1]["method"], "account/read")
+        with self.assertRaises(providers.ProviderError):
+            client.event(dict(id="profile-check",result=dict(account=dict(type="chatgpt",email="second@example.invalid"))))
+        self.assertNotIn("thread/", repr(sent))
+        self.assertNotIn("turn/start", repr(sent))
+        self.assertNotIn("@", repr(self.info))
+
     def test_scoped_resume_without_second_transcript_or_hidden_prompt(self):
         self.reply(self.last)
         self.assertEqual(self.sent[-1]["method"], "thread/resume")
@@ -47,22 +60,19 @@ class NativeProtocol(unittest.TestCase):
                 threadId="original", turnId="second", tokenUsage={"total":{"inputTokens":135,"outputTokens":32}})))
             self.assertEqual(progress.call_args.args[1]["total"], {"inputTokens":35,"outputTokens":7})
 
-    def test_missing_session_imports_roles_once_before_sending(self):
-        self.client.event(dict(id=2,error={"code":-32601}))
-        self.assertEqual(self.sent[-1]["method"], "thread/start")
-        self.reply(self.scope | {"thread":{"id":"new", "ephemeral":False}})
-        self.assertEqual([x["role"] for x in self.sent[-1]["params"]["items"]], ["user","assistant"])
-        self.reply({})
+    def test_missing_session_stops_before_prompt(self):
         with self.assertRaises(providers.ProviderError):
-            self.client.event(dict(id=self.sent[-1]["id"], error={"code":-1}))
-        self.assertEqual(sum(m.get("method")=="turn/start" for m in self.sent), 1)
+            self.client.event(dict(id=2,error={"code":-32601}))
+        self.assertNotIn("thread/start", repr(self.sent))
+        self.assertNotIn("turn/start", repr(self.sent))
         self.assertNotIn("confirmed", self.state)
 
-    def test_external_turn_before_resume_uses_local_messages(self):
-        self.reply({"data":[{"id":"other","status":"completed"}]})
-        self.assertEqual(self.sent[-1]["method"], "thread/start")
+    def test_external_turn_before_resume_stops_before_prompt(self):
+        with self.assertRaises(providers.ProviderError):
+            self.reply({"data":[{"id":"other","status":"completed"}]})
         self.assertEqual(self.info["continuation"], "diverged")
-        self.assertNotIn("thread/resume", repr(self.sent))
+        for method in ("thread/resume", "thread/start", "turn/start", "thread/inject_items"):
+            self.assertNotIn(method, repr(self.sent))
 
     def test_external_turn_during_resume_stops_before_prompt(self):
         self.reply(self.last)
@@ -80,6 +90,14 @@ class NativeProtocol(unittest.TestCase):
                 self.reply(self.scope | override)
         self.assertNotIn("turn/start", repr(self.sent))
 
+    def test_plan_and_run_does_not_send_when_default_model_changed(self):
+        self.opts.update(workflow="run", model="")
+        self.state["previous_model"] = "previous-default"
+        self.reply(self.last)
+        with self.assertRaises(providers.ProviderError):
+            self.reply(self.scope)
+        self.assertNotIn("turn/start", repr(self.sent))
+
     def test_hook_counts_exclude_disabled_and_do_not_store_configuration(self):
         self.reply(self.last)
         self.reply(self.scope)
@@ -95,6 +113,9 @@ class NativeStorage(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(providers, "WORKSPACE", self.root / "Workspace"))
         self.enterContext(patch.object(providers, "codex_models", return_value=[]))
+        self.enterContext(patch.object(providers, "claude_models", return_value=[]))
+        self.enterContext(patch.object(providers, "cli_command", return_value=["fake"]))
+        self.enterContext(patch("provider_setup.subscription_login", return_value=True))
         self.enterContext(patch.object(providers, "_invoke", self.invoke))
         self.calls = []
         self.chat = core.Chat(self.root, providers.native_provider)
@@ -122,12 +143,12 @@ class NativeStorage(unittest.TestCase):
         cid = self.send("one")
         self.chat.close()
         self.chat = core.Chat(self.root, providers.native_provider)
-        with patch("run_history.build",side_effect=AssertionError):
+        with patch("run_history.delivery",side_effect=AssertionError):
             self.send("two",cid)
         self.assertEqual(self.calls[-1],("thread-one", True, False))
         branch = self.chat.branch({"chat_id":cid})["id"]
         self.send("copy",branch)
-        self.assertEqual(self.calls[-1],(None, True, True))
+        self.assertEqual(self.calls[-1],(None, True, False))
         self.assertNotIn("thread-one", repr(self.chat.detail(cid)))
         self.send("parent",cid)
         self.assertEqual(self.calls[-1],("thread-one", True, False))
@@ -136,19 +157,91 @@ class NativeStorage(unittest.TestCase):
         cid = self.send("one")
         self.send("failure",cid)
         self.send("retry",cid)
-        self.assertEqual(self.calls[-1],(None, True, True))
+        self.assertEqual(self.calls[-1],(None, True, False))
         self.send("read",cid,permission="read-only")
         self.send("write",cid)
-        self.assertEqual(self.calls[-1],(None, True, True))
+        self.assertEqual(self.calls[-1],(None, True, False))
 
-    def test_images_and_memory_opt_out_are_not_persisted_by_codex(self):
+    def test_plan_and_run_preserves_both_sides_of_the_same_thread(self):
+        cid = self.send("first")
+        with patch("run_history.delivery", side_effect=AssertionError):
+            self.send("plan-run", cid, workflow="run")
+            self.send("later", cid)
+            self.send("again", cid, workflow="run")
+        self.assertEqual(self.calls[1:], [("thread-first", True, False)] * 3)
+        self.assertEqual(self.chat.detail(cid)["messages"][1]["workflow"], "run")
+
+    def test_proposal_and_approved_run_do_not_join_or_create_native_thread(self):
+        cid = self.send("first")
+        self.send("proposal", cid, workflow="plan")
+        self.assertEqual(self.calls[-1][:2], (None, False))
+        self.send("approved", cid, workflow="run", plan_from="proposal")
+        self.assertEqual(self.calls[-1], (None, False, True))
+        self.send("next", cid, workflow="run")
+        self.assertEqual(self.calls[-1], (None, True, False))
+
+    def test_plan_and_run_checks_account_model_permissions_and_sources(self):
+        cid = self.send("one", model="gpt-first")
+        self.send("model", cid, workflow="run", model="gpt-second")
+        self.assertEqual(self.calls[-1], (None, True, False))
+        self.send("access", cid, workflow="run", permission="read-only")
+        self.assertEqual(self.calls[-1], (None, False, False))
+        self.chat.accounts.login_started("codex")
+        self.send("account", cid, workflow="run", permission="bypass")
+        self.assertEqual(self.calls[-1], (None, True, False))
+        with self.chat.lock, self.chat.db:
+            self.chat.db.execute("UPDATE turns SET shared_revision='changed' WHERE request_id='account'")
+        self.send("source", cid, workflow="run", permission="bypass")
+        self.assertEqual(self.calls[-1], ("thread-account", True, False))
+        self.send("same", cid, permission="bypass")
+        self.assertEqual(self.calls[-1], ("thread-account", True, False))
+
+    def test_no_thread_across_private_plan_and_run(self):
         cid = self.send("one")
-        self.send("image",cid,image=PNG)
-        self.assertEqual(self.calls[-1],(None, False, True))
-        self.send("private",cid,text="Continue without memory")
-        self.assertEqual(self.calls[-1],(None, False, True))
-        self.send("again",cid)
-        self.assertEqual(self.calls[-1],(None, False, True))
+        self.send("private", cid, workflow="run", text="/private Continue")
+        self.assertEqual(self.calls[-1], (None, False, False))
+        self.send("after", cid, workflow="run")
+        self.assertEqual(self.calls[-1], (None, True, False))
+
+    def test_signed_out_then_ready_cannot_reopen_an_earlier_thread(self):
+        cid = self.send("one")
+        for state in ("signed_out", "ready"):
+            self.chat.accounts.note_status({"codex": {"state": state}})
+        self.send("after", cid, workflow="run")
+        self.assertEqual(self.calls[-1], (None, True, False))
+
+    def test_plan_and_run_never_reuses_another_client(self):
+        cid = self.send("one")
+        with self.chat.lock, self.chat.db:
+            self.chat.db.execute("UPDATE turns SET context_scope=? WHERE request_id='one'", ("managed/"+"a"*64,))
+        self.send("other", cid, workflow="run")
+        self.assertEqual(self.calls[-1], (None, True, False))
+
+    def test_images_and_quoted_words_keep_native_context(self):
+        cid = self.send("one")
+        for rid, kwargs in [("image",dict(image=PNG)), ("only",dict(image=PNG,text="")),
+                            ("quoted",dict(text='Translate "without memory"')),
+                            ("again",dict(text="Check the application without memory")),
+                            ("words",dict(text="Something without memory"))]:
+            self.send(rid,cid,**kwargs)
+            self.assertEqual(self.calls[-1],("thread-one", True, False))
+
+    def test_phone_does_not_inherit_the_desktop_thread(self):
+        cid = self.send("one")
+        self.send("phone_again", cid)
+        self.assertEqual(self.calls[-1], (None, False, False))
+        self.send("after", cid)
+        self.assertEqual(self.calls[-1], (None, True, False))
+
+    def test_legacy_thread_with_injected_guidance_is_not_resumed(self):
+        cid = self.send("old")
+        with self.chat.lock, self.chat.db:
+            self.chat.db.execute("UPDATE turns SET run_record=? WHERE request_id='old'",
+                                 ('{"v":1,"rules":{"guidance":true}}',))
+        self.send("clean",cid)
+        self.assertEqual(self.calls[-1],(None, True, False))
+        self.send("later",cid)
+        self.assertEqual(self.calls[-1],("thread-clean", True, False))
 
     def test_folder_change_has_no_parent_context(self):
         cid = self.send("one")

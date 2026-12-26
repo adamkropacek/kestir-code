@@ -159,7 +159,7 @@ def subagents(chat, cid, agent_id=None):
         # parent's transcript. Its own active request takes priority over queued work.
         sessions = chat.db.execute("""
             SELECT c.id,c.title,t.status,t.request_id,t.created_at,t.started_at,t.finished_at,
-                   CASE WHEN t.status='done' THEN substr(t.reply,1,400) END AS summary
+                   CASE WHEN t.status IN ('done','waiting','incomplete') THEN substr(t.reply,1,400) END AS summary
             FROM chats c JOIN turns t ON t.seq=coalesce(
                 (SELECT seq FROM turns WHERE chat_id=c.id AND status IN ('queued','running') ORDER BY seq LIMIT 1),
                 (SELECT seq FROM turns WHERE chat_id=c.id ORDER BY seq DESC LIMIT 1))
@@ -247,7 +247,6 @@ def working_files(chat, cid, root):
 
 def activity(chat):
     with chat.lock:
-        items = chat.list_chats()
         stats = dict(chat.db.execute(_ORIGINALS + """SELECT count(*) AS total,
             coalesce(sum(t.status='done'),0) AS completed,
             coalesce(sum(t.status IN ('error','interrupted')),0) AS errors,
@@ -256,14 +255,20 @@ def activity(chat):
             FROM originals t""").fetchone())
         timeline = [dict(row) for row in chat.db.execute(_ORIGINALS + """
             SELECT chat_id, request_id, status AS kind, created_at FROM originals ORDER BY created_at DESC, seq DESC LIMIT 100""")]
+        tools = events.activity()
+        ids = {e["chat_id"] for e in timeline + tools}
+        # At most 100 turns and 150 actions. The panel only needs their titles.
+        slots = ",".join("?" for _ in ids)
+        titles = [dict(row) for row in chat.db.execute(
+            f"SELECT id,title FROM chats WHERE id IN ({slots})", tuple(ids))] if ids else []
     labels = {"done":"Reply complete", "stopped":"Stopped", "running":"Running", "queued":"Queued",
-              "error":"Error", "interrupted":"Interrupted", "incomplete":"Not completed", "waiting":"Waiting for input"}
+              "error":"Error", "interrupted":"Interrupted", "incomplete":"Reply received", "waiting":"Reply received"}
     for row in timeline:
         row["label"] = labels.get(row["kind"], "Message")
-    ids = {c["id"] for c in items["chats"]}
-    timeline.extend(row for row in events.activity() if row["chat_id"] in ids)
+    ids = {c["id"] for c in titles}
+    timeline.extend(row for row in tools if row["chat_id"] in ids)
     timeline.sort(key=lambda row: row["created_at"], reverse=True)
-    return dict(items, events=timeline[:150], stats=stats)
+    return dict(chats=titles, events=timeline[:150], stats=stats)
 
 
 def phone_settings(server, method, body):
@@ -352,7 +357,8 @@ def _reply_image(server, body):
             row = chat.db.execute("""
                 SELECT json_extract(t.options,'$.workspace_id') AS wid, w.path
                 FROM turns t LEFT JOIN workspaces w ON w.id=json_extract(t.options,'$.workspace_id')
-                WHERE t.request_id=? AND t.status='done' AND json_extract(t.options,'$.machine')='mac'
+                WHERE t.request_id=? AND t.status IN ('done','waiting','incomplete') AND t.error IS NULL
+                  AND json_extract(t.options,'$.machine')='mac'
                   AND instr(t.reply,?)>0""", (body["request_id"], body["source"])).fetchone()
         if row and (row["wid"] == "default" or row["path"]):
             root = providers.WORKSPACE if row["wid"] == "default" else Path(row["path"])
@@ -448,6 +454,9 @@ def route(server, method, path, body):
                                (key == "width" and type(value) is int and 240 <= value <= 480) or
                                (key in ("agentsWidth","toolWidth","previewWidth") and type(value) is int and
                                 (value == 0 or 314 <= value <= 16384)) or
+                               (key == "hiddenSidebar" and isinstance(value, list) and len(value) <= 2048 and
+                                all(isinstance(item, str) and 0 < len(item) <= 4096 for item in value) and
+                                len(json.dumps(value)) <= 262144) or
                                (key == "accent" and value in ("green","slate","indigo","sand")))
                     if not allowed:
                         raise Problem(400, "Invalid appearance.")
@@ -478,7 +487,7 @@ def route(server, method, path, body):
             return activity(chat)
         if path == "/api/loops" and getattr(server, "maintenance", None):
             return loop_status(server, server.maintenance.status())
-        if match := re.fullmatch(r"/api/progress/([a-zA-Z0-9_-]{1,100})(?:/since/([0-9]{1,6}))?", path):
+        if match := re.fullmatch(r"/api/progress/([a-zA-Z0-9_-]{1,100})(?:/since/([0-9]{1,6})(?:/actions/([0-9]{1,20}))?)?", path):
             rid = match[1]
             with chat.lock:
                 row = chat.db.execute("SELECT status, chat_id FROM turns WHERE request_id=?", (rid,)).fetchone()
@@ -486,12 +495,23 @@ def route(server, method, path, body):
                 started = job.started if job and job.rid == rid else None
             if not row:
                 raise Problem(404, "Message not found.")
-            data = events.read(rid, started=started)
+            data = events.read(rid, started=started, chat_id=row["chat_id"])
+            if row["status"] not in ("running", "queued") and not data.get("tokens"):
+                if tokens := chat.saved_context(rid):
+                    data["tokens"] = tokens
             if job and job.rid == rid and job.live and data.get("plan"):
                 data["can_edit_plan"] = True
             if data.get("label"):
-                labels, timings, details, by_request = events.activity_snapshot(
-                    row["chat_id"], include_details=True, include_facts=True)
+                revision, snapshot = events.activity_snapshot(
+                    row["chat_id"], include_details=True, include_facts=True, since=match[3] or "")
+                if match[2] is not None:
+                    data["actions_revision"] = revision
+                if snapshot is None:
+                    data["actions_unchanged"] = True
+                    if row["status"] != "running":
+                        data.pop("text", None)
+                    return events.slice_text(dict(data, status=row["status"]), match[2])
+                labels, timings, details, by_request = snapshot
                 data["tools"] = labels.get(rid, [])
                 facts = by_request.get(rid)
                 if facts and len(facts) == len(data["tools"]):

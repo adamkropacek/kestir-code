@@ -33,6 +33,59 @@ class ProcessTests(unittest.TestCase):
     def rows(self):
         return events.processes(self.opts["chat_id"])
 
+    def progress_at(self, seconds, chat="chat"):
+        self.ms += seconds * 1000
+        return events.read("turn", started=1_800_000_000, chat_id=chat)
+
+    def test_long_commands_survive_short_checks_and_scroll_out_of_activity(self):
+        for key in ("first", "second", "third"):
+            self.codex("started", key, "sleep 600")
+        self.assertNotIn("pending_commands", self.progress_at(59))
+        for i in range(90):
+            self.codex("started", str(i), "pwd")
+            self.codex("completed", str(i), exit_code=0)
+        self.assertNotIn("pending_commands", self.progress_at(1, "other"))
+        self.assertEqual(self.progress_at(0)["pending_commands"], 3)
+        self.codex("completed", "second", exit_code=1)
+        self.assertEqual(self.progress_at(290)["pending_commands"], 2)
+        self.codex("completed", "third", exit_code=0)
+        self.assertEqual(self.progress_at(290)["pending_commands"], 1)
+        self.send("turn.failed")
+        self.assertNotIn("pending_commands", self.progress_at(60))
+
+    def test_live_output_updates_only_its_active_command_clock(self):
+        client = live_run.Codex(lambda _: None, ("test", None), dict(self.opts, live_input=None))
+        client.thread, client.turn = "thread", "turn"
+        def send(method, **params):
+            client.event(dict(method=method, params={"threadId":"thread", "turnId":"turn", **params}))
+        item = dict(type="commandExecution", id="cmd", command="sleep 300")
+        send("item/started", item=item)
+        self.assertEqual(self.progress_at(95)["silent_s"], 95)
+        delta = "item/commandExecution/outputDelta"
+        for override in (dict(turnId="other"), dict(threadId="other"), dict(itemId="orphan"),
+                         dict(itemId=[]), dict(delta=""), dict(turnId=None)):
+            send(delta, **{"itemId":"cmd", "delta":"DO_NOT_STORE", **override})
+        self.assertEqual(self.progress_at(1)["silent_s"], 96)
+        send(delta, itemId="cmd", delta="DO_NOT_STORE")
+        state = self.progress_at(3)
+        self.assertEqual((state["pending_commands"], state["silent_s"]), (1, 3))
+        self.assertNotIn("DO_NOT_STORE", repr((state, events._PROGRESS, events._PROCESSES)))
+        send("item/completed", item=dict(item, status="completed", exitCode=0))
+        self.assertNotIn("pending_commands", self.progress_at(1))
+        send(delta, itemId="cmd", delta="AFTER")
+        self.assertEqual(self.progress_at(8)["silent_s"], 9)
+
+    def test_background_result_and_stop_do_not_invent_completion(self):
+        self.bash(run_in_background=True)
+        self.result(meta={"backgroundTaskId":"job"})
+        self.assertEqual(self.progress_at(80)["pending_commands"], 1)
+        self.send("system", subtype="task_notification", task_id="job", status="completed")
+        self.assertNotIn("pending_commands", self.progress_at(1))
+        self.codex("started", "next", "sleep 200")
+        self.assertNotIn("pending_commands", self.progress_at(10))
+        self.send("turn.completed")
+        self.assertNotIn("pending_commands", self.progress_at(90))
+
     def test_codex_public_fields_reverse_order_and_replays(self):
         item = dict(type="commandExecution", id="internal-1", command="/bin/zsh -lc 'git status'", status="inProgress")
         self.send("item.started", item=live_run._tool(item))

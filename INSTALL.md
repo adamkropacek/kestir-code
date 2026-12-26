@@ -1,29 +1,29 @@
-# Install KESTIR CODE 1.0.30
+# Install KESTIR CODE
 
 Choose the ZIP for your computer. Both downloads include Python. You need one account for Codex or Claude Code. You can install the assistant and sign in from the app. A server and a phone are optional.
 
 | Your computer | Download |
 | --- | --- |
-| Mac with Apple silicon, macOS 13 or later | [KESTIR-CODE-mac-arm64-1.0.30.zip](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip) |
-| Windows x64 | [KESTIR-CODE-windows-x64-1.0.30.zip](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip) |
+| Mac with Apple silicon, macOS 13 or later | [KESTIR-CODE-mac-arm64.zip](https://github.com/adamkropacek/kestir-code/releases/latest/download/KESTIR-CODE-mac-arm64.zip) |
+| Windows x64 | [KESTIR-CODE-windows-x64.zip](https://github.com/adamkropacek/kestir-code/releases/latest/download/KESTIR-CODE-windows-x64.zip) |
 | Intel Mac, macOS 13 or later | [Build from source](#build-from-source-on-macos) |
 
 **Already using KESTIR CODE or KESTIR CODE Local?** Finish queued work, quit the app and [back up your data](#upgrade-restore-or-uninstall) first. Check saved schedules and phone pairings before switching versions.
 
 ## Check the download
 
-Open [release 1.0.30](https://github.com/adamkropacek/kestir-code/releases/tag/v1.0.30) and find `SHA256SUMS.txt`. Run the command for your ZIP from the folder where you saved it. Compare the full result with the line for that filename. Uppercase and lowercase letters are equivalent. If the values differ, stop and download the file again.
+Open [the latest release](https://github.com/adamkropacek/kestir-code/releases/latest) and find `SHA256SUMS.txt`. Run the command for your ZIP from the folder where you saved it. Compare the full result with the line for that filename. Uppercase and lowercase letters are equivalent. If the values differ, stop and download the file again.
 
 **Mac Terminal**
 
 ```sh
-shasum -a 256 KESTIR-CODE-mac-arm64-1.0.30.zip
+shasum -a 256 KESTIR-CODE-mac-arm64.zip
 ```
 
 **Windows PowerShell**
 
 ```powershell
-(Get-FileHash -Algorithm SHA256 -LiteralPath .\KESTIR-CODE-windows-x64-1.0.30.zip).Hash
+(Get-FileHash -Algorithm SHA256 -LiteralPath .\KESTIR-CODE-windows-x64.zip).Hash
 ```
 
 A matching checksum confirms that the file matches the release. Review the [security notes](SECURITY.md) before opening it.
@@ -84,7 +84,7 @@ bash macos/python.sh --version
 bash macos/build.sh
 ```
 
-Extract `.build/release/KESTIR-CODE-mac-1.0.30.zip` and move the app to Applications. This build targets your Mac's architecture and uses your installed Python. Keep Python available. On Apple silicon, use `bash macos/build.sh --standalone` for the [self-contained runtime](RUNTIME.md).
+Extract the versioned Mac ZIP in `.build/release/` and move the app to Applications. This build targets your Mac's architecture and uses your installed Python. Keep Python available. On Apple silicon, use `bash macos/build.sh --standalone` for the [self-contained runtime](RUNTIME.md).
 
 For a direct source install, `bash macos/build.sh --install` requires write access to `/Applications` and a checkout on the same volume. When replacing a build, the installer prints a saved path under `release/.rollback.noindex`. Restore it from the same checkout with `bash macos/build.sh --restore "path-to-backup.saved"`.
 

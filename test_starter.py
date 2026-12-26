@@ -66,6 +66,45 @@ class FirstLaunch(unittest.TestCase):
             page.keyboard.press("Escape")
             expect(q("#starter")).to_be_hidden()
 
+    def test_unknown_status_rechecks_without_login(self):
+        with self.site(self.playwright.chromium, 1100, 780) as (page, server):
+            q = self.setup_page(page, "unknown")
+            codex = q('#starter [data-assistant=codex]')
+            expect(codex).to_have_text("Retry")
+            self.state["codex"] = "ready"
+            codex.click()
+            expect(codex).to_have_text("Use Codex")
+            self.assertEqual(self.actions, [])
+            codex.click()
+            page.get_by_text("Work with a project folder", exact=True).click()
+            expect(q("#starter")).to_contain_text("Find the test command")
+            self.assertFalse(self.calls)
+
+    def test_project_example_is_an_unsent_private_draft(self):
+        with self.site(self.playwright.chromium, 1080, 760) as (page, server):
+            q = self.setup_page(page, "ready")
+            codex = q('#starter [data-assistant=codex]')
+            expect(codex).to_have_text("Use Codex")
+            page.keyboard.press("Escape")
+            q("#message").fill("Keep this draft")
+            page.evaluate("""() => {
+                kestir.setSidebarFolders([{id:'testsuite',name:'Example project',path:'/example'}])
+                kestir.updateWorkspace('testsuite')
+                kestir.openGuide()
+            }""")
+            expect(codex).to_have_text("Use Codex")
+            codex.click()
+            expect(q("#starter .g-example")).to_contain_text("Example project")
+            expect(q("#starter .g-example")).to_contain_text("Find the test command")
+            test_browser.BrowserTest.snap(page, "project-guide")
+            q("#try-example").click()
+            expect(q("#message")).to_have_value("Find the test command in this project. Show the file and command without running tests or changing files.")
+            expect(q("#permission")).to_have_value("read-only")
+            self.assertEqual(page.evaluate("kestir.workspace"), "testsuite")
+            self.assertTrue(page.evaluate("currentSettings().remote_enabled===false"))
+            self.assertTrue(page.evaluate("[...drafts.values()].some(d=>d.text==='Keep this draft')"))
+            self.assertFalse(self.calls)
+
     def test_windows_and_skip(self):
         with self.site(self.playwright.chromium, 1080, 760) as (page, server):
             q = self.setup_page(page, "ready", windows=True)

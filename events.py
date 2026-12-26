@@ -12,28 +12,56 @@ import workspace
 
 _LOCK = threading.Lock()
 _PROGRESS = OrderedDict()
+_ACTIVE_REQUESTS = set()
+_HISTORY_LIMIT = 48
 _ACTIONS = deque(maxlen=150)
+_ACTION_REVISION = 0
 _LABELS = {"command_execution": "Command", "file_change": "File changes", "mcp_tool_call": "Tool",
            "web_search": "Search", "collab_tool_call": "Subagent", "agent_message": "Response",
            "Read": "Read file", "Write": "Write file", "Edit": "Edit file", "Glob": "Find files",
            "Grep": "Search files", "Bash": "Command", "Agent": "Subagent", "Task": "Subagent"}
 
 
+def begin_request(rid):
+    """Keep live state until the worker has persisted the answer and usage."""
+    with _LOCK:
+        _ACTIVE_REQUESTS.add(rid)
+
+
+def _trim_progress():
+    if len(_PROGRESS) <= _HISTORY_LIMIT:
+        return
+    history = [key for key in _PROGRESS if key not in _ACTIVE_REQUESTS]
+    for key in history[:-_HISTORY_LIMIT]:
+        del _PROGRESS[key]
+
+
+def finish_request(rid):
+    with _LOCK:
+        _ACTIVE_REQUESTS.discard(rid)
+        if rid in _PROGRESS:
+            _PROGRESS.move_to_end(rid)
+        _trim_progress()
+
+
 def forget_chat(chat_id, request_ids):
     """Drop cached previews only after the conversation deletion has committed."""
     with _LOCK:
         for rid in request_ids:
+            _ACTIVE_REQUESTS.discard(rid)
             _PROGRESS.pop(rid, None)
         for records in (_AGENTS, _PROCESSES):
             for key in list(records):
                 if key[0] == chat_id:
                     del records[key]
         keep = [entry for entry in _ACTIONS if entry["chat_id"] != chat_id]
+        global _ACTION_REVISION
+        _ACTION_REVISION += 1
         _ACTIONS.clear()
         _ACTIONS.extend(keep)
 
 
-def read(rid, *, started=None):
+def read(rid, *, started=None, chat_id=None):
     with _LOCK:
         state = _PROGRESS.get(rid, {})
         result = {k: v for k, v in state.items() if not k.startswith("_")}
@@ -42,6 +70,13 @@ def read(rid, *, started=None):
             current = time.monotonic()
             result["elapsed_s"] = max(0, int(current - started))
             result["silent_s"] = max(0, int(current - max(started, last or started)))
+            # The recent activity list can lose the original command during a long
+            # transfer. Only count outstanding reports for this exact live turn.
+            if chat_id:
+                pending = [row["_started"] for (chat, request, _), row in _PROCESSES.items()
+                           if chat == chat_id and request == rid and row["status"] == "running"]
+                if pending and current - min(pending) >= 60:
+                    result["pending_commands"] = len(pending)
         return result
 
 
@@ -52,6 +87,14 @@ def public_trace(rid):
         return {k: state[k] for k in ("notes", "plan", "plan_description") if state.get(k)}
 
 
+def finish_trace(rid):
+    """Keep provenance internal. A progress note is never a native task update."""
+    with _LOCK:
+        state = _PROGRESS.get(rid, {})
+        return {k: state[k] for k in ("plan", "plan_description", "plan_revised",
+                                       "_plan_source", "_check_start") if k in state}
+
+
 _STEP = re.compile(r"^[ \t]*[-*] \[([ xX>])\] (.+)$", re.MULTILINE)
 
 
@@ -60,40 +103,7 @@ def _checklist(text):
             for mark, label in _STEP.findall(text)]
 
 
-def plan_reply(options, reply):
-    """Some CLIs lack a separate commentary channel. Consume only a marked
-    progress prefix, never alter a checklist inside the user's deliverable."""
-    remaining = reply.lstrip()
-    latest = []
-    while remaining.startswith("<work_plan>"):
-        block, end, rest = remaining.partition("</work_plan>")
-        if not end or len(block) > 16000:
-            break
-        items = _checklist(block[len("<work_plan>"):].strip())
-        if not items:
-            break
-        latest = items
-        remaining = rest.lstrip()
-    if not latest and remaining.startswith(("- [", "* [")):
-        # Claude sometimes sends several successive snapshots as a text prefix.
-        # Require the in-progress marker, repetition and a separate final answer.
-        blocks = re.split(r"\n[ \t]*\n", remaining[:32000], maxsplit=42)
-        count = 0
-        for block in blocks:
-            if not all(_STEP.fullmatch(line) for line in block.splitlines()) or not block:
-                break
-            count += 1
-        if (len(remaining) <= 32000 and 1 < count < len(blocks)
-                and any("[>]" in block for block in blocks[:count])):
-            latest = _checklist(blocks[count-1])
-            remaining = "\n\n".join(blocks[count:]).lstrip()
-    if not latest or not remaining:
-        return reply
-    progress(options, {"type": "item.updated", "item": {"type": "todo_list", "items": latest}})
-    return remaining
-
-
-def _note(state, text, complete):
+def _note(state, text, complete, *, event_count=None):
     if not isinstance(text, str):
         return
     if not complete:
@@ -104,13 +114,17 @@ def _note(state, text, complete):
     if note:
         # Some Codex surfaces have no update_plan tool. Only accept an explicit
         # public checklist, never reasoning, arbitrary tool arguments or a reply.
-        items = _checklist(note)
+        # A quoted example or fenced checklist does not edit the task.
+        items = [] if re.search(r"(?m)^\s*(?:```|~~~|>)", note) else _checklist(note)
         if items:
-            _update_plan(state, {"items": items}, codex=True)
+            if state.get("_plan_source") != "provider":
+                _update_plan(state, {"items": items}, codex=True, source="commentary")
+                state["_check_start"] = event_count
             note = _STEP.sub("", note).strip()
             if not note:
                 return
         state["notes"] = [*state.get("notes", [])[-7:], note]
+        state.pop("note_folded", None)
 
 
 def visible_activity(chat_id):
@@ -123,9 +137,12 @@ def tool_timings(chat_id):
     return activity_snapshot(chat_id)[1]
 
 
-def activity_snapshot(chat_id, *, include_details=False, include_facts=False):
+def activity_snapshot(chat_id, *, include_details=False, include_facts=False, since=None):
     """Capture each column under one lock, even as other chats evict old actions."""
     with _LOCK:
+        revision = str(_ACTION_REVISION)
+        if since == revision:
+            return revision, None
         labels, timings, details, facts = {}, {}, {}, {}
         for entry in _ACTIONS:
             if entry["chat_id"] == chat_id:
@@ -142,7 +159,9 @@ def activity_snapshot(chat_id, *, include_details=False, include_facts=False):
                 if include_facts:
                     facts.setdefault(rid, []).append(_public_fact(entry.get("_fact")))
         result = (labels, timings, details) if include_details else (labels, timings)
-        return (*result, facts) if include_facts else result
+        if include_facts:
+            result = (*result, facts)
+        return (revision, result) if since is not None else result
 
 
 def slice_text(data, offset):
@@ -917,11 +936,38 @@ def _complete_claude(row, result, meta):
             fact["added"], fact["removed"] = counts
 
 
+def empty_search(item):
+    """Exit 1 is the no-match result only for one unambiguous search command."""
+    code = item.get("exit_code", item.get("exitCode"))
+    if (item.get("type") not in ("command_execution", "commandExecution")
+            or type(code) is not int or code != 1
+            or item.get("status") not in (None, "completed", "failed", "success")
+            or item.get("aggregated_output", item.get("aggregatedOutput")) != ""
+            or item.get("error") or item.get("stderr")):
+        return False
+    cmd = item.get("command")
+    words = _tokens(cmd) if isinstance(cmd, str) else cmd
+    if not isinstance(words, list) or not words or not all(isinstance(w, str) for w in words):
+        return False
+    if len(words) == 3 and _prog(words[0]) in ("bash", "zsh", "sh") and words[1] in ("-c", "-lc"):
+        words = _tokens(words[2])
+    return bool(words and 1 < len(words) < 2000 and _prog(words[0]) in ("rg", "grep", "egrep", "fgrep")
+                and not any(w in ("--files", "--help", "--version") or "$(" in w or "`" in w or
+                            (w and all(c in _PUNCT for c in w)) for w in words))
+
+
 def _complete_codex(row, item):
     fact, kind = row["_fact"], item.get("type")
     status = item.get("status")
     code = item.get("exit_code", item.get("exitCode"))
-    if status in ("failed", "declined", "error", "errored") or (type(code) is int and code != 0):
+    if status == "declined":
+        fact["blocked"] = True
+    elif kind == "command_execution" and type(code) is int and 0 < abs(code) <= 255:
+        fact["exit_code"] = code
+    if empty_search(item):
+        fact["status"] = "done"
+        fact.pop("exit_code", None)
+    elif status in ("failed", "declined", "error", "errored") or (type(code) is int and code != 0):
         fact["status"] = "error"
     elif kind == "mcp_tool_call" and item.get("error") not in (None, "", {}):
         fact["status"] = "error"
@@ -959,6 +1005,10 @@ def _public_fact(fact):
             result[key] = fact[key]
     if fact.get("status") in _STATUSES:
         result["status"] = fact["status"]
+    if fact.get("blocked") is True and result.get("status") == "error":
+        result["blocked"] = True
+    elif result.get("status") == "error" and type(fact.get("exit_code")) is int and 0 < abs(fact["exit_code"]) <= 255:
+        result["exit_code"] = fact["exit_code"]
     return result
 
 
@@ -1117,7 +1167,7 @@ def _process_add(chat, rid, key, data, fact, created, *, completion_only=False):
     _PROCESSES[chat, rid, key] = {
         "id": f"process-{next(_PROCESS_IDS)}", "request_id": rid, "created_at": created, "finished_at": None,
         "command": preview, "title": title, "target": target, "status": "running", "exit_code": None,
-        "completion_only": completion_only, "_background": data.get("run_in_background") is True, "_task": None}
+        "_started": time.monotonic(), "completion_only": completion_only, "_background": data.get("run_in_background") is True, "_task": None}
 
 
 def _process_finish(row, data, *, error=False, success=False):
@@ -1127,7 +1177,9 @@ def _process_finish(row, data, *, error=False, success=False):
     if type(code) is not int or not -(2 ** 31) <= code < 2 ** 32:
         code = None
     status = data.get("status")
-    if error or code or status in _PROCESS_ERRORS:
+    if not error and empty_search(data):
+        state = "done"
+    elif error or code or status in _PROCESS_ERRORS:
         state = "error"
     elif status in ("completed", "success") or (status is None and (code == 0 or success)):
         state = "done"
@@ -1370,6 +1422,23 @@ def agent_summary(value, *, checklist=False):
     return result if len(result) <= 8000 else result[:7999].rstrip() + "…"
 
 
+def _unmoderated(item):
+    moderation = item.get("moderation")
+    return moderation is None or (isinstance(moderation, dict)
+        and moderation.get("moderated") is False and not moderation.get("display"))
+
+
+def _agent_result(value, kind):
+    """Keep receipt of an explicit result separate from the text allowed in its preview."""
+    if not isinstance(value, str) or not value.strip():
+        return "", ""
+    preview = agent_summary(value)
+    if (preview or value).strip().lower().strip(" .!") in (
+            "", "completed", "done", "finished", "success", "succeeded"):
+        return "", ""
+    return (preview, kind) if preview else ("", "withheld")
+
+
 def _agent_find(chat_id, rid, key):
     if not key:
         return None
@@ -1399,6 +1468,10 @@ def _agent_set(row, status, summary="", summary_kind="summary"):
         return
     if summary and (summary_kind == "answer" or row["summary_kind"] != "answer"):
         row.update(summary=summary, summary_kind=summary_kind)
+    elif summary_kind == "withheld" and not row["summary"]:
+        row["summary_kind"] = "withheld"
+    if status in ("stopped", "error") and row["summary_kind"] == "withheld":
+        row["summary_kind"] = ""
     if row["status"] == status:
         return
     row["status"] = status
@@ -1491,27 +1564,34 @@ def codex_child(options, thread, method, params):
             if key:
                 key = (turn_id, key)
             if kind == "agentMessage" and method != "item/started":
-                moderation = item.get("moderation")
-                if moderation is not None and (not isinstance(moderation, dict)
-                        or moderation.get("moderated") is not False or moderation.get("display")):
+                if not _unmoderated(item):
                     continue
                 if item.get("phase") == "commentary":
                     _agent_note(row, item.get("text"), key)
                 elif item.get("phase") == "final_answer" and row["status"] in ("running", "unknown", "done"):
-                    _agent_set(row, row["status"], agent_summary(item.get("text")), "answer")
+                    _agent_set(row, row["status"], *_agent_result(item.get("text"), "answer"))
             elif isinstance(kind, str) and kind in CODEX_TOOLS:
                 _agent_action(row, key, codex_tool(item), codex=True, complete=method != "item/started")
 
 
+class _WithheldAgentState(dict):
+    """Private receipt, never inferred from provider fields or serialized in the tool event."""
+
+
 def codex_state(state):
     """Only a completed agent may supply a result. Error and progress messages are diagnostic."""
+    if isinstance(state, _WithheldAgentState):
+        return state
     if not isinstance(state, dict):
         return {"status": state if isinstance(state, str) else None}
     status = state.get("status")
     public = {"status": status if isinstance(status, str) else None}
-    if status == "completed" and (summary := agent_summary(state.get("message"))):
-        if summary.lower().strip(" .!") not in ("completed", "done", "finished", "success", "succeeded"):
+    if status == "completed" and _unmoderated(state):
+        summary, kind = _agent_result(state.get("message"), "summary")
+        if summary:
             public["message"] = summary
+        elif kind == "withheld":
+            return _WithheldAgentState(public)
     return public
 
 
@@ -1538,7 +1618,8 @@ def _codex_agents(chat_id, rid, item):
             if row["status"] != "running":
                 _agent_restart(row)
         elif status:
-            _agent_set(row, status, found.get("message"))
+            kind = "withheld" if isinstance(found, _WithheldAgentState) else "summary"
+            _agent_set(row, status, found.get("message"), kind)
         elif tool == "spawnagent" and item.get("status") in ("failed", "interrupted"):
             _agent_set(row, "error" if item["status"] == "failed" else "stopped")
         elif tool in ("closeagent", "interruptagent") and item.get("status") == "completed" and row["status"] == "running":
@@ -1549,24 +1630,36 @@ def _claude_agent_result(row, result, meta):
     if result.get("is_error") is True:
         _agent_set(row, "error")
         return
-    if result.get("is_error") not in (None, False) or row["_background"]:
+    if result.get("is_error") not in (None, False):
         return
     status = meta.get("status") if isinstance(meta, dict) else None
-    # async_launched only acknowledges the start; the result arrives later as a notification.
     if status == "async_launched":
+        # Some CLI versions omit task_started and later notify by task ID only.
+        task = meta.get("agentId")
+        if not row["_task"] and isinstance(task, str) and 0 < len(task) <= 256:
+            row["_task"] = task
         row["_background"] = True
-    elif status in ("failed", "error", "stopped"):
+        return
+    if row["_background"]:
+        return
+    if status in ("failed", "error", "stopped"):
         _agent_set(row, _CLAUDE_TASK_STATES[status])
     elif status == "completed" or (status is None and result.get("content") not in (None, "", [])):
         # A completed Agent envelope identifies the assistant's text. The generic tool_result
         # can contain private execution details and is never a source of public text.
         answer = ""
-        if status == "completed":
+        if status == "completed" and _unmoderated(meta) and _unmoderated(result):
             blocks = meta.get("content")
             if isinstance(blocks, list):
-                answer = agent_summary("\n".join(block["text"] for block in blocks[:64]
-                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)))
-        _agent_set(row, "done", answer, "answer")
+                answer = "\n".join(block["text"] for block in blocks[:64]
+                    if isinstance(block, dict) and block.get("type") == "text"
+                    and isinstance(block.get("text"), str) and _unmoderated(block))
+        _agent_set(row, "done", *_agent_result(answer, "answer"))
+
+
+def claude_task_status(event):
+    status = event.get("status")
+    return _CLAUDE_TASK_STATES.get(status.lower()) if isinstance(status, str) else None
 
 
 def _claude_task(chat_id, rid, event):
@@ -1575,7 +1668,9 @@ def _claude_task(chat_id, rid, event):
     row = _agent_find(chat_id, rid, _tool_key("claude", event.get("tool_use_id")))
     task = event.get("task_id")
     task = task if isinstance(task, str) and 0 < len(task) <= 256 else None
-    if row is None and task:
+    if row is not None and task and row["_task"] and row["_task"] != task:
+        return
+    if row is None and task and not event.get("tool_use_id"):
         row = next((r for r in reversed(_AGENTS.values()) if r["_chat"] == chat_id
                     and r["request_id"] == rid and r["_task"] == task), None)
     if row is None:
@@ -1583,10 +1678,11 @@ def _claude_task(chat_id, rid, event):
     if event.get("subtype") == "task_started":
         row["_task"] = task or row["_task"]
         return
-    status = event.get("status")
-    status = _CLAUDE_TASK_STATES.get(status.lower()) if isinstance(status, str) else None
-    if status:
-        _agent_set(row, status, agent_summary(event.get("summary")))
+    status = claude_task_status(event)
+    if status == "done" and _unmoderated(event):
+        _agent_set(row, status, *_agent_result(event.get("summary"), "summary"))
+    elif status:
+        _agent_set(row, status, agent_summary(event.get("summary")) if _unmoderated(event) else "")
 
 
 def _plan(items, *, codex=False):
@@ -1618,19 +1714,27 @@ _PLAN_STATUS = {"completed": "completed", "complete": "completed", "done": "comp
                 "not_started": "pending", "notstarted": "pending"}
 
 
-def _replace_plan(state, steps):
+def _replace_plan(state, steps, source="provider"):
     old = state.get("plan") or []
     if old and steps and [s["text"] for s in old] != [s["text"] for s in steps]:
         state["plan_revised"] = True
     state["plan"] = steps
+    state["_plan_source"] = source
+    state.pop("_check_start", None)
 
 
-def _update_plan(state, data, *, codex=False):
-    _replace_plan(state, _plan(data.get("items" if codex else "todos"), codex=codex))
+def _update_plan(state, data, *, codex=False, source="provider"):
+    _replace_plan(state, _plan(data.get("items" if codex else "todos"), codex=codex), source)
     description = data.get("explanation") or data.get("description")
     state.pop("plan_description", None)
     if isinstance(description, str) and description.strip() and not _SENSITIVE.search(description):
         state["plan_description"] = description.strip()[:400]
+
+
+def context_tokens(chat_id, rid):
+    with _LOCK:
+        state = _PROGRESS.get(rid, {})
+        return state.get("tokens") if state.get("_context_chat") == chat_id else None
 
 
 def turn_usage(chat_id, rid):
@@ -1661,8 +1765,6 @@ def progress(options, event):
         import run_record
         run_record.observe(options["run_receipt"], event)
     # The desktop lock may itself read events. Never call back under _LOCK.
-    if options.get("title_hint") and isinstance(event, dict):
-        event = options["title_hint"].filter_event(event)
     if isinstance(event, dict) and event.get("parent_tool_use_id"):
         with _LOCK:
             _claude_child(options.get("chat_id"), options.get("request_id"), event)
@@ -1684,13 +1786,19 @@ def _progress(options, event):
     if not rid or not isinstance(event, dict):
         return
     with _LOCK:
-        state = _PROGRESS.setdefault(rid, {"text": "", "label": "", "tokens": None, "window": None})
-        _PROGRESS.move_to_end(rid)
-        if len(_PROGRESS) > 48:
-            _PROGRESS.popitem(last=False)
+        if rid in _PROGRESS:
+            state = _PROGRESS[rid]
+            _PROGRESS.move_to_end(rid)
+        else:
+            state = _PROGRESS[rid] = {"text": "", "label": "", "tokens": None, "window": None}
+            _trim_progress()
         kind = event.get("type")
         if kind:
             state["_last_output"] = time.monotonic()
+        # A global revision also invalidates a request when another chat evicts a row.
+        global _ACTION_REVISION
+        if kind in ("assistant", "user", "item.started", "item.completed", "turn.completed", "turn.failed", "result", "system"):
+            _ACTION_REVISION += 1
         chat_id = options.get("chat_id")
         def find_action(key):
             if key:
@@ -1699,6 +1807,8 @@ def _progress(options, event):
         def action(name, key, data, codex=False):
             if find_action(key):
                 return
+            if state.get("notes"):
+                state["note_folded"] = True
             state["label"] = _LABELS.get(name, "Tool") if isinstance(name, str) else "Tool"
             if codex:
                 fact, pending = _codex_start(name, data if isinstance(data, dict) else {}), None
@@ -1734,14 +1844,23 @@ def _progress(options, event):
             if not isinstance(u, dict):
                 return
             sizes = [u.get(k, 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")]
-            if all(type(x) is int and x >= 0 for x in sizes) and sum(sizes):
+            if all(type(x) is int and x >= 0 for x in sizes) and 0 < sum(sizes) <= 10**12:
                 state["tokens"] = sum(sizes)
+                state["_context_chat"] = chat_id
             limit = u.get("model_context_window") or u.get("contextWindow")
             if type(limit) is int and limit > 0:
                 state["window"] = limit
         # Provider reasoning and private tool results never enter these text fields.
         if kind == "commentary":
-            _note(state, event.get("text"), event.get("complete"))
+            _note(state, event.get("text"), event.get("complete"),
+                  event_count=(options.get("run_receipt") or {}).get("events"))
+            return
+        if kind == "claude_intermediate":
+            state["waiting_for_agents"] = True
+        elif kind in ("result", "turn.completed", "turn.failed", "stream_event", "assistant"):
+            state.pop("waiting_for_agents", None)
+        if kind in ("waiting_for_tools", "waiting_for_agents"):
+            state[kind] = True
             return
         if kind == "reply" and isinstance(event.get("text"), str):
             state["snapshot"] = True
@@ -1754,7 +1873,7 @@ def _progress(options, event):
         item = event.get("item")
         if (kind in ("item.started", "item.updated", "item.completed") and isinstance(item, dict)
                 and item.get("type") == "todo_list"):
-            _update_plan(state, item, codex=True)
+            _update_plan(state, item, codex=True, source="proposal" if options.get("_proposal") else "provider")
             return
         if (kind in ("item.started", "item.updated", "item.completed") and isinstance(item, dict)
                 and item.get("type") in ("sub_agent_activity", "subAgentActivity")):
@@ -1866,8 +1985,11 @@ def _progress(options, event):
             if item.get("type") == "collab_tool_call":
                 _codex_agents(chat_id, rid, item)
             if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-                state["snapshot"] = True
-                state["text"] = item["text"][:120000]
+                if item.get("phase") in ("commentary", "partial_answer"):
+                    _note(state, item["text"], True)
+                else:
+                    state["snapshot"] = True
+                    state["text"] = item["text"][:120000]
             elif item.get("type") not in ("reasoning", "agent_message"):
                 key = _tool_key("codex", item.get("id"))
                 if item.get("type") == "command_execution":
@@ -1886,8 +2008,9 @@ def _progress(options, event):
                     _complete_codex(row, item)
                 finish(key)
         elif kind in ("turn.completed", "turn.failed"):
+            state.pop("waiting_for_tools", None)
             _meter(state, chat_id, event.get("model"), event.get("usage"))
-            if kind == "turn.completed":
+            if kind == "turn.completed" and not event.get("cumulative_only"):
                 usage(event.get("usage"))
             settle()
             _agent_settle(chat_id, rid)
@@ -1895,9 +2018,15 @@ def _progress(options, event):
             for row in _ACTIONS:
                 if row["request_id"] == rid and row["chat_id"] == chat_id and row["_finished_at"] is None:
                     row["_key"] = None
-        elif kind == "result":
-            settle()
-            _agent_settle(chat_id, rid)
+        elif kind in ("result", "claude_intermediate"):
+            if kind == "result":
+                settle()
+                _agent_settle(chat_id, rid)
+            elif state["text"]:
+                # Preserve the already filtered progress separately from the
+                # next reply. A child may still be running in this process.
+                _note(state, state["text"], True)
+                state["text"], state["snapshot"] = "", True
             used = event.get("modelUsage") or {}
             if isinstance(used, dict) and len(used) == 1:
                 usage(next(iter(used.values())))

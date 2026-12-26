@@ -72,10 +72,18 @@ Source updates are off by default. To opt in, use a dedicated, trusted Git clone
 - On macOS, install with `bash macos/build.sh --install --updates`.
 - On Windows, add `-Source (Get-Location).Path` to the `install.ps1 -Archive` command above. Keep Git for Windows installed.
 
-Keep the checkout and build tools available. The app checks for updates every 15 minutes. The download icon and **Update** appear next to the logo in the sidebar. The desktop app asks for permission to restart before it builds from that checkout. Cancel to leave the app running. After confirmation, the Mac waits for queued work and drafts before restarting. Windows opens the new version from its Start menu shortcut after a safe close. If work prevents closing, choose **Restart** when ready. Review upstream changes first and keep unrelated work in a separate clone. Reinstall without the source-link option to turn these checks off.
+Keep the checkout and build tools available. The app checks for updates every 15 minutes. The download icon and **Update** appear next to the logo in the sidebar. The desktop app asks for permission to restart before it builds from that checkout. Cancel to leave the app running. After confirmation, the Mac restarts as soon as the build is ready and text drafts are saved. Local text tasks continue from saved history when their settings still match. Remote tasks, images and uncertain deliveries require review. Send or remove unsent attachments before confirming. Windows opens the new version from its Start menu shortcut after a safe close. If work prevents closing, choose **Restart** when ready. Review upstream changes first and keep unrelated work in a separate clone. Reinstall without the source-link option to turn these checks off.
 
 ## Source notices
 
 - [Happier](https://github.com/happier-dev/happier/tree/8b2df2ce7f9ba571dea6c2797a99d7530f258490) contributed patterns for short conversation titles and transient error detection.
 - [Cloudroom](https://github.com/davidondrej/cloudroom/tree/5ba1c8ec300a972a90f68ebb7de1d2a04e68477f) contributed patterns for titles, retries and the context indicator.
 - The Rust meter dependencies are pinned in [Cargo.lock](meter/Cargo.lock). Their notices are included in [the third-party license texts](THIRD_PARTY_NOTICES.txt). Both packaging scripts include those notices. Open **More > About KESTIR CODE** to read them in the app.
+
+## Desktop releases
+
+Every push to main runs [Release desktop](https://github.com/adamkropacek/kestir-code/actions/workflows/release.yml). It compares the application with the last published tag. Changes limited to documentation, tests or release tooling do not create a new download. Set the version and build in `macos/Info.plist` for a planned release. If the version has not advanced, CI increments the last published patch version in both build directories.
+
+Mac and Windows build the same revision. The publishing job checks the extracted packages and the SHA-256 digests on the draft before making it the latest release. Download links use stable asset names. The ZIP builds have no link to a local development checkout.
+
+If a build fails, fix the failure on main or rerun **Release desktop** on main. The previous release stays available. A draft can resume if its commit and any uploaded files match exactly. Inspect conflicting drafts or existing tags before retrying. To roll back downloads, mark the previous verified release as latest and pause the workflow while the regression is investigated. Ship the fix under a higher version.

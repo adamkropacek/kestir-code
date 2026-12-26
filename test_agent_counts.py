@@ -39,13 +39,15 @@ class AgentCounts(unittest.TestCase):
                     page.screenshot(path=Path(folder) / f"{engine.name}-{name}.png", animations="disabled")
 
             def check_visible():
+                if q('#session-actions').is_hidden():
+                    q('#session-options').click()
                 # textContent alone would pass even with one of the counts hidden by a media rule.
                 for label in totals.all():
                     expect(label).to_be_visible()
                 self.assertTrue(head.evaluate("""button => {
                     const box = button.getBoundingClientRect(), header = button.closest('header');
                     const title = document.querySelector('#title').getBoundingClientRect();
-                    return title.width > 0 && title.right <= box.left && header.scrollWidth <= header.clientWidth + 1 &&
+                    return title.width > 0 && title.bottom <= box.top && header.scrollWidth <= header.clientWidth + 1 &&
                         Array.from(button.children).every(child => {
                             const b = child.getBoundingClientRect();
                             return b.left >= box.left && b.right <= box.right && b.top >= box.top && b.bottom <= box.bottom;
@@ -89,9 +91,9 @@ class AgentCounts(unittest.TestCase):
                                   VALUES ('three','child',randomblob(32),'Next',0,?,'queued')""", (now,))
                 page.evaluate("kestir.reload()")
                 expect(totals).to_have_text(["2 running", "9 done"])
-                expect(head).to_have_accessible_name("Subagents · 2 running · 9 done · 1 queued · 1 failed · 1 stopped · 1 unconfirmed")
-                expect(head.locator(".live")).to_have_count(1)
                 check_visible()
+                expect(head).to_have_accessible_name("Subagents · 2 running · 9 done · 1 queued · 1 failed · 1 stopped · 1 unknown")
+                expect(head.locator(".live")).to_have_count(1)
                 proof("both")
                 head.click()
                 expect(q("#panel-heading")).to_have_text("Subagents")

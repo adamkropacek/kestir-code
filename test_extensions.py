@@ -34,6 +34,17 @@ class Extensions(unittest.TestCase):
         self.assertLessEqual(len(title_for("sample prompt "*40)), 48)
         self.assertNotIn("?x", title_for("Check https://example.test?x=abc"))
 
+    def test_hidden_sidebar_is_bounded_and_survives_restart(self):
+        keys = ['group:Studio', '["mac","default","Laptop"]']
+        self.call("preferences", dict(hiddenSidebar=keys))
+        extensions.stop(self.server)
+        extensions.start(self.server)
+        for invalid in ("Studio", [1], [""], ["a"*4097], ["a"]*2049, ["a"*4096]*65):
+            with self.assertRaises(core.Problem):
+                self.call("preferences", dict(hiddenSidebar=invalid))
+        self.assertEqual(self.call("preferences")["hiddenSidebar"], keys)
+        self.assertEqual(self.call("preferences", dict(hiddenSidebar=[]))["hiddenSidebar"], [])
+
     def test_enabled_and_appearance_survive_restart(self):
         self.assertEqual(len(self.call("loops")["loops"]),4)
         self.assertEqual(self.call("preferences"),{})
@@ -93,6 +104,26 @@ class Extensions(unittest.TestCase):
             self.assertEqual(data["tool_details"][-2:], ["", "git status"])
             self.assertEqual(len(data["tool_details"]), len(data["tools"]))
         self.assertNotIn("git status", json.dumps(self.call("activity")))
+
+    def test_activity_and_progress_deltas(self):
+        chat = self.server.chat
+        cid = chat.submit(dict(request_id="delta", text="query", provider="codex"))["chat_id"]
+        options = dict(chat_id=cid, request_id="delta")
+        item = dict(type="command_execution", id="tool-d", command="git status")
+        events.progress(options, dict(type="item.started", item=item))
+        with patch.object(chat, "list_chats", side_effect=AssertionError):
+            data = self.call("activity")
+            self.assertEqual(set(data["chats"][0]), {"title", "id"})
+        path = "progress/delta/since/0"
+        first = self.call(path)
+        since = path + "/actions/" + first["actions_revision"]
+        small = self.call(since)
+        self.assertTrue(small["actions_unchanged"])
+        self.assertNotIn("tool_details", small)
+        events.progress(options, dict(type="item.completed", item=dict(item, exit_code=0)))
+        final = self.call(since)
+        self.assertNotEqual(first["actions_revision"], final["actions_revision"])
+        self.assertIsNotNone(final["tool_timings"][-1]["finished_at"])
 
     def test_import_idempotent(self):
         payload={"version":1,"chats":[{"id":"legacy","title":"Sample","provider":"claude","messages":[{"text":"Q","reply":"A","created_at":1700000000000}]}]}
@@ -169,19 +200,70 @@ class Views(unittest.TestCase):
             self.assertEqual(len(self.requests),2)
             self.guard_view(p)
 
+    def test_saved_context_after_reopening_and_switching(self):
+        import providers
+        models = [dict(id="codex-a",name="A",efforts=["high"],context=872000)]
+        self.enterContext(patch.object(providers, "codex_models", return_value=models))
+        with self.site(self.playwright.chromium,1150,770) as (p,server):
+            q = p.locator
+            with server.chat.lock, server.chat.db as db:
+                for cid, tokens in (("saved",152817),("small",200),("missing",None)):
+                    db.execute("INSERT INTO chats(id,title,provider,updated_at,model) VALUES (?,?,'codex',1,'codex-a')",(cid,cid))
+                    db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply,context_tokens)
+                               VALUES (?,?,randomblob(32),'Check this document',0,1,'done','Checked.',?)""",(cid,cid,tokens))
+            p.reload()
+            for cid, reading in (("saved","18%"),("small","<1%"),("missing","-"),("saved","18%")):
+                q(f'.chat[data-chat-id="{cid}"]').click()
+                expect(q("#context-usage")).to_have_text(reading)
+                q("#context-usage").click()
+                if cid == "saved":
+                    expect(q("#context-reading")).to_have_text("152,817 of 872,000 tokens used (18%). 719,183 tokens remaining.")
+                    p.screenshot(path=test_browser.QA/"saved-context.png")
+                if cid == "missing":
+                    expect(q("#context-reading")).to_contain_text("No saved count")
+                q("#context-close").click()
+
     def test_live_progress_and_usage(self):
+        import providers
+        for engine in ("codex","claude"):
+            models=[dict(id=engine+"-a",name="A",efforts=["high"],context=100),
+                    dict(id=engine+"-b",name="B",efforts=["high"],context=500),
+                    dict(id=engine+"-c",name="C",efforts=["high"])]
+            self.enterContext(patch.object(providers,engine+"_models",return_value=models))
         with self.site(self.playwright.webkit,1150,770) as (p,server):
             q=p.locator
+            q("#context-usage").click()
+            expect(q("#context-reading")).to_contain_text("No token count")
+            p.keyboard.press("Escape")
             q("#message").fill(test_browser.PROMPT)
             q("#message").press("Enter")
             expect(q("[data-status=running]")).to_have_count(1)
             options=self.calls[0][-1]
             events.progress(options,{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial reply"}}})
-            events.progress(options,{"type":"turn.completed","usage":{"input_tokens":25,"model_context_window":100}})
+            events.progress(options,{"type":"turn.completed","usage":{"input_tokens":25,"model_context_window":50}})
             expect(q(".live")).to_have_text("Partial reply")
             expect(q("#context-usage")).to_have_text("25%")
             q("#stop").click()
             expect(q("[data-status=stopped]")).to_have_count(1)
+            cid=p.evaluate("kestir.active")
+            p.reload()
+            q(f'.chat[data-chat-id="{cid}"]').click()
+            expect(q("#context-usage")).to_have_text("25%")
+            for width in (1150,390):
+                p.set_viewport_size({"width":width,"height":770})
+                for draft in ("Follow up",""):
+                    q("#message").fill(draft)
+                    expect(q("#composer-usage")).to_have_count(0)
+                    q("#context-usage").click()
+                    expect(q("#context-reading")).to_have_text("25 of 100 tokens used (25%). 75 tokens remaining.")
+                    q("#context-close").click()
+                    expect(q("#message")).to_have_value(draft)
+            q("#model").select_option(index=1)
+            expect(q("#context-usage")).to_have_text("5%")
+            q("#model").select_option(index=2)
+            expect(q("#context-usage")).to_have_text("25 tok")
+            q("#model").select_option(index=0)
+            expect(q("#context-usage")).to_have_text("25%")
 
 if __name__=="__main__":
     unittest.main()

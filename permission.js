@@ -66,6 +66,16 @@ style.textContent = `
 .choice-menu button>.choice-check {color:var(--ink); stroke-width:2.2}
 .choice-menu button:not([aria-checked=true]) .choice-check {visibility:hidden}
 .choice-menu .choice-command {border-top:1px solid var(--line); margin:4px 3px; height:0}
+#machine-menu {width:min(265px,100vw - 20px);border-radius:16px;padding:6px}
+#machine-menu button {font-weight:400;align-items:center;gap:7px;min-height:30px;padding:6px 9px}
+#machine-menu small {display:inline;margin-left:6px;font-size:inherit;overflow-wrap:anywhere}
+#machine-menu .choice-text {display:flex;align-items:baseline;flex-wrap:wrap}
+.machine-search,.machine-empty {display:flex;align-items:center;gap:8px;padding:6px 3px 9px;margin:0 8px 4px;color:var(--dim);font-size:13px}
+.machine-search {border-bottom:1px solid var(--divider)}
+.machine-search input {width:100%;height:20px;outline:none}
+.machine-search:focus-within {border-color:var(--focus)}
+.machine-search svg {width:14px;height:14px}
+.machine-search input::placeholder {color:var(--dim);opacity:1}
 #permission-menu {width:min(308px,100vw - 20px)}
 #workspace-menu {width:min(336px,100vw - 20px)}
 #model-menu {min-width:192px}
@@ -112,7 +122,8 @@ function graphic(path, cls='choice-mark') {
   return svg;
 }
 function mark(select, option, onFace=false) {
-  const value=option.value;
+  const value=select.id==='provider' && option.value==='__api' ? 'custom' : option.value;
+  if (select.id==='provider' && value==='__ollama') return icon('ollama');
   if (select.id==='speed') return graphic(value==='standard'
     ? 'M3 17a10 10 0 1 1 18 0H3Z M12 14l4-5'
     : 'M14 2 4 14h7l-1 8 10-13h-7z');
@@ -143,7 +154,8 @@ function mark(select, option, onFace=false) {
     swatch.style.background={green:'#478264',slate:'#6d798d',indigo:'#6268ad',sand:'#ad7950'}[value];
     return swatch;
   }
-  if (value==='claude' || value==='codex') {
+  if (select.id==='provider' && value==='__choose') return graphic('M5 12h14M12 5v14');
+  if (value==='claude' || value==='codex' || value==='custom') {
     const logo=document.getElementById('model-icon').parentNode;
     if (onFace && select.id==='provider') return logo;
     const copy=logo.cloneNode(true), use=copy.querySelector('use');
@@ -183,17 +195,20 @@ const resize=new ResizeObserver(position);
 
 function row(select, option) {
   const item=document.createElement('button'), text=document.createElement('span');
+  const ollama=select.id==='provider' && option.value==='__ollama';
   const command=option.value==='__choose';
   item.type='button';
   item.tabIndex=-1;
   item.disabled=option.matches(':disabled');
   item.setAttribute('aria-label',option.label);
   item.setAttribute('role',command?'menuitem':'menuitemradio');
-  if (!command) item.setAttribute('aria-checked',String(option.selected));
+  if (!command) item.setAttribute('aria-checked',String(ollama ? select.selectedOptions[0]?.hidden===true : option.selected));
   const symbol=mark(select,option);
   if (symbol) item.append(symbol);
   text.className='choice-text';
-  text.textContent=select.id==='provider' ? (option.value==='codex'?'ChatGPT (Codex)':'Claude Code') : option.label;
+  const providerLabels={codex:'ChatGPT (Codex)',claude:'Claude Code',custom:'API model',__api:'API model'};
+  text.textContent=select.id==='provider' ? providerLabels[option.value] || option.label : option.label;
+  if (select.id==='machine' && option.value==='mac') text.textContent='This computer';
   const detail=option.title || (select.id==='permission' && permissions[option.value]?.[0]);
   if (detail && detail!==option.label) {
     const note=document.createElement('small');
@@ -213,13 +228,42 @@ function row(select, option) {
   return item;
 }
 
+function machineFilter(menu) {
+  const box=document.createElement('label'), search=document.createElement('input');
+  box.className='machine-search';
+  search.type='search';
+  search.placeholder='Work in';
+  search.setAttribute('aria-label','Search computers');
+  search.autocomplete='off';
+  box.append(graphic('M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6','search-icon'),search);
+  const empty=document.createElement('div');
+  empty.className='machine-empty';
+  empty.textContent='No matching computers';
+  empty.hidden=true;
+  menu.prepend(box);
+  menu.append(empty);
+  search.oninput=()=>{
+    const query=search.value.trim().toLowerCase();
+    for (const item of menu.querySelectorAll('button'))
+      item.hidden=!(item.getAttribute('aria-label')+' '+item.textContent).toLowerCase().includes(query);
+    empty.hidden=!!menu.querySelector('button:not([hidden])');
+    position();
+  };
+  search.onkeydown=event=>{
+    if (event.key==='Home' || event.key==='End') event.stopPropagation();
+    if (event.key==='Enter' && !event.isComposing) {
+      event.preventDefault();
+      menu.querySelector('button:enabled:not([hidden])')?.click();
+    }
+  };
+}
 function move(key) {
   const {menu}=current;
-  const items=Array.from(menu.querySelectorAll('button:enabled'));
+  const items=Array.from(menu.querySelectorAll('button:enabled:not([hidden])'));
   if (!items.length) return;
   const i=items.indexOf(document.activeElement);
   const index={Home:0,End:items.length-1,ArrowDown:(i+1)%items.length,
-               ArrowUp:(i+items.length-1)%items.length}[key];
+               ArrowUp:i<0?items.length-1:(i+items.length-1)%items.length}[key];
   const target=items[index] || menu.querySelector('[aria-checked=true]:enabled') || items[0];
   target.focus({preventScroll:true});
   target.scrollIntoView({block:'nearest'});
@@ -245,6 +289,7 @@ function draw(keyboard) {
   }
   if (!list.childElementCount) return close();
   menu.replaceChildren(list);
+  if (select.id==='machine') machineFilter(menu);
   position();
   if (current && keyboard) move();
   else menu.querySelector('[aria-checked=true]')?.scrollIntoView({block:'nearest'});
@@ -295,7 +340,8 @@ function sync(select, optionsChanged=false) {
   control.label=option?.label;
   const label=document.createElement('span');
   label.className='truncate';
-  label.textContent=option?.label || '';
+  label.textContent=select.id==='machine' && option?.value==='mac' ? 'This computer' :
+    select.id==='workspace' && option?.value==='default' && window.kestir?.machine==='mac' ? 'Choose project' : option?.label || '';
   const symbol=option && mark(select,option,true);
   face.replaceChildren(label,graphic('m5 9 7 7 7-7','choice-arrow'));
   if (symbol) face.prepend(symbol);

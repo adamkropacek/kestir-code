@@ -138,7 +138,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(2, len(messages))
         self.assertEqual("reply third", messages[-1]["reply"])
         self.assertEqual([], self.calls[1][2])
-        self.assertEqual([("first", "reply first")], self.calls[-1][2])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
         self.assertEqual(2, len(self.request("/api/chats")["chats"]))
         self.assertEqual("done", self.submit("a", "first")["status"])
 
@@ -191,7 +191,7 @@ class ChatTest(unittest.TestCase):
         self.submit("c", "ok", a)
         self.wait_for(a)
         self.assertEqual(["wait", "ok"], [c[1] for c in self.calls])
-        self.assertEqual([("wait", core.UNFINISHED)], self.calls[-1][2])  # Not the one cancelled before it started.
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
 
     def test_input_and_http_guards(self):
         self.request("/api/chats", headers={"Host": "other.invalid"}, status=403)
@@ -216,7 +216,7 @@ class ChatTest(unittest.TestCase):
         self.assertIsNone(failed["reply"])
         self.submit("b", "ok", cid)
         self.wait_for(cid)
-        self.assertEqual([("bad", core.UNFINISHED)], self.calls[-1][2])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
 
     def test_image_only_and_no_blob_in_response(self):
         cid = self.submit("shot", "", image=PNG)["chat_id"]
@@ -253,6 +253,11 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(limit, len(self.calls))
         self.request("/api/stop", {"request_id": "p1"})
         self.wait_for(chats[-1], "running")
+        # A request is durably marked running before the adapter starts.
+        for _ in range(100):
+            if len(self.calls) == limit + 1:
+                break
+            time.sleep(.01)
         self.assertEqual(limit + 1, len(self.calls))
 
     def test_serial_order_queue_stop_and_active_status(self):
@@ -265,16 +270,15 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(("running", "first", 2), (detail["status"], detail["active_request_id"], detail["queued_count"]))
         self.request("/api/stop", {"request_id": "first"})
         self.wait_for(cid)
-        self.assertEqual(["wait", "second\n\n---\n\nfourth"], [c[1] for c in self.calls])
-        # Merged messages are not repeated in the history.
-        self.assertEqual([("wait", core.UNFINISHED)], self.calls[-1][2])
+        self.assertEqual(["wait", "second", "fourth"], [c[1] for c in self.calls])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
         detail = self.request("/api/chats/" + cid)
         self.assertIsNone(detail["active_request_id"])
-        self.assertEqual([("first", "stopped", None), ("second", "done", core.SENT_TOGETHER),
-                          ("third", "stopped", None), ("fourth", "done", "reply second\n\n---\n\nfourth")],
-                         [(m["request_id"], m["status"], m["reply"]) for m in detail["messages"]])
+        self.assertEqual([("first","stopped",None), ("second","done","reply second"),
+                          ("third","stopped",None), ("fourth","done","reply fourth")],
+                         [(m["request_id"],m["status"],m["reply"]) for m in detail["messages"]])
 
-    def test_unfinished_prompts_stay_in_the_next_context(self):
+    def test_unfinished_prompts_are_not_replayed(self):
         cid = self.submit("cut", "wait")["chat_id"]
         self.assertTrue(self.ready.wait(2))
         self.submit("never", "cancelled before start", cid)
@@ -285,7 +289,7 @@ class ChatTest(unittest.TestCase):
                           VALUES ('offline',?,x'01','lost in an outage',0,1,'error','failed')""", (cid,))
         self.submit("next", "continue", cid)
         self.wait_for(cid)
-        self.assertEqual([("wait", core.UNFINISHED), ("lost in an outage", core.UNFINISHED)], self.calls[-1][2])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
 
     def test_restart_runs_messages_that_never_started(self):
         cid = self.submit("started", "wait")["chat_id"]
@@ -301,28 +305,28 @@ class ChatTest(unittest.TestCase):
         status = {m["request_id"]: m["status"] for m in self.request("/api/chats/" + cid)["messages"]}
         self.assertEqual({"started": "interrupted", "waiting": "done", "phone_waiting": "interrupted"}, status)
         self.assertEqual(1, sum(c[1] == "wait" for c in self.calls))
-        self.assertEqual([("wait", core.UNFINISHED), ("from phone", core.UNFINISHED)], self.calls[-1][2])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
 
-    def test_waiting_followups_share_a_run_only_with_equal_settings(self):
+    def test_queued_followups_keep_individual_messages(self):
         cid = self.submit("first", "wait", effort="high")["chat_id"]
         self.assertTrue(self.ready.wait(2))
         for rid, effort in (("a", "high"), ("b", "high"), ("c", "medium"), ("d", "high")):
             self.submit(rid, rid, cid, effort=effort)
         self.request("/api/stop", {"request_id": "first"})
         self.wait_for(cid)
-        self.assertEqual(["wait", "a\n\n---\n\nb", "c", "d"], [c[1] for c in self.calls])
+        self.assertEqual(["wait","a","b","c","d"], [c[1] for c in self.calls])
 
-    def test_merged_run_failure_is_shown_at_its_last_message(self):
+    def test_failed_followup_does_not_consume_or_rewrite_the_next_message(self):
         cid = self.submit("first", "wait")["chat_id"]
         self.assertTrue(self.ready.wait(2))
-        self.submit("a", "a", cid)
-        self.submit("b", "wait", cid)
-        with self.server.chat.lock:
-            job = self.server.chat._collect(self.server.chat.pending.pop("a"))
-        self.assertEqual(("b", ("a",), "a\n\n---\n\nwait"), (job.rid, job.merged, job.text))
-        job.cancel.set()  # Stopped between dispatch and start: nothing may stay queued without an owner.
-        self.assertIsNone(self.server.chat._run(job))
-        self.assertEqual("done", self.server.chat.receipt("a")["status"])
+        self.submit("a", "bad", cid)
+        self.submit("b", "next followup", cid)
+        self.request("/api/stop", {"request_id": "first"})
+        self.wait_for(cid)
+        self.assertEqual(["wait", "bad", "next followup"], [call[1] for call in self.calls])
+        self.assertEqual("error", self.server.chat.receipt("a")["status"])
+        self.assertEqual("done", self.server.chat.receipt("b")["status"])
+        self.assertEqual([("wait", ""), ("bad", "")], self.calls[-1][2])
 
     def test_bounded_queue_and_duplicate_when_full(self):
         cid = self.submit("one", "wait")["chat_id"]
@@ -379,7 +383,7 @@ class ChatTest(unittest.TestCase):
         self.assertNotEqual("a", branch["messages"][0]["request_id"])
         self.submit("c", "branch", branch["id"], provider="claude")
         self.wait_for(branch["id"])
-        self.assertEqual([("turn 1", "reply turn 1")], self.calls[-1][2])
+        self.assertEqual([], self.calls[-1][2])  # Native transcripts never travel as text.
         self.assertEqual(2, len(self.wait_for(cid)))
         self.close()
         self.launch()
@@ -453,8 +457,7 @@ class AdapterTest(unittest.TestCase):
 
     def test_codex_stdin_and_private_attachment(self):
         def answer(data, **options):
-            self.assertIn("user text", data.decode())
-            self.assertIn("old turn", data.decode())
+            self.assertEqual("user text", data.decode())
             args = self.spawn.call_args.args[0]
             self.assertNotIn("user text", str(args))
             self.assertIn("read-only", args)
@@ -489,12 +492,15 @@ class AdapterTest(unittest.TestCase):
 
     def test_explicit_effort_reaches_both_clients(self):
         for level in ("default", *providers.EFFORT_LEVELS):
-            expected = "medium" if level == "default" else level
+            expected = level
             for name in ("codex", "claude"):
                 self.proc.communicate.return_value = (b'{"type":"result","subtype":"success","result":"ok"}', None)
                 providers.native_provider(name, "sample", [], None, self.cancel, options={"effort": level})
                 args = self.spawn.call_args.args[0]
-                if name == "codex":
+                if level == "default":
+                    self.assertNotIn("--effort", args)
+                    self.assertFalse(any(value.startswith("model_reasoning_effort=") for value in args))
+                elif name == "codex":
                     self.assertIn(f'model_reasoning_effort="{expected}"', args)
                 else:
                     self.assertEqual(expected, args[args.index("--effort")+1])

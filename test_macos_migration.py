@@ -1,5 +1,6 @@
 """Use signed dummy bundles on macOS, never register or launch a real application."""
 import io
+import json
 from pathlib import Path
 import plistlib
 import shutil
@@ -26,6 +27,9 @@ class MacMigration(unittest.TestCase):
         self.opened, self.registered = [], []
         self.enterContext(patch.multiple(deploy, CORE=self.root, APP=self.app, BACKUPS=self.backups,
                                          check_idle=Mock()))
+        self.enterContext(patch.object(deploy, 'STATE', self.root / 'state'))
+        self.original_ready = deploy.service_ready
+        self.ready = self.enterContext(patch.object(deploy, 'service_ready', return_value=True))
         self.real_run = subprocess.run
         self.enterContext(patch.object(subprocess, 'run', self.run_command))
         self.bundle(self.source, 30)
@@ -44,7 +48,8 @@ class MacMigration(unittest.TestCase):
             shutil.copytree(self.source, command[-1])
         else:
             self.assertIn(command[0], ('/usr/bin/codesign', '/usr/bin/ditto'))
-            kwargs.setdefault('stderr', subprocess.PIPE)
+            if not kwargs.get('capture_output'):
+                kwargs.setdefault('stderr', subprocess.PIPE)
             return self.real_run(command, **kwargs)
 
     def bundle(self, path, build, identifier='local.kestir.code.local'):
@@ -63,21 +68,21 @@ class MacMigration(unittest.TestCase):
 
     def prepare(self):
         (self.root / 'macos').mkdir()
-        (self.root / 'macos/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleVersion='27')))
+        (self.root / 'macos/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString='1.2.3', CFBundleVersion='27')))
         with patch.object(sys, 'argv', ['deploy.py', '--prepare']), patch.object(sys, 'path', sys.path[:]), \
-                patch.dict(sys.modules, update=Mock()), patch('os.umask'), \
+                patch.dict(sys.modules, update=Mock()), patch.object(deploy, 'save_source'), patch('os.umask'), \
                 patch.object(sys, 'stdin', io.StringIO('install\n')), patch('builtins.print'):
             deploy.main()
 
     def test_install_links_only_when_requested(self):
         (self.root / 'macos').mkdir()
-        (self.root / 'macos/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleVersion='27')))
+        (self.root / 'macos/Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString='1.2.3', CFBundleVersion='27')))
         self.bundle(self.app, 29)
         for args, self.linked in (([], None), (['--updates'], str(self.root))):
             with patch.object(sys, 'argv', ['deploy.py', '--install', *args]), \
                     patch.object(sys, 'path', sys.path[:]), patch.dict(sys.modules, update=Mock()), \
                     patch.dict('os.environ', KESTIR_LOCAL_SOURCE='inherited'), patch('os.umask'), \
-                    patch.object(deploy, 'install') as install, patch('builtins.print'):
+                    patch.object(deploy, 'save_source'), patch.object(deploy, 'install') as install, patch('builtins.print'):
                 deploy.main()
                 install.assert_called_once()
 
@@ -109,6 +114,54 @@ class MacMigration(unittest.TestCase):
         self.assertFalse(self.app.exists())
         self.assertEqual(self.registered, [self.app, self.legacy])
         self.assertEqual(self.opened, [self.legacy])
+
+    def test_older_version_with_higher_build_is_rejected(self):
+        self.bundle(self.app, 29)
+        older = dict(CFBundleShortVersionString="1.2.2")
+        with self.assertRaisesRegex(ValueError, "older"):
+            deploy.guard_version(older, self.app)
+        info = deploy.bundle_info
+        with patch.object(deploy, "bundle_info", side_effect=lambda app: dict(info(app), **older) if app == self.source else info(app)):
+            with self.assertRaisesRegex(ValueError, "older"):
+                deploy.install(self.source)
+        self.assertFalse(list(self.backups.glob("*.saved")))
+
+    def test_closed_failed_start_restores_only_verified_backup(self):
+        self.bundle(self.legacy, 29)
+        old = deploy.inspect(self.legacy)
+        with patch.object(deploy, "open_verified", side_effect=ValueError("test")), self.assertRaisesRegex(ValueError, "restored"):
+            self.prepare()
+        self.assertEqual(self.opened, [self.legacy])
+        self.assertEqual(deploy.inspect(self.legacy), old)
+        self.assertFalse(list(self.backups.glob("*.pending")))
+        self.assertEqual(sorted(deploy.inspect(p)[0] for p in self.backups.glob("*.saved")), [29, 30])
+
+    def test_active_session_blocks_replacement_after_failed_start(self):
+        with patch.object(deploy, "open_verified", side_effect=ValueError("test")), patch.object(
+                deploy, "check_idle", side_effect=ValueError("busy")), patch.object(deploy, "install") as install:
+            with self.assertRaisesRegex(ValueError, "busy"):
+                deploy.start_or_restore(self.app, (), self.source, (), "hash", None)
+            install.assert_not_called()
+
+    def test_startup_receipt_requires_fresh_matching_live_pair(self):
+        marker = self.root / "ready"
+        marker.write_text(json.dumps(dict(pid=222, parent=111, hash="new")))
+        since = marker.stat().st_mtime_ns
+        with patch.object(deploy, "service_ready", self.original_ready), patch.object(subprocess, "run") as probe:
+            self.assertFalse(deploy.service_ready(marker, "new", since + 1))
+            self.assertFalse(deploy.service_ready(marker, "old", since))
+            probe.assert_not_called()
+            probe.side_effect = [Mock(returncode=0, stdout=value) for value in (b"111", b"111", b"333", b"111")]
+            self.assertTrue(deploy.service_ready(marker, "new", since))
+            self.assertFalse(deploy.service_ready(marker, "new", since))
+
+    def test_restore_schema_guard(self):
+        before = (1, {"turns": (("id", "INTEGER", 1, None, 1),)})
+        added = before[1]["turns"] + (("scope", "TEXT", 0, None, 0),)
+        self.assertTrue(deploy.compatible(before, (1, {"turns": added})))
+        self.assertFalse(deploy.compatible(before, (2, {"turns": added})))
+        self.assertFalse(deploy.compatible(before, (1, {})))
+        self.assertFalse(deploy.compatible(before, (1, {"turns": added+(("new", "TEXT", 1, None, 0),)})))
 
     def test_conflicting_or_foreign_app_is_untouched(self):
         self.bundle(self.app, 15, 'other.app')

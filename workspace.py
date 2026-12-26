@@ -16,6 +16,7 @@ import sys
 import time
 import unicodedata
 from contextlib import contextmanager, suppress
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -275,6 +276,110 @@ def _list(root, parts):
             "truncated": truncated or len(entries) > MAX_ENTRIES}
 
 
+class _PageAssets(HTMLParser):
+    """Collect a bounded set of local presentation files, never executable code.
+
+    Asset keys are literal HTML/CSS references. The client never needs file
+    system paths or a general file-serving URL in the sandboxed document.
+    """
+    css_url = re.compile(r"""url\(\s*["']?([^"'()\r\n]{1,1024}?)["']?\s*\)""", re.I)
+    fonts = {".woff2": b"wOF2", ".woff": b"wOFF"}
+
+    def __init__(self, root, folder):
+        super().__init__()
+        self.root, self.folder = root, folder
+        self.remaining, self.tries = MAX_BINARY, 96
+        self.sheets, self.images = {}, {}
+        self.in_style = False
+
+    def load(self, ref, base, sheet=False):
+        if not ref or len(ref) > MAX_PATH or not self.tries or not self.remaining:
+            return
+        self.tries -= 1
+        path = unquote(re.split("[?#]", ref.strip(), 1)[0])
+        if not path or path.startswith("/") or ":" in path or "\\" in path:
+            return
+        # A stylesheet in css/ can use ../img/, but never leave the HTML folder.
+        parts = list(base)
+        for name in path.split("/"):
+            if name == ".":
+                continue
+            if name == ".." and parts:
+                parts.pop()
+            elif _allowed(name):
+                parts.append(name)
+            else:
+                return
+        if not parts or len("/".join(self.folder + parts)) > MAX_PATH:
+            return
+        suffix = os.path.splitext(parts[-1])[1].lower()
+        if sheet and suffix != ".css":
+            return
+        if not sheet and suffix not in (*IMAGE_TYPES, *self.fonts, ".svg", ".gif"):
+            return
+        limit = min(self.remaining, MAX_TEXT if sheet else MAX_BINARY)
+        try:
+            with _walk(self.root, self.folder + parts, False, pin_root=True, same_device=True) as fd:
+                info = os.fstat(fd)
+                if info.st_nlink != 1 or info.st_size > limit:
+                    return
+                with open(fd, "rb", closefd=False) as f:
+                    data = f.read(limit + 1)
+            if not data or len(data) > limit:
+                return
+            self.remaining -= len(data)
+            if sheet:
+                css = data.decode("utf-8-sig")
+                urls = {}
+                self.scan(css, parts[:-1], urls)
+                return {"css": css, "urls": urls}
+            if suffix in self.fonts and data.startswith(self.fonts[suffix]):
+                mime = "font/" + suffix[1:]
+            elif suffix == ".svg" and b"<svg" in data[:1024]:
+                mime = "image/svg+xml"
+            elif suffix == ".gif" and data.startswith((b"GIF87a", b"GIF89a")):
+                mime = "image/gif"
+            else:
+                kind, mime = _signature(data)
+                if kind != "image":
+                    return
+            return "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+        except (OSError, ValueError, RuntimeError):
+            return
+
+    def scan(self, css, base, urls):
+        for match in self.css_url.finditer(css):
+            if not self.tries:
+                break
+            ref = match[1].strip()
+            if ref not in urls and (asset := self.load(ref, base)):
+                urls[ref] = asset
+
+    def handle_starttag(self, tag, attrs):
+        if not self.tries:
+            return
+        attrs = dict(attrs)
+        if tag == "link" and "stylesheet" in (attrs.get("rel") or "").lower().split():
+            ref = attrs.get("href")
+            if ref not in self.sheets and (sheet := self.load(ref, [], True)):
+                self.sheets[ref] = sheet
+        if tag == "img":
+            ref = attrs.get("src")
+            if ref not in self.images and (asset := self.load(ref, [])):
+                self.images[ref] = asset
+        if attrs.get("style"):
+            self.scan(attrs["style"], [], self.images)
+        self.in_style = tag == "style"
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data):
+        if self.in_style:
+            self.scan(data, [], self.images)
+
+
 def _preview(root, parts):
     if not parts:
         raise ValueError(INVALID)
@@ -305,7 +410,15 @@ def _preview(root, parts):
             raise ValueError(UNSUPPORTED) from None
         if "\0" in content:
             raise ValueError(UNSUPPORTED)
-    return {"path": "/".join(parts), "kind": kind, "content": content, "mime": mime}
+    result = {"path": "/".join(parts), "kind": kind, "content": content, "mime": mime}
+    if kind == "html" and not word:
+        assets = _PageAssets(root, parts[:-1])
+        with suppress(ValueError, AssertionError):
+            assets.feed(content)
+            assets.close()
+        if assets.sheets or assets.images:
+            result["assets"] = {"sheets": assets.sheets, "images": assets.images}
+    return result
 
 
 def _signature(data):

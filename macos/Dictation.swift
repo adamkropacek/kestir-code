@@ -126,6 +126,7 @@ final class Dictation {
     private func finish(_ id: UUID) {
         // endAudio lets Speech finish the transcript. Cancelling here would discard it.
         stopInput()
+        report(["state": "transcribing"])
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
             guard let self, self.session == id else { return }
             self.fail("Dictation timed out. Try again.")

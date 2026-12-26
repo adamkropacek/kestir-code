@@ -1,13 +1,14 @@
 """Read-only, scope-bound conversation context for a fresh provider session."""
-from collections import deque
 import json
 import re
 
 LIMIT = 64_000
 MAX_TURNS = 96
 _FIELDS = {"mac": "workspace_id", "pc": "pc_workspace", "server": "server_workspace"}
-_GAP = "\n[Excerpt omitted]\n"
-_LINK = re.compile(r"\]\((<[^>\n]{1,1000}>|[^)\n]{1,1000})\)|(?<!\S)(?:/|[A-Za-z]:[\\/])[^\s]{1,1000}")
+
+
+class LatestTooLarge(ValueError):
+    """The most recent exchange must never be replaced by an older instruction."""
 
 
 def settings(raw):
@@ -49,201 +50,272 @@ def scope(options):
     return (machine, folder) if isinstance(folder, str) and folder else None
 
 
-def _excerpt(value, size, links=False):
-    if len(value) <= size:
-        return value
-    if size <= len(_GAP):
-        return _GAP[:size]
-    middle = _GAP
-    if links:
-        # Keep file references even if the answer body around them is cut.
-        refs = []
-        for match in _LINK.finditer(value):
-            if match.end() <= size // 4 or match.start() >= len(value) - size // 4:
-                continue
-            ref = "[link]" + match[0] if match[1] else match[0]
-            if len(ref) + sum(len(r) + 1 for r in refs) <= size // 3 and ref not in refs:
-                refs.append(ref)
-                if len(refs) == 4:
-                    break
-        if refs:
-            middle += "[References]\n" + "\n".join(refs) + "\n"
-    head = (size - len(middle)) // 2
-    if not links and size >= 160:
-        # Keep a later explicit restriction from the middle of an oversized request.
-        stop = len(value) - head
-        hit = _REVISION.search(value, head, stop)
-        if hit:
-            excerpt = value[max(0, hit.start() - 12):hit.end() + min(96, size // 5)]
-            if len(excerpt) + 2 * len(_GAP) <= size // 2:
-                middle = _GAP + excerpt + _GAP
-                head = (size - len(middle)) // 2
-    return value[:head] + middle + value[len(value) - (size - head - len(middle)):]
+def delivery(db, job):
+    """Only stateless transports or an explicitly selected plan need stored messages."""
+    source = job.options.get("plan_from")
+    stats = dict(included=0, characters=0, missing_images=0, plans=0, omitted=0, truncated=0)
+    if not source and (job.provider != "custom" or not job.context_scope
+                       or job.context_scope == "private" or job.options.get("without_memory")):
+        return [], stats
+    rows = db.execute("""SELECT request_id,text,reply,status,options,coalesce(image_count,has_image),
+                       run_record,context_scope,turn_provider FROM turns WHERE chat_id=? AND seq <
+                       (SELECT seq FROM turns WHERE request_id=? AND chat_id=?) ORDER BY seq DESC""",
+                      (job.cid, job.rid, job.cid))
+    pairs, total = [], 0
+    for rid, user, reply, status, raw, images, receipt, client, provider in rows:
+        old, record = settings(raw) or {}, settings(receipt) or {}
+        same = (provider == job.provider and scope(old) == scope(job.options)
+                and old.get("model") == job.options.get("model")
+                and old.get("account_id") == job.options.get("account_id"))
+        if source:
+            if (not same or rid != source or old.get("workflow") != "plan" or status != "done"
+                    or not isinstance(user, str) or not isinstance(reply, str) or not reply
+                    or len(user) + len(reply) > LIMIT):
+                raise ValueError("Invalid plan")
+            stats.update(included=1, plans=1, characters=len(user)+len(reply))
+            return [(user, reply)], stats
+        if (not same or client != job.context_scope or record.get("ui_only") is not True
+                or old.get("without_memory") or record.get("without_memory")
+                or old.get("permission") != job.options.get("permission") or old.get("workflow")):
+            if not pairs:
+                job.record["continuity"] = "legacy" if not record.get("ui_only") else "boundary"
+            break
+        if status != "done":
+            continue
+        if not isinstance(user, str) or not isinstance(reply, str) or type(images) is not int or not 0 <= images <= 100:
+            raise ValueError("Invalid exchange")
+        stats["characters"] += len(user) + len(reply)
+        if len(pairs) >= MAX_TURNS or stats["characters"] > LIMIT:
+            raise LatestTooLarge()
+        parts = []
+        if images:
+            for i, data in db.execute("""SELECT i.ordinal,i.content FROM prompt_images i JOIN turns t
+                 ON t.request_id=i.request_id WHERE t.chat_id=? AND i.request_id=? ORDER BY i.ordinal""",
+                                       (job.cid, rid)):
+                if (i != len(parts) or i >= images or not isinstance(data, bytes)
+                        or not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 5 * 1024**2):
+                    raise ValueError("Invalid attachment")
+                total += len(data)
+                if total > 20 * 1024**2:
+                    raise LatestTooLarge()
+                parts.append(data)
+            if len(parts) != images:
+                # The sender did not retain the attachment. Never replace it with a caption.
+                stats["missing_images"] += images - len(parts)
+                if parts:
+                    raise ValueError("Incomplete attachments")
+        if user or parts:
+            pairs.append((user, reply, tuple(parts)) if parts else (user, reply))
+    if source:
+        raise ValueError("Missing plan")
+    stats["included"] = len(pairs)
+    return list(reversed(pairs)), stats
 
 
-# Retain a bounded set of explicit revisions even when they fall outside the recent window.
-# They are context, not grants. No text from other hosts or folders can become an anchor.
-_REVISION = re.compile(
-    r"\b(?:correction|instead|do not|don't|never|only|keep private|retain|revised request)\b", re.I)
-
-
-def _select(db, job, stats):
+def build(db, job, *, sent_together=None):
+    """Send complete exchanges in order, never synthetic replies or status text."""
     target = scope(job.options)
     if target is None:
         raise ValueError("Invalid history scope")
-    recent = deque(maxlen=MAX_TURNS)
-    revisions = deque(maxlen=12)
-    opening = []
-    plan = pending = None
-    excluded = {*job.merged, job.rid}
-    rows = db.execute("""SELECT seq,request_id,status,options,plan_snapshot IS NOT NULL,
-                                substr(text,1,640),substr(text,-320)
-                         FROM turns WHERE chat_id=? AND
-                         (status IN ('done','imported','error','interrupted','waiting','incomplete')
-                          OR (status='stopped' AND started_at IS NOT NULL))
-                         ORDER BY seq""", (job.cid,))
-    for seq, rid, status, raw, snapshot, head, tail in rows:
-        if rid in excluded:
+    source = job.options.get("plan_from")
+    client = getattr(job, "context_scope", None)
+    private = (client == "private" or job.options.get("without_memory")
+               or getattr(job, "record", {}).get("without_memory"))
+    excluded = {job.rid}
+    stats = dict(included=0, omitted=0, out_of_scope=0, truncated=0,
+                 characters=0, missing_images=0, unfinished=0, plans=0, merged=0)
+    pairs = []
+    if private and not source:
+        return pairs, stats
+    # Standalone import readers can supply a pre-migration table. A live job
+    # always supplies a scope, including a positive result for general work.
+    column = "context_scope" if client is not None else "NULL"
+    rows = db.execute(f"""SELECT request_id,text,coalesce(reply,''),status,options,
+                               coalesce(image_count,has_image),run_record,{column}
+                        FROM turns WHERE chat_id=? AND seq < coalesce(
+                            (SELECT seq FROM turns WHERE request_id=?),9223372036854775807) AND
+                        (status IN ('done','imported','waiting','incomplete')
+                         OR (status IN ('stopped','error','interrupted') AND started_at IS NOT NULL)) ORDER BY seq DESC""",
+                      (job.cid, job.rid))
+    opening = None
+    for rid, user, reply, status, raw, images, receipt, prior_client in rows:
+        if rid in excluded or re.fullmatch(r"resume_[0-9a-f]{32}", rid or ""):
             continue
+        if source and not pairs and rid != source:
+            raise ValueError("The accepted plan is no longer current")
         options = settings(raw)
         if scope(options) != target:
             stats["out_of_scope"] += 1
             continue
-        stats["omitted"] += 1
-        preview = status == "done" and options.get("workflow") == "plan"
-        entry = (seq, rid, status, preview)
-        if len(opening) < 8:
-            opening.append(entry)
-        if _REVISION.search(str(head)) or _REVISION.search(str(tail)):
-            revisions.append(entry)
-        if preview:
-            plan = entry
-        if snapshot and status not in ("done", "imported"):
-            pending = entry
-        recent.append(entry)
-    # Reserve room for anchors even after a long sequence of follow-ups.
-    chosen = dict.fromkeys(x for x in (*opening, plan, pending, *revisions) if x)
-    for entry in reversed(recent):
-        if len(chosen) >= MAX_TURNS:
-            break
-        chosen[entry] = None
-    stats["revisions"] = len(revisions)
-    return sorted(chosen)
-
-
-def build(db, job, *, unfinished, sent_together):
-    """Return chronological (user, assistant) pairs and content-free counters."""
-    stats = dict(included=0, omitted=0, out_of_scope=0, truncated=0,
-                 characters=0, missing_images=0, unfinished=0, plans=0, merged=0)
-    entries = _select(db, job, stats)
-    source = job.options.get("plan_from")
-    if source and (not entries or entries[-1][1] != source or not entries[-1][3]):
-        raise ValueError("The accepted plan is no longer available in this workspace")
-    turns = []
-    for seq, rid, status, preview in entries:
-        user, reply, snapshot, images = db.execute("""SELECT text,coalesce(reply,''),plan_snapshot,
-                coalesce(image_count,has_image) FROM turns WHERE seq=? AND chat_id=?""",
-                (seq, job.cid)).fetchone()
         if not isinstance(user, str) or not isinstance(reply, str) or type(images) is not int or images < 0:
             if source == rid:
-                raise ValueError("Invalid history record")
+                raise ValueError("Invalid plan record")
             continue
-        # Do not silently import an earlier memory opt-out into Codex's on-disk history.
-        if memory_off(user):
-            stats["temporary_only"] = True
-        partial = status not in ("done", "imported")
-        if partial:
-            # Never include raw provider errors, traces or private tool output.
-            saved = checkpoint(snapshot)
-            snapshot = json.dumps(saved, ensure_ascii=False) if saved else ""
-            progress = reply if status in ("waiting", "incomplete") else ""
-            reply = "\n".join(filter(None, (unfinished, snapshot, progress)))
-        merged = reply == sent_together and not preview
-        if rid == source:
-            images = 0  # Run plan already requires reattachment at submission.
-            if not reply or len(user) + len(reply) > LIMIT:
+        record = settings(receipt) or {}
+        audit = record.get("ecosystem")
+        if client is not None and not private:
+            # Only installations without a managed policy may reuse unlabelled
+            # general imports. Never jump across a client or privacy boundary.
+            if ((prior_client != client and not (prior_client is None and client == "local"))
+                    or memory_off(user) or options.get("without_memory") or record.get("without_memory")
+                    or isinstance(audit, dict) and (audit.get("private") or audit.get("ambiguous"))):
+                stats["scope_boundary"] = 1
+                break
+        if isinstance(audit, dict) and audit.get("ambiguous") and source != rid:
+            stats["out_of_scope"] += 1
+            continue
+        preview = status == "done" and options.get("workflow") == "plan"
+        if source and not pairs and (rid != source or not preview or not reply):
+            raise ValueError("The accepted plan is no longer current")
+        if status in ("interrupted", "stopped", "error"):
+            reply = ""
+        if sent_together and reply == sent_together and not preview:
+            stats["merged"] += 1
+            reply = ""
+        size = len(user) + len(reply)
+        if len(pairs) == MAX_TURNS or stats["characters"] + size > LIMIT:
+            if rid == source:
                 raise ValueError("The accepted plan cannot be passed intact")
-        if images:
-            reply = f"[{images} historical image(s) not included.]\n" + reply
-        # Bound retained memory even for very large imported conversations.
-        oversized = max(len(user), len(reply)) > LIMIT
-        turns.append((_excerpt(user, LIMIT), _excerpt(reply, LIMIT, links=True),
-                      partial, preview or bool(partial and snapshot), images, merged, oversized))
-
-    # Allocate the original request, revisions and progress before large answers.
-    # A validated Run plan preview must be the exact final pair, even at 64k.
-    remaining = LIMIT
-    sizes = [[0, 0] for _ in turns]
-
-    def grant(i, side, cap):
-        nonlocal remaining
-        delta = min(remaining, max(0, min(len(turns[i][side]), cap) - sizes[i][side]))
-        sizes[i][side] += delta
-        remaining -= delta
-
-    newest = range(len(turns) - 1, -1, -1)
-    if source:
-        for side in (0, 1):
-            grant(len(turns) - 1, side, LIMIT)
-    for i in newest:
-        grant(i, 0, 192)
-        grant(i, 1, 180 if turns[i][2] else 96)
-    if turns:
-        grant(0, 0, 8000)
-        grant(len(turns) - 1, 0, 8000)
-        grant(len(turns) - 1, 1, 8000)
-    for i in newest:
-        if turns[i][3]:
-            grant(i, 1, 4000)
-    for cap in (1024, LIMIT):
-        for i in newest:
-            grant(i, 0, cap)
-        for i in newest:
-            grant(i, 1, cap)
-
-    history = []
-    for (user, reply, partial, plan, images, merged, oversized), (u, a) in zip(turns, sizes):
-        if (u < min(32, len(user)) or a < min(64, len(reply))):
+            if not pairs:
+                raise LatestTooLarge()
+            # Keep the original request when a long conversation overflows. Do not
+            # displace the newest exchange or split an accepted plan.
+            opening = (user, reply, images, status, preview)
+            stats["omitted"] += 1
             continue
-        history.append((_excerpt(user, u), _excerpt(reply, a, links=True)))
-        stats["truncated"] += int(oversized or u < len(user) or a < len(reply))
-        stats["characters"] += u + a
+        if memory_off(user) or options.get("without_memory") or (settings(receipt) or {}).get("without_memory"):
+            stats["temporary_only"] = True
+        opening = None
+        oldest = (images, int(status not in ("done", "imported")), int(preview))
+        pairs.append((user, reply))
+        stats["characters"] += size
         stats["missing_images"] += images
-        stats["unfinished"] += int(partial)
-        stats["plans"] += int(plan)
-        stats["merged"] += int(merged)
-    stats["included"] = len(history)
-    stats["omitted"] -= len(history)
-    return history, stats
+        stats["unfinished"] += int(status not in ("done", "imported"))
+        stats["plans"] += int(preview)
+        if private:
+            break  # Only the verified request and answer of the accepted plan.
+    if source and not pairs:
+        raise ValueError("Missing accepted plan")
+    stats["included"] = len(pairs)
+    if opening and len(pairs) > 1:
+        user, reply, images, status, preview = opening
+        delta = len(user) + len(reply) - sum(map(len, pairs[-1]))
+        if stats["characters"] + delta <= LIMIT:
+            pairs[-1] = (user, reply)
+            stats["characters"] += delta
+            stats["missing_images"] += images - oldest[0]
+            stats["unfinished"] += int(status not in ("done", "imported")) - oldest[1]
+            stats["plans"] += int(preview) - oldest[2]
+    pairs.reverse()
+    return pairs, stats
 
 
 def memory_off(text):
-    return bool(re.search(r"\bwithout\s+memory\b", text, re.I))
+    import ecosystem
+    return ecosystem.memory_off(text)
+
+
+def codex_conversation(options):
+    # Plan & run is a single user message. A proposal and its approval are
+    # separate operations: always validate and deliver the exact accepted plan.
+    return (options.get("workflow") in (None, "run") and "plan_from" not in options
+            and options.get("persistent") is not False and not options.get("without_memory"))
 
 
 def thread_for(db, job, workspace):
     """Only the immediately preceding exchange of this chat can own a continuation."""
     state = {"persist": True}
-    row = db.execute("""SELECT t.request_id,t.options,t.status,t.turn_provider,
-                   c.workspace,c.thread_id,c.turn_id,c.input_count,c.output_count
-               FROM turns t LEFT JOIN codex_threads c
-                   ON c.chat_id=t.chat_id AND c.request_id=t.request_id
-               WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
-               ORDER BY t.seq DESC LIMIT 1""", (job.cid, job.merged[0] if job.merged else job.rid)).fetchone()
+    import providers
+    account = job.options.get("account_id") or "codex"
+    row = db.execute("SELECT changed FROM provider_accounts WHERE id=? AND provider='codex' AND enabled=1",
+                     (account,)).fetchone()
     if not row:
-        return state
-    _, raw, status, provider, folder, thread, turn, inputs, outputs = row
-    old = settings(raw)
-    if (provider == "codex" and folder == workspace and status in ("done", "waiting", "incomplete")
-            and old and scope(old) == scope(job.options) and old.get("permission") == "bypass"
-            and not old.get("workflow") and valid_ids(thread, turn)
-            and all(type(n) is int and 0 <= n <= 10**12 for n in (inputs, outputs))):
+        raise providers.ProviderError("auth")
+    job.record["account_generation"] = row[0]
+    observed = db.execute("SELECT identity_hash FROM account_readings WHERE account=?", (account,)).fetchone()
+    if observed and observed[0]:
+        state["expected_account"] = observed[0]
+    rows = db.execute("""SELECT t.options,t.status,t.turn_provider,c.workspace,c.thread_id,c.turn_id,
+                     c.input_count,c.output_count,t.run_record,t.context_scope FROM turns t
+                     LEFT JOIN codex_threads c ON c.chat_id=t.chat_id AND c.request_id=t.request_id
+                     WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
+                     ORDER BY t.seq DESC""", (job.cid, job.rid))
+    for raw, status, provider, folder, thread, turn, inputs, outputs, receipt, client in rows:
+        record, old = settings(receipt) or {}, settings(raw)
+        if record.get("ui_only") is not True:
+            job.record["continuity"] = "legacy"
+            break
+        if (provider != "codex" or not old or client != job.context_scope or client in (None, "private")
+                or record.get("without_memory") or not record.get("native_delivery")
+                or scope(old) != scope(job.options) or old.get("permission") != job.options["permission"]
+                or (old.get("account_id") or "codex") != account or record.get("account_generation") != row[0]
+                or not codex_conversation(old) or old.get("model") != job.options.get("model")):
+            job.record["continuity"] = "boundary"
+            break
+        if status == "error" and record.get("reason") == "history":
+            continue
+        if status not in ("done", "waiting", "incomplete"):
+            job.record["continuity"] = "boundary"
+            break
+        if (folder != workspace or not valid_ids(thread, turn)
+                or not all(type(n) is int and 0 <= n <= 10**12 for n in (inputs, outputs))):
+            raise providers.ProviderError("history")
         state.update(resume=thread, previous=turn, base=(inputs, outputs))
+        if record.get("actual_model"):
+            state["previous_model"] = record["actual_model"]
+        break
     return state
 
 
 def valid_ids(*values):
     return all(isinstance(s, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", s) for s in values)
+
+
+def codex_context(thread, turn, inputs, outputs):
+    """Recover a pre-migration reading only for a locally bound, completed Codex turn."""
+    from datetime import datetime
+    import os
+    from pathlib import Path
+    if (not valid_ids(thread, turn) or not re.fullmatch(r"[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[a-f0-9]{4}-[a-f0-9]{12}", thread)
+            or not all(type(v) is int and 0 <= v <= 10**12 for v in (inputs, outputs)) or not inputs):
+        return None
+    try:
+        # UUIDv7 encodes creation time. Never search unrelated session directories.
+        stamp = datetime.fromtimestamp(int(thread.replace("-", "")[:12], 16) / 1000)
+        folder = Path.home() / ".codex" / "sessions" / stamp.strftime("%Y/%m/%d")
+        path, = folder.glob("rollout-*-" + thread + ".jsonl")
+        if path.resolve(strict=True) != path or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_size > 128 * 1024 * 1024 or (hasattr(os, "getuid") and stat.st_uid != os.getuid()):
+                return None
+            meta = json.loads(stream.readline(65536))
+            if meta.get("type") != "session_meta" or meta["payload"].get("id") != thread:
+                return None
+            active, tokens = False, None
+            for line in stream:
+                if not any(marker in line for marker in (b'"task_started"', b'"token_count"', b'"task_complete"', b'"turn_aborted"')):
+                    continue
+                row = json.loads(line)
+                if row.get("type") != "event_msg":
+                    continue
+                event = row["payload"]
+                kind = event.get("type")
+                if kind == "task_started":
+                    active, tokens = event.get("turn_id") == turn, None
+                elif active and kind == "turn_aborted":
+                    return None
+                elif active and kind == "token_count" and event.get("info"):
+                    info = event["info"]
+                    total = info.get("total_token_usage") or {}
+                    last = (info.get("last_token_usage") or {}).get("input_tokens")
+                    tokens = (last if type(last) is int and 0 < last <= inputs
+                              and total.get("input_tokens") == inputs and total.get("output_tokens") == outputs else None)
+                elif active and kind == "task_complete":
+                    return tokens if event.get("turn_id") == turn and line.endswith(b"\n") else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RuntimeError):
+        return None
 
 
 def commit_thread(db, job, status, final):
@@ -255,9 +327,175 @@ def commit_thread(db, job, status, final):
     thread, turn = state["confirmed"]
     if not valid_ids(thread, turn):
         return
+    if job.provider == "claude":
+        if state.get("claude") == thread and state.get("digest"):
+            db.execute("""INSERT INTO claude_threads VALUES(?,?,?,?,?,?)
+                ON CONFLICT(chat_id) DO UPDATE SET request_id=excluded.request_id,workspace=excluded.workspace,
+                    session_id=excluded.session_id,assistant_id=excluded.assistant_id,digest=excluded.digest""",
+                (job.cid, final, job.work_path, thread, turn, state["digest"]))
+        return
     with_counts = state.get("total", (0, 0))
     db.execute("""INSERT INTO codex_threads VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(chat_id) DO UPDATE SET request_id=excluded.request_id,workspace=excluded.workspace,
             thread_id=excluded.thread_id,turn_id=excluded.turn_id,
             input_count=excluded.input_count,output_count=excluded.output_count""",
         (job.cid, final, job.work_path, thread, turn, *with_counts))
+
+
+def _claude_file(path, info):
+    """Only the account owner's local file, without aliases or reparse points."""
+    import os
+    import stat
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if os.name == "nt":
+        import win_provider
+        if not win_provider.trusted_file(path):
+            return False
+        win32 = win_provider._win32()
+        return win32.owner_sid(path) == win32.user_sid()
+    return info.st_uid == os.getuid() and path.resolve(strict=True) == path
+
+
+def _claude_conversation(options, record):
+    audit = record.get("ecosystem", {})
+    return (scope(options) and options.get("machine") == "mac"
+            and options.get("permission") in ("read-only", "workspace-write", "bypass")
+            and options.get("workflow") in (None, "run") and not options.get("plan_from")
+            and not options.get("without_memory") and options.get("persistent") is not False
+            and not record.get("without_memory") and not record.get("source_plan")
+            and isinstance(audit, dict) and not any(audit.get(k) for k in ("private", "ambiguous", "scope_unavailable")))
+
+
+def claude_enabled(root, job):
+    """Native Claude history is opt-in and limited to desktop messages."""
+    import os
+    import sys
+    if (sys.platform not in ("darwin", "win32") or job.provider != "claude"
+            or job.rid.startswith(("phone_", "schedule_")) or not job.context_scope or job.context_scope == "private"
+            or not _claude_conversation(job.options, job.record)
+            or os.environ.get("PAMET_VKLADANI") == "0"
+            or os.environ.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "").lower() in ("1", "true", "yes", "on")):
+        return False
+    flag = root / "claude-native-history"
+    try:
+        info = flag.lstat()
+        return _claude_file(flag, info) and info.st_size <= 16 and flag.read_bytes().strip() == b"on"
+    except (OSError, RuntimeError):
+        return False
+
+
+def claude_digest(workspace, sid, assistant, identity, profile=None):
+    """Bind the owner, active profile and entire transcript to its last main reply."""
+    import hashlib
+    import os
+    from pathlib import Path
+    if not all(isinstance(s, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", s)
+               for s in (sid, assistant)):
+        return None
+    try:
+        profile = Path(profile) if profile else Path.home() / ".claude"
+        project = re.sub(r"[^a-zA-Z0-9]", "-", workspace)
+        path = profile / "projects" / project / (sid + ".jsonl")
+        before = path.lstat()
+        if not _claude_file(path, before) or before.st_size > 128 * 1024 * 1024:
+            return None
+        digest = hashlib.sha256(identity.encode("ascii") + os.fsencode(profile) + b"\0")
+        last = None
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if not os.path.samestat(before, stat) or stat.st_size != before.st_size:
+                return None
+            for line in stream:
+                digest.update(line)
+                if not line.endswith(b"\n"):
+                    return None
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    return None
+                if row.get("type") in ("user", "assistant") and not row.get("isSidechain"):
+                    last = row
+            after = os.fstat(stream.fileno())
+        if ((stat.st_size, stat.st_mtime_ns) == (after.st_size, after.st_mtime_ns)
+                and os.path.samestat(stat, path.lstat())
+                and last and last.get("type") == "assistant" and last.get("sessionId") == sid
+                and last.get("uuid") == assistant and last.get("cwd") == workspace
+                and last.get("isSidechain") is False):
+            return digest.hexdigest()
+    except (OSError, ValueError, RecursionError, RuntimeError):
+        return None
+
+
+def claude_thread_for(db, job, workspace):
+    """Authorize only the last native delivery in this chat and this scope."""
+    import uuid
+    import providers
+    fresh = {"claude": str(uuid.uuid4())}
+    account = job.options.get("account_id") or "claude"
+    generation = db.execute("""SELECT changed FROM provider_accounts
+                  WHERE id=? AND provider='claude' AND enabled=1""", (account,)).fetchone()
+    if not generation:
+        raise providers.ProviderError("auth")
+    job.record["account_generation"] = generation[0]
+    rows = db.execute("""SELECT t.options,t.status,t.turn_provider,c.workspace,c.session_id,
+                     c.assistant_id,c.digest,t.context_scope,t.run_record FROM turns t LEFT JOIN claude_threads c
+                     ON c.chat_id=t.chat_id AND c.request_id=t.request_id
+                     WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
+                     ORDER BY t.seq DESC""", (job.cid, job.rid))
+    for raw, status, provider, folder, sid, assistant, digest, client, receipt in rows:
+        record = settings(receipt) or {}
+        old = settings(raw)
+        if record.get("ui_only") is not True:
+            job.record["continuity"] = "legacy"
+            return fresh
+        # A failed preflight did not send a message. The transaction that
+        # assigned its context_scope may have rolled back. Recheck the last
+        # actual delivery on each retry, including after an app restart.
+        if provider == "claude" and status == "error" and record.get("reason") == "history":
+            continue
+        if (provider != "claude" or not client or client == "private" or client != job.context_scope
+                or not old or scope(old) != scope(job.options) or old.get("permission") != job.options["permission"]
+                or (old.get("account_id") or "claude") != account or not _claude_conversation(old, record)
+                or old.get("model") != job.options.get("model")
+                or record.get("account_generation") != generation[0] or (folder and folder != workspace)):
+            job.record["continuity"] = "boundary"
+            return fresh
+        if status not in ("done", "waiting", "incomplete"):
+            return fresh
+        if not folder or not sid or not assistant or not digest:
+            raise providers.ProviderError("history")
+        return {"claude": sid, "resume": sid, "last": assistant, "expected": digest}
+    return fresh
+
+
+def validate_claude(options, history):
+    """Verify after login, immediately before dispatch. Never replay a UI transcript."""
+    import os
+    import subprocess
+    from pathlib import Path
+    import provider_setup
+    import providers
+    state = options["claude_thread"]
+    env = options.get("account_env") or {}
+    try:
+        account = provider_setup.account_probe("claude", env)
+        identity = account.get("identity") if account.get("state") == "local" else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError,
+            provider_setup.SetupError):
+        identity = None
+    if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity):
+        if state.get("resume"):
+            raise providers.ProviderError("history")
+        state.clear()
+        return []
+    profile = env.get("CLAUDE_CONFIG_DIR")
+    if not profile and not providers.WINDOWS:
+        configured = os.environ.get("CLAUDE_CONFIG_DIR")
+        if configured and Path(configured).is_absolute():
+            profile = configured
+    if state.get("resume"):
+        actual = claude_digest(options["workspace"], state["resume"], state["last"], identity, profile)
+        if not actual or state.get("expected") != actual or state["claude"] != state["resume"]:
+            raise providers.ProviderError("history")
+    state.update(identity=identity, profile=profile)
+    return []

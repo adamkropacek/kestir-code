@@ -16,15 +16,19 @@ SHA = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 MAIN, TRACKING = 'refs/heads/main', 'refs/remotes/origin/main'
 
 
-def fingerprint(root):
+def source_files(root):
     paths = [root / name for name in (
         'index.html', 'brand.png', 'brand@2x.png', 'favicon.ico', 'THIRD_PARTY_NOTICES.txt',
         'usage-meter.rs', 'build-meter.sh', 'meter/Cargo.lock', 'meter/Cargo.toml',
         'meter/kestir_usage.rs', 'macos/icon.icns', 'macos/Info.plist', 'macos/PYTHON_NOTICES.txt')]
     for pattern in ('*.js', '*.py', 'macos/*.swift', 'macos/*.py', 'macos/*.sh'):
         paths.extend(p for p in root.glob(pattern) if not p.name.startswith('test_'))
+    return sorted(paths)
+
+
+def fingerprint(root):
     digest = hashlib.sha256()
-    for path in sorted(paths):
+    for path in source_files(root):
         digest.update(str(path.relative_to(root)).encode() + b'\0')
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
@@ -111,14 +115,17 @@ class GitSource:
 
 
 class Updates:
-    def __init__(self, resources, busy):
-        self.busy = busy
+    def __init__(self, resources):
+        self.prepared = threading.Event()
         self.root = None
         self.child = None
         self.git = None
         self.pending = None
         self.lock = threading.Lock()
         self.requested = threading.Event()
+        self.expected = None
+        self.built = None
+        self.resources = resources
         config = resources / 'source.json'
         if config.is_file():
             info = json.loads(config.read_text())
@@ -130,10 +137,25 @@ class Updates:
                     threading.Thread(target=self.poll, daemon=True).start()
                     threading.Thread(target=self.watch, daemon=True).start()
 
+    def preview(self):
+        if self.root is None:
+            return 'portable'
+        if not self.git:
+            return 'unavailable'
+        with self.lock:
+            if self.pending:
+                return 'git ' + self.pending[1]
+        try:
+            if self.root.resolve(strict=True) == self.root and fingerprint(self.root) == self.original:
+                return 'current'
+        except (OSError, RuntimeError):
+            pass
+        return 'unavailable'
+
     def changed(self):
         try:
             return self.root.resolve(strict=True) == self.root and fingerprint(self.root) != self.original
-        except OSError:
+        except (OSError, RuntimeError):
             return False
 
     def poll(self):
@@ -145,7 +167,10 @@ class Updates:
 
     def source_ready(self):
         """Only build a clean public checkout at the checked origin/main commit."""
+        expected = getattr(self, 'expected', None)
         with self.lock:
+            if expected and (not self.pending or self.pending[1] != expected):
+                return False
             pending, self.pending = self.pending, None
         return bool(pending and self.git and self.git.apply(*pending)) and self.changed()
 
@@ -159,30 +184,56 @@ class Updates:
             if not self.requested.wait(4):
                 continue
             self.requested.clear()
-            if not self.source_ready():
-                print('update hidden', flush=True)
-                shown = False
-                continue
             try:
+                if not self.source_ready():
+                    print('update failed' if self.expected else 'update hidden', flush=True)
+                    shown = bool(self.expected)
+                    continue
+                self.built = fingerprint(self.root)
                 self.child = subprocess.Popen(
                     [sys.executable, '-I', '-B', self.root / 'macos/deploy.py', '--prepare'],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    start_new_session=True)
-                if self.child.stdout.readline() == b'prepared\n':
-                    if self.busy():
-                        print('update waiting', flush=True)
-                        while self.busy():
-                            threading.Event().wait(3)
+                    start_new_session=True, env=dict(os.environ, KESTIR_EXPECTED_SOURCE=self.built))
+                timer = threading.Timer(300, self.child.kill)
+                timer.start()
+                try:
+                    ready = self.child.stdout.readline() == b'prepared\n'
+                finally:
+                    timer.cancel()
+                if ready and self.built == fingerprint(self.root):
+                    self.prepared.set()
                     print('update ready', flush=True)
                     return
                 self.child.stdin.close()
                 self.child.wait()
-            except OSError:
-                pass
+            except (OSError, RuntimeError):
+                if self.child and self.child.stdin:
+                    self.child.stdin.close()
             print('update failed', flush=True)
 
+    def can_apply(self):
+        if not self.prepared.is_set() or self.child.poll() is not None:
+            return False
+        try:
+            if self.root.resolve(strict=True) == self.root and fingerprint(self.root) == self.built:
+                return True
+        except (OSError, RuntimeError):
+            pass
+        self.child.stdin.close()
+        self.prepared.clear()
+        threading.Thread(target=self.watch, daemon=True).start()
+        return False
+
+    def retry_if_exited(self):
+        # watch() returns at ready. A dead installer needs a fresh watcher for Retry.
+        if self.prepared.is_set() and self.child.poll() is not None:
+            self.prepared.clear()
+            threading.Thread(target=self.watch, daemon=True).start()
+
     def commit(self):
-        if self.child and self.child.poll() is None:
+        # can_apply() ran before interrupting work. deploy.py must handle a late
+        # source change itself so it can reopen the previous application.
+        if self.prepared.is_set() and self.child.poll() is None:
             self.child.stdin.write(b'install\n')
             self.child.stdin.close()
 

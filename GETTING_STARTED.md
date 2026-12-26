@@ -6,8 +6,8 @@ Start with one computer and one account. KESTIR CODE starts its own local servic
 
 ## 1. Open the app
 
-- **[Download for Mac](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-mac-arm64-1.0.30.zip)** on Apple silicon with macOS 13 or later. Open the ZIP, drag **KESTIR CODE** to Applications and open it there.
-- **[Download for Windows x64](https://github.com/adamkropacek/kestir-code/releases/download/v1.0.30/KESTIR-CODE-windows-x64-1.0.30.zip)**. Right-click the ZIP, choose **Extract All** and open **KESTIR CODE.exe** inside the extracted folder. Keep the files together.
+- **[Download for Mac](https://github.com/adamkropacek/kestir-code/releases/latest/download/KESTIR-CODE-mac-arm64.zip)** on Apple silicon with macOS 13 or later. Open the ZIP, drag **KESTIR CODE** to Applications and open it there.
+- **[Download for Windows x64](https://github.com/adamkropacek/kestir-code/releases/latest/download/KESTIR-CODE-windows-x64.zip)**. Right-click the ZIP, choose **Extract All** and open **KESTIR CODE.exe** inside the extracted folder. Keep the files together.
 
 The Mac download has no Apple notarization. The Windows executable is unsigned and needs Microsoft Edge WebView2. If your system blocks the app, see [installation help and checksums](INSTALL.md). That guide also covers Intel Macs and upgrades.
 
@@ -38,9 +38,9 @@ Edit the draft if you like. Press **Enter** or click the up arrow to send. **Shi
 2. Keep **Read-only** selected and ask “What’s in this folder? Summarize the main files and suggest where to start.” Review the answer before allowing changes.
 3. For an edit, choose **Workspace write** and describe the exact change. For example, ask “Create a draft checklist in checklist.md.” Review the file in **Files**. **Bypass permission** can run commands and change files without asking.
 
-Use **+** to attach a screenshot or create a document from a reply. Select an image to zoom, drag or view it full screen. Click outside the image to close it. **Escape** closes the current view one layer at a time and leaves in-app dictation running.
+Use **+** to attach images or create a document from a reply. You can also paste or drop images, up to 100 per message. Choose PNG, JPEG, WebP or, on supported devices, HEIC or HEIF. The app prepares PNG copies locally and resizes them when needed. Check the count above the previews before sending. Your originals stay unchanged. The selected model may have its own limits. Select an image to zoom, drag or view it full screen. Click outside the image to close it. **Escape** closes the current view one layer at a time and leaves in-app dictation running.
 
-### If you built the latest source
+### Check computers and preview files
 
 Open **More > Analytics > Machines** to check this computer and any [connected computers](REMOTES.md). Select a machine to see its charts and open a running or queued chat. Use **Usage** to return to prompt and token counts.
 
@@ -48,7 +48,7 @@ In **Files**, expand a folder and select a file to preview it. On a wide screen 
 
 **Open folder…** changes the project for your next message. Use **Git** to check the branch and changed files. Press **Escape** or select the arrow on the panel edge to close it.
 
-To try planning, type “Find the sections of the README that need clearer examples.” Choose **Create plan** to get a read-only proposal. Check the steps, workspace and permissions, then select **Run plan**. If **Edit plan** appears during a run, change the remaining steps and select **Send changes**. The assistant will receive the revision while it works.
+To get a read-only proposal, send `/plan Find the sections of the README that need clearer examples.` Check the steps, workspace and permissions, then select **Run plan**. If **Edit plan** appears during a run, change the remaining steps and select **Send changes**. The assistant will receive the revision while it works.
 
 ## 5. Come back to your work
 
@@ -72,7 +72,7 @@ This step is optional. Leave KESTIR CODE open on the Mac and keep it awake.
 4. Scan the QR code with the phone camera. The browser fills in the one-time code. If the field is empty, type the eight digits shown on the Mac. Tap **Connect**.
 5. Check that the same six digits appear on both devices. Only then select **Approve phone** on the Mac. When **Phone connected** appears, open a chat on your phone.
 
-If you built the latest source, tap **New chat** on the phone and tap the row above the message. Choose a computer, select a folder and confirm with **Use PC** or the matching button. Check the destination, keep **Read-only** selected and send a short request. [See how the phone picks a computer](MOBILE.md#start-a-chat-on-another-computer).
+Tap **New chat** on the phone and tap the row above the message. Choose a computer, select a folder and confirm with **Use PC** or the matching button. Check the destination, keep **Read-only** selected and send a short request. [See how the phone picks a computer](MOBILE.md#start-a-chat-on-another-computer).
 
 Choose **Disable access** on the Mac to disconnect. For a private connection, a replacement phone, an expired code or a Home Screen shortcut, see the [phone guide](MOBILE.md).
 

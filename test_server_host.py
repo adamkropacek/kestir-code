@@ -147,7 +147,7 @@ class Transport(unittest.TestCase):
                      work_instructions="private-rules", local_agents={"private-agent": {}})
         with patch.object(host, "_invoke", return_value="ok") as run:
             host.run("codex", "hello", [], None, threading.Event(),
-                     options=dict(local, machine="mac", permission="read-only"))
+                     options=dict(local, machine="server", permission="read-only"))
         packet, _, options = run.call_args.args
         self.assertEqual(options["machine"], "server")
         self.assertFalse(local.keys() & options.keys())
@@ -177,7 +177,7 @@ class Transport(unittest.TestCase):
             self.assertEqual(payload["workspace"],opts["workspace"])
             self.assertNotIn(payload["workspace"],payload["args"])
             self.assertIn("--dangerously-bypass-approvals-and-sandbox",payload["args"])
-            self.assertIn("reply",base64.b64decode(payload["body"]).decode())
+            self.assertEqual(base64.b64decode(payload["body"]), b"x")
             self.assertEqual(base64.b64decode(payload["png"]),b"png")
 
     def test_real_worker_with_local_provider_substitute(self):
@@ -243,7 +243,7 @@ class Routing(unittest.TestCase):
                 chat.submit(body)
             chat.server_info=ONLINE
             for extra in (dict(provider="claude",model="",permission="bypass"), dict(model="mac-model"),
-                          dict(model=""), dict(effort="ultra"), dict(machine="unknown"), dict(server_workspace="/")):
+                          dict(model="--fake"), dict(effort="ultra"), dict(machine="unknown"), dict(server_workspace="/")):
                 with self.assertRaises(core.Problem):
                     chat.submit(body|extra)
             chat.server_info=dict(ONLINE,models=[])

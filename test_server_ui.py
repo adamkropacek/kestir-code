@@ -33,7 +33,7 @@ class ServerUI(unittest.TestCase):
         if url.hostname != '127.0.0.1':
             self.errors.append('Unexpected host')
             return route.abort()
-        if path == '/' or path in ('/controls.js', '/starter.js', '/extras.js', '/insights.js', '/machines.js', '/overview.js', '/permission.js', '/queue.js',
+        if path == '/' or path in ('/controls.js', '/starter.js', '/accounts.js', '/extras.js', '/insights.js', '/machines.js', '/overview.js', '/permission.js', '/queue.js',
                                    '/schedules.js', '/markdown.js', '/viewer.js', '/favicon.ico', '/brand.png', '/brand@2x.png'):
             return route.fulfill(path=HERE / (path.lstrip('/') or 'index.html'))
         name = path.removeprefix('/api/')
@@ -156,6 +156,7 @@ class ServerUI(unittest.TestCase):
         self.assertEqual((sent['machine'], sent['workspace_id'],sent['pc_workspace'],sent['server_workspace']),
                          ('server','local',PC_FOLDER,'/srv/release notes'))
         self.assertEqual(sent['text'],'Review the release notes. Check the dates.')
+        if q('#session-actions').is_hidden(): q('#session-options').click()
         q('#header-machine').click()
         expect(q('#panel-content .host-option')).to_have_count(3)
         expect(q('#panel-content')).to_contain_text('linux.example.invalid · SSH')

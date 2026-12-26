@@ -25,6 +25,26 @@ internal sealed class KestirLocal : Form {
     private string origin, state = "hidden", idle = "hidden";
     private bool launched, quit, closing, ready, picking, checking, updating, installed, prompting, consent, restart, relaunch;
     private int result = 1;
+    private readonly string documentGate = "document-" + Guid.NewGuid().ToString("N") + " ";
+    // Bind before page scripts. The bridge never takes a file path from a script call.
+    private const string DocumentClicks = @"
+        (() => {
+            const post = chrome.webview.postMessage.bind(chrome.webview);
+            const stringify = JSON.stringify;
+            window.kestirWindowsDocs = true;
+            addEventListener('click', event => {
+                if (!event.isTrusted || event.button !== 0 || !(event.target instanceof Element)) return;
+                const button = event.target.closest('a.md-file[data-open],button.md-native,button.md-finder,button[data-win-document]');
+                if (!button || button.disabled || !button.isConnected) return;
+                const target = button.dataset.reveal || button.dataset.open;
+                const action = button.dataset.reveal ? 'reveal' : button.dataset.fileAction || 'preview';
+                const workspace_id = button.closest('[data-folder]')?.dataset.folder || window.kestir?.workspace || 'default';
+                if (!target || target.length > 2048 || !['preview','native','reveal'].includes(action)) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                post('DOCUMENT_GATE' + stringify({action,target,workspace_id}));
+            },true);
+        })();";
 
     [STAThread]
     public static int Main(string[] args) {
@@ -171,10 +191,11 @@ internal sealed class KestirLocal : Form {
             cookie.IsSecure = false;
             cookie.SameSite = CoreWebView2CookieSameSiteKind.Strict;
             web.CookieManager.AddOrUpdateCookie(cookie);
-            // No page can supply a file path. Only the native dialog writes it to the private pipe.
+            // Only the native dialog can register a folder. Document clicks use an existing project.
             await web.AddScriptToExecuteOnDocumentCreatedAsync(
                 "if (window===top && location.href==='" + origin + "') {" +
                 "window.kestirWindows=true;" +
+                (smoke ? "" : DocumentClicks.Replace("DOCUMENT_GATE", documentGate)) +
                 "window.webkit={messageHandlers:{chooseFolder:{postMessage:()=>chrome.webview.postMessage('choose')}}};" +
                 // A real user click on the update button only asks for the native prompt. It authorizes nothing.
                 "document.addEventListener('click',function(e){var b=e.isTrusted&&e.target instanceof Element&&e.target.closest('#app-update');" +
@@ -195,7 +216,15 @@ internal sealed class KestirLocal : Form {
                 else Fail("backend-stopped");
                 return;
             }
-            if (line.StartsWith("folder ", StringComparison.Ordinal)) {
+            if (line.StartsWith("document ", StringComparison.Ordinal)) {
+                if (smoke || closing || !ready || browser.CoreWebView2.Source != origin) continue;
+                string result = line.Substring(9);
+                if (result == "null") {
+                    MessageBox.Show(this, "Could not open this file. Check its path and the selected project folder.", Title);
+                } else if (result.StartsWith("{", StringComparison.Ordinal)) {
+                    await browser.CoreWebView2.ExecuteScriptAsync("window.kestirView(" + result + ")");
+                }
+            } else if (line.StartsWith("folder ", StringComparison.Ordinal)) {
                 picking = false;
                 await browser.CoreWebView2.ExecuteScriptAsync("window.kestirFolderChosen(" + line.Substring(7) + ")");
             } else if (line == "busy") {
@@ -318,6 +347,14 @@ internal sealed class KestirLocal : Form {
         }
         // Exact message only. It can open the native prompt but never authorizes anything itself.
         if (message == "app-update") { if (!smoke) BeginInvoke(new Action(UpdateRequested)); return; }
+        if (message != null && message.StartsWith(documentGate, StringComparison.Ordinal)) {
+            if (smoke || !ready || picking || checking || prompting || message.Length > 8192) return;
+            string body = message.Substring(documentGate.Length);
+            if (body.Contains("\r") || body.Contains("\n")) return;
+            body = Regex.Replace(body, @"[^\x00-\x7f]", m => "\\u" + ((int)m.Value[0]).ToString("x4"));
+            try { server.StandardInput.WriteLine("document " + body); } catch (IOException) { Fail("document"); }
+            return;
+        }
         if (message != "choose" || picking || smoke) return;
         picking = true;
         using (var picker = new FolderBrowserDialog()) {

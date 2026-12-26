@@ -1,6 +1,7 @@
 """One turn on the paired Windows PC. No daemon, file sync or local fallback."""
 
 import base64
+import gzip
 import json
 import ntpath
 from pathlib import Path
@@ -25,6 +26,7 @@ CLAUDE_SIGN_IN = "Claude Code is signed out on the PC. Sign in on Windows, then 
 _HEARTBEAT = 60
 _LINK_TIMEOUT = 3 * _HEARTBEAT
 _MARKERS = {
+    b"KESTIR_INVALID_HISTORY": server_host.HISTORY_ERROR,
     b"KESTIR_INVALID_FOLDER": _FOLDER,
     b"KESTIR_MISSING_CLI": "Install the selected CLI on the PC or choose another provider.",
     b"KESTIR_LAUNCH_FAILED": "Windows could not start the selected CLI. Check its installation and permissions.",
@@ -130,7 +132,7 @@ if ($names -contains 'codex') {
             $models=@(foreach ($m in $rows) {
                 if ($m.visibility -eq 'list') {
                     $tiers=if ($m.service_tiers) {$m.service_tiers.id} else {$m.additional_speed_tiers}
-                    @{id=$m.slug; name=$m.display_name; efforts=@($m.supported_reasoning_levels.effort); additional_speed_tiers=@($tiers)}
+                    @{id=$m.slug; name=$m.display_name; max_context_window=$m.max_context_window; context_window=$m.context_window; efforts=@($m.supported_reasoning_levels.effort); additional_speed_tiers=@($tiers)}
                 }
             })
         }
@@ -223,7 +225,57 @@ try {
 } catch {$found=$false}
 [Console]::WriteLine($found.ToString().ToLowerInvariant())
 """
-_RUN = _COMMON + _PROCESS_ENV + _SIGNAL + r"""
+_SESSION = r"""
+function SessionDigest($provider,$sid,$cwd) {
+    if ($sid -cnotmatch '\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z') {return}
+    if ($provider -ceq 'codex' -and $sid[14] -eq '7') {
+        $ms=[Convert]::ToInt64($sid.Replace('-','').Substring(0,12),16)
+        $date=[DateTimeOffset]::FromUnixTimeMilliseconds($ms).LocalDateTime.ToString('yyyy\\MM\\dd')
+        $dir=Folder "$env:USERPROFILE\.codex\sessions\$date"
+        $files=[IO.Directory]::GetFiles($dir,"rollout-*-$sid.jsonl")
+        if ($files.Count -ne 1) {return}
+        $path=$files[0]
+    } elseif ($provider -ceq 'claude' -and $sid[14] -eq '4') {
+        $project=$cwd -creplace '[^a-zA-Z0-9]','-'
+        $dir=Folder "$env:USERPROFILE\.claude\projects\$project"
+        $path=[IO.Path]::Combine($dir,"$sid.jsonl")
+    } else {return}
+    if ([IO.File]::GetAttributes($path) -band 1024) {return}
+    $stream=[IO.File]::OpenRead($path)
+    try {
+        if (!$stream.Length -or $stream.Length -gt 134217728) {return}
+        $null=$stream.Seek(-1,[IO.SeekOrigin]::End)
+        if ($stream.ReadByte() -ne 10) {return}
+        $stream.Position=0
+        $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+        $valid=$false
+        while ($null -ne ($line=$reader.ReadLine())) {
+            $row=$line | ConvertFrom-Json
+            if ($provider -ceq 'codex') {
+                $valid=($row.type -ceq 'session_meta' -and $row.payload.id -ceq $sid -and $row.payload.cwd -eq $cwd)
+                break
+            }
+            if ($row.type -cin 'user','assistant' -and !$row.isSidechain) {
+                $valid=($row.type -ceq 'assistant' -and $row.sessionId -ceq $sid -and $row.cwd -eq $cwd)
+            }
+        }
+        if (!$valid) {return}
+        $stream.Position=0
+        $sha=[Security.Cryptography.SHA256]::Create()
+        try {return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+        finally {$sha.Dispose()}
+    } finally {$stream.Dispose()}
+}
+"""
+_DIGEST = _COMMON + _SESSION + r"""
+$request=[Console]::ReadLine() | ConvertFrom-Json
+$cwd=$request.workspace
+if ($cwd -eq 'default') {$cwd="$env:LOCALAPPDATA\KESTIR Core\Workspace"}
+$digest=SessionDigest $request.provider $request.sid (Folder $cwd)
+if ($digest) {[Console]::WriteLine(($digest | ConvertTo-Json -Compress))}
+else {[Console]::WriteLine('null')}
+"""
+_RUN = _COMMON + _PROCESS_ENV + _SESSION + _SIGNAL + r"""
 $event=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$key)
 $pulse=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::AutoReset,$key+'.alive')
 $header=[Console]::ReadLine() | ConvertFrom-Json
@@ -236,6 +288,12 @@ try {
     if ($header.workspace -eq 'default') {$cwd=Folder "$env:LOCALAPPDATA\KESTIR Core\Workspace" $true}
     else {$cwd=Folder $header.workspace}
 } catch {[Console]::WriteLine('KESTIR_INVALID_FOLDER'); exit 1}
+if ($header.resume) {
+    try {
+        $digest=SessionDigest $header.provider $header.resume $cwd
+        if (!$digest -or $digest -cne $header.expected) {throw 'session'}
+    } catch {[Console]::WriteLine('KESTIR_INVALID_HISTORY'); exit 1}
+}
 $p=[Diagnostics.Process]::new()
 $si=$p.StartInfo
 $si.FileName=$tool.exe
@@ -290,9 +348,20 @@ try {
 """.replace("__LINK_SECONDS__", str(_LINK_TIMEOUT))
 
 
+def ollama_command():
+    args = server_host.ssh_command("pc", PCError)
+    return [*args[:-1], "-W", "127.0.0.1:11434", args[-1]]
+
+
 def _command(script):
     # Only the constant program goes on the command line. The Windows SSH
     # default shell limits commands to 8191 characters, even with no TTY.
+    if len(script.encode()) > 5700:
+        # Keep the fixed verification script below the Windows shell limit.
+        packed = base64.b64encode(gzip.compress(script.encode(), mtime=0)).decode("ascii")
+        script = ("$z=[IO.MemoryStream]::new([Convert]::FromBase64String('" + packed + "'));"
+                  "$g=[IO.Compression.GZipStream]::new($z,[IO.Compression.CompressionMode]::Decompress);"
+                  "& ([scriptblock]::Create([IO.StreamReader]::new($g).ReadToEnd()))")
     code = base64.b64encode(script.encode()).decode("ascii")
     cmd = (r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive '
            r'-OutputFormat Text -Command "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString('
@@ -354,7 +423,7 @@ def status():
                 if efforts:
                     name = row.get("name")
                     label = name[:80] if isinstance(name, str) and name else row["id"]
-                    result["models"].append(dict(id=row["id"], name=label, efforts=efforts, **providers.speed_options(row)))
+                    result["models"].append(dict(id=row["id"], name=label, efforts=efforts, **providers.speed_options(row), **providers.model_details(row)))
     except PCError:
         if "pc" not in server_host.REMOTES:
             result["configured"] = False
@@ -432,6 +501,10 @@ def _invoke(payload, cancel, options):
             heartbeat.join()
 
 
+def _session_digest(**values):
+    return _query(_DIGEST, server_host._packet(**values))
+
+
 def run(name, text, history, image, cancel, *, options=None):
     opts = dict(options or {})
     path = opts.get("workspace", "default")
@@ -440,13 +513,15 @@ def run(name, text, history, image, cancel, *, options=None):
             raise PCError(_FOLDER)
         path = ntpath.normpath(path)
     opts["workspace_id"] = "default" if path == "default" else "pc"
-    args, body, opts = server_host.remote_request("pc", name, text, history, image, opts)
-    header = dict(provider=name, workspace=path, args=subprocess.list2cmdline(args))
+    args, body, opts = server_host.remote_request("pc", name, text, history, image, opts, PCError)
+    header = dict(provider=name, workspace=path, args=subprocess.list2cmdline(args), **server_host.resume_check(opts))
     payload = b"\n".join((json.dumps(header).encode("ascii"), base64.b64encode(body),
                           providers.codex_pngs(name, image), b"END\n"))
     try:
         output = _invoke(payload, cancel, opts)
-        return providers.claude_result(output) if name == "claude" else output.strip()
+        answer = providers.claude_result(output) if name == "claude" else output
+        server_host.finish_remote(opts, path, cancel, _session_digest, PCError)
+        return answer
     except (PCError, InterruptedError):
         raise
     except providers.ProviderError as exc:

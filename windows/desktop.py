@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import core
 import extensions
 import schedules
-from windows import update, usage
+from windows import documents, update, usage
 
 OUT = threading.Lock()
 
@@ -64,6 +64,14 @@ def main(smoke=False):
             if raw.strip() == b"prepare-update":
                 if updates:
                     updates.request()
+                continue
+            if not smoke and raw.startswith(b"document "):
+                result = None
+                try:
+                    result = documents.perform(server.chat, json.loads(raw[9:]))
+                except (ValueError, TypeError, OSError, RuntimeError, core.Problem):
+                    pass
+                say("document", json.dumps(result, ensure_ascii=True))
                 continue
             # Only the native folder picker writes to this pipe. No HTTP path registration.
             chosen = None

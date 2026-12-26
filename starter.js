@@ -110,8 +110,11 @@ function renderProviders(message='',errorKey='') {
   const activeKey=keys.find(k=>state[k]?.state==='ready') ||
     keys.find(k=>['signed_out','unknown'].includes(state[k]?.state)) || keys.find(k=>state[k]?.can_install);
   const next=state[activeKey]?.state;
-  const hint=next==='ready'?'Choose an assistant to open the quick guide. You can switch below the message box.' :
-    next==='signed_out' || next==='unknown'?'Choose Sign in and follow the instructions in the new window. Return here when you’re done.' :
+  const hint=next==='unknown'?'Account verification failed. Choose Retry to check the same account.' :
+    next==='ready'?'Choose an assistant to open the quick guide. You can switch below the message box.' :
+    next==='signed_out'?'Choose Sign in and follow the instructions in the new window. Return here when you’re done.' :
+    ollamaTargets.length?'Choose a model to open a new chat. Nothing is sent until you press Send.' :
+    accountsEnabled?'Install an assistant or connect an API. Your provider’s usage limits and pricing apply.' :
     'Select Install next to the account you use. Your provider’s usage limits and pricing apply.';
   rows.replaceChildren();
   for (const [key,label] of Object.entries(names)) {
@@ -124,8 +127,8 @@ function renderProviders(message='',errorKey='') {
     let action;
     if (s==='missing' && !info.can_install) action=link('Install guide',help[key]);
     else {
-      const verb=s==='ready'?'Use '+(key==='claude'?'Claude':'Codex'):s==='missing'?'Install':s==='signed_out'?'Sign in':s==='unknown'?'Sign in':'Checking…';
-      action=button(pending===key?'Working…':verb,()=>s==='ready'?useProvider(key):run(key,s==='missing'?'install':'login'),
+      const verb=s==='ready'?'Use '+(key==='claude'?'Claude':'Codex'):s==='missing'?'Install':s==='signed_out'?'Sign in':s==='unknown'?'Retry':'Checking…';
+      action=button(pending===key?'Working…':verb,()=>s==='ready'?useProvider(key):s==='unknown'?check():run(key,s==='missing'?'install':'login'),
         key===activeKey?'primary':'');
       action.disabled=!!pending || !info;
       action.setAttribute('aria-label',verb.includes('Use ')?verb:verb+' '+label);
@@ -134,12 +137,30 @@ function renderProviders(message='',errorKey='') {
     row.append(icon(key),words,action);rows.append(row);
     if (focus===key && !action.disabled) action.focus({preventScroll:true});
   }
+  if (ollamaTargets.length && app.openOllama) {
+    const row=node('div','g-row'), words=node('span','','Ollama');
+    words.append(node('small','','Use a local model without an API key.'));
+    const open=button('Choose model',()=>{guide.close();app.openOllama('guide')});
+    open.dataset.assistant='ollama';
+    open.disabled=!!pending || !!draftLoad;
+    row.append(icon('ollama'),words,open);
+    rows.append(row);
+    if (focus==='ollama' && !open.disabled) open.focus({preventScroll:true});
+  }
+  if (accountsEnabled && app.openAccounts) {
+    const row=node('div','g-row'), words=node('span','','Kimi or another API');
+    words.append(node('small','','Chat only. No CLI installation needed.'));
+    const add=button('Connect',()=>{guide.close();app.openAccounts('add')});
+    add.disabled=!!pending;
+    row.append(icon('custom'),words,add);
+    rows.append(row);
+  }
   progress.className=errorKey?'g-error':'g-note';
   progress.replaceChildren(document.createTextNode(message || hint));
   if (pending) progress.append(node('progress'));
   if (help[errorKey]) progress.append(' ',link('Open installation guide',help[errorKey]));
-  const check=get('setup-check');
-  if (check) check.disabled=!!pending;
+  const retryButton=get('setup-check');
+  if (retryButton) retryButton.disabled=!!pending;
 }
 async function check(poll=false) {
   if (pending || !guide.open || page!=='providers') return;
@@ -192,7 +213,9 @@ async function run(key,action) {
 }
 function providersPage() {
   stopWatching();
-  show('providers','Choose your assistant','You only need one account. No server setup required.');
+  show('providers','Choose your assistant',ollamaTargets.length ?
+    'You can switch assistants below the message box.' :
+    'You only need one account. No server setup required.');
   guide.append(rows,progress);
   const retry=button('Check again',()=>check());retry.id='setup-check';
   foot(button('Quick guide',basics),retry);
@@ -200,17 +223,25 @@ function providersPage() {
   if (!pending) check();
 }
 const example='Make a checklist for this week. Draft on Monday, review on Wednesday, publish on Friday. Reply in chat only.';
-function compose(sample) {
+const projectExample='Find the test command in this project. Show the file and command without running tests or changing files.';
+function selectedProject() {
+  if (app.machine!=='mac' || app.workspace==='default') return null;
+  return sidebarFolders.find(folder=>folder.id===app.workspace && folder.name) || null;
+}
+function compose(sample,project=null) {
   if (draftLoad || pending) return;
+  if (project && selectedProject()?.id!==project.id) return basics();
   guide.close();
   // Never apply tutorial settings to a saved conversation, unfinished draft or queued request.
   const key=choice || defaultProvider;
   const slot='~new:'+crypto.randomUUID();
   draftFor(slot).provider=key;
+  if (project) draftFor(slot).settings={provider:key,machine:'mac',workspace_id:project.id,
+    permission:'read-only',remote_enabled:false};
   app.openChat(null,true,null,slot);
   if (currentSettings().permission!=='read-only') changeSettings({permission:'read-only'});
   if (sample) {
-    input.value=example; input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.value=project?projectExample:example; input.dispatchEvent(new Event('input',{bubbles:true}));
   }
   input.focus();
 }
@@ -218,12 +249,17 @@ function basics() {
   stopWatching();
   const key=choice || defaultProvider;
   const ready=state[key]?.state==='ready';
-  show('basics','Your first chat','Start in Read-only. You can ask questions without letting the assistant change files.');
-  const sample=node('div','g-example',example);
-  const tryIt=button(ready?'Try this prompt':'Set up an assistant',ready?()=>compose(true):providersPage,'primary');
+  const project=selectedProject();
+  show('basics','Your first chat',project?
+    'This example opens in Read-only. You can review it before the assistant sees any files.':
+    'Start in Read-only. You can ask questions without letting the assistant change files.');
+  const sample=node('div','g-example',project?projectExample:example);
+  if (project) sample.prepend(node('small','',project.name+' · Read-only · Phone control off'));
+  const tryIt=button(ready?'Try this prompt':'Set up an assistant',ready?()=>compose(true,project):providersPage,'primary');
   tryIt.id='try-example';sample.append(tryIt);guide.append(sample);
-  guide.append(node('p','g-note',ready?'This opens a new '+names[key]+' draft. Review it and press Enter to send. Shift+Enter adds a line.':'Connect Codex or Claude Code to try the example. Nothing is sent automatically.'));
-  tip('Work with a project folder','Choose the folder below the message box and select a project you trust. Start with “Explain this project.” Choose Workspace write only when you want edits. Your provider may receive files and chat history.');
+  guide.append(node('p','g-note',ready?(project?'Your provider may receive project files. Review the new '+names[key]+' draft before sending.':'This opens a new '+names[key]+' draft. Review it and press Enter to send. Shift+Enter adds a line.'):'Connect Codex or Claude Code to try the example. Nothing is sent automatically.'));
+  tip('Work with a project folder','Use Choose project above a new message or in the conversation title menu. Select a trusted folder. Try “Find the test command in this project. Show the file and command without running tests or changing files.” Choose Workspace write only when you want edits. Your provider may receive files and chat history.');
+  tip('Send, plan or run','Type /plan before your task to review the plan first. Use /plan-run to plan and start work immediately.');
   tip('Find your work','Click a chat title to rename it. Pin a chat in the sidebar or drag it into a group. Open Files to preview a result. Open Agents to follow parallel tasks and Analytics to review usage.');
   if (!windowsLocal) {
     const phone=button('Connect phone',()=>{guide.close();app.openPhone()},'g-subtle');
@@ -290,7 +326,7 @@ if (window.kestirCommunity && !windowsLocal) app.openConnection=(target)=>{
 app.openGuide=providersPage;
 app.startup.then(([, , , prefs])=>{
   if (Object.hasOwn(names,prefs.newChatProvider)) selectDefault(prefs.newChatProvider);
-  if (!app.hasSetup || prefs.welcomeSeen || app.chats.length || listError || draftLoad || app.slot!==null ||
+  if ((!app.hasSetup && !accountsEnabled) || prefs.welcomeSeen || app.chats.length || listError || draftLoad || app.slot!==null ||
       document.querySelector('dialog[open]') || !get('extra-panel').hidden ||
       [...drafts.values()].some(d=>d.text || d.shots.length || d.sending || d.dirty || d.settings || d.label)) return;
   first=true;providersPage();

@@ -237,7 +237,7 @@ class PhoneTest(unittest.TestCase):
         self.assertEqual(self.core.chat.drafts()["drafts"][0]["text"],"Mac draft")
         rid = ack["request_id"]
         self.assertNotEqual(rid,"m")
-        self.assertEqual(self.send("/api/progress/"+rid),{"status":"running","text":"partial"})
+        self.assertEqual(self.send("/api/progress/"+rid),{"status":"running","text":"partial","tokens":54321})
         self.assertEqual(self.send("/api/stop",{"request_id":rid})["status"],"stopped")
         self.assertEqual(self.core.chat.detail(cid)["status"],"stopped")
         self.assertEqual(self.send("/api/progress/"+rid)["text"],"")

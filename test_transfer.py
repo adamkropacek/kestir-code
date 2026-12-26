@@ -101,10 +101,15 @@ class Transfer(unittest.TestCase):
         app = self.app()
         app.submit(dict(chat_id=self.cid, provider="codex", text="Continue", request_id="continue"))
         self.wait(app)
-        user, reply = self.calls[0][0]
-        self.assertEqual(len(user) + len(reply), 64000)
-        self.assertEqual(user, "number 1")
-        self.assertTrue(reply.endswith("end"))
+        self.assertEqual(self.calls, [])
+        before, blocked = app.detail(self.cid)["messages"]
+        self.assertEqual(before["text"], "number 1")
+        self.assertEqual(before["reply"], source[1]["text"])
+        self.assertEqual(blocked["status"], "error")
+        self.assertIn("64,000", blocked["error"])
+        app.submit(dict(chat_id=self.cid, provider="codex", text="Continue without memory", request_id="retry"))
+        self.wait(app)
+        self.assertEqual(self.calls, [[]])
 
     def test_invalid_cursor_and_page_roll_back_edit(self):
         migrate.save(self.db, self.row, [item(1), item(2)], 1)

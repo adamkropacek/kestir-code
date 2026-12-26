@@ -1,6 +1,8 @@
 """Desktop transport for the one configured Linux host. Never retry a turn on another host."""
 
 import base64
+from dataclasses import dataclass
+import hashlib
 import json
 import os
 import re
@@ -8,8 +10,10 @@ import stat
 from pathlib import Path
 import shlex
 import subprocess
+import uuid
 
 import providers
+import run_history
 import server_worker as worker
 
 
@@ -87,10 +91,14 @@ def ssh_for(entry):
 _OFFLINE = "Can't reach the server. Check the server connection, then try again."
 _FOLDER = "Choose an existing absolute folder on the server without symbolic links."
 _CLI = "The server returned no reply. Check the selected CLI and its sign-in on the server."
+HISTORY_ERROR = ("Could not verify the native conversation on this machine. Nothing was sent. "
+                 "Check the original session or start a new chat.")
+SESSION_CHANGED = ("The remote CLI did not confirm the requested session. "
+                   "Check the target machine before retrying.")
 CLAUDE_ROOT = "Claude cannot use Bypass on the server. Choose Read-only or Workspace write."
 _ERRORS = {255: _OFFLINE, worker.INVALID_FOLDER: _FOLDER, worker.MISSING: "The selected CLI is missing on the server.",
            worker.TIMEOUT: "The server lost its connection to this computer. Check for changes before retrying.",
-           worker.UNSUPPORTED: CLAUDE_ROOT}
+           worker.UNSUPPORTED: CLAUDE_ROOT, worker.INVALID_HISTORY: HISTORY_ERROR}
 valid_path = worker.valid_path
 
 
@@ -149,7 +157,7 @@ def status():
         if efforts:
             name = row.get("name")
             label = name[:80] if isinstance(name, str) and name else row["id"]
-            models.append(dict(id=row["id"], name=label, efforts=efforts, **providers.speed_options(row)))
+            models.append(dict(id=row["id"], name=label, efforts=efforts, **providers.speed_options(row), **providers.model_details(row)))
     result = dict(online=True, providers=names, folders=folders, models=models)
     if "server" in REMOTES:
         result["machine_label"] = REMOTES["server"]["host"]
@@ -184,23 +192,156 @@ def _invoke(payload, cancel, options):
                         process.wait()
 
 
-def remote_request(machine, name, text, history, image, opts):
-    """SSH never shares a local Codex thread, live channel or host-side guard."""
-    if name == "codex":
-        allowed = ("workspace", "workspace_id", "permission", "model", "effort", "speed",
-                   "request_id", "chat_id", "run_receipt", "on_plan")
-        plan = opts.get("plan_instructions")
-        opts = {key: opts[key] for key in allowed if key in opts}
-        if plan and not opts.get("review_only"):
-            opts["work_instructions"] = plan
-        opts["machine"] = machine
-    args, body = providers.provider_request(name, text, history, image, opts)
+@dataclass
+class _RemoteTurn:
+    target: tuple
+    revision: str
+    sid: str = ""
+    expected: str = ""
+    blocked: bool = False
+    started: bool = False
+    completed: bool = False
+    mismatch: bool = False
+
+    def binding(self, request_id):
+        machine, name, path, cid, _, model, permission = self.target
+        scope = [machine, name, path, cid, request_id, model, permission, self.revision]
+        return hashlib.sha256(json.dumps(scope).encode("ascii")).hexdigest()
+
+    def observe(self, event):
+        if event.get("parent_tool_use_id") or event.get("agent_id"):
+            return
+        name = self.target[1]
+        kind = event.get("type")
+        if ((name == "codex" and kind == "thread.started")
+                or (name == "claude" and kind == "system" and event.get("subtype") == "init")):
+            sid = event.get("thread_id" if name == "codex" else "session_id")
+            if self.started or not worker.valid_session(name, sid) or (self.sid and self.sid != sid):
+                self.mismatch = True
+            else:
+                self.sid, self.started = sid, True
+        elif self.started and name == "codex" and kind == "turn.completed":
+            self.completed = True
+        elif self.started and name == "claude" and kind == "result":
+            self.completed = (event.get("session_id") == self.sid and event.get("subtype") == "success"
+                              and not event.get("is_error"))
+            self.mismatch |= not self.completed
+
+
+def _target(machine, name, path, cid, rid, opts):
+    return machine, name, path, cid, rid, opts.get("model"), opts.get("permission")
+
+
+def _digest(value):
+    return isinstance(value, str) and bool(re.fullmatch("[a-f0-9]{64}", value))
+
+
+def thread_for(db, job, path, revision=""):
+    """A branch never inherits a session. Never cross a scope or permission change."""
+    opts = job.options
+    machine = opts["machine"]
+    state = _RemoteTurn(_target(machine, job.provider, path, job.cid, job.rid, opts), revision)
+    if (not job.context_scope or job.context_scope == "private" or opts.get("without_memory")
+            or opts.get("plan_from") or opts.get("workflow") == "plan"):
+        return None
+    job.record["ui_only"] = True
+    rows = db.execute("""SELECT request_id,options,status,turn_provider,run_record,context_scope
+        FROM turns WHERE chat_id=? AND seq < (SELECT seq FROM turns WHERE request_id=?)
+        AND (started_at IS NOT NULL OR status IN ('done','waiting','incomplete','imported'))
+        ORDER BY seq DESC""", (job.cid, job.rid))
+    for rid, raw, status, provider, record, client in rows:
+        old = run_history.settings(raw)
+        receipt = run_history.settings(record) or {}
+        if receipt.get("ui_only") is not True:
+            job.record["continuity"] = "legacy"
+            break
+        if (not old or client != job.context_scope or old.get("permission") != opts.get("permission")
+                or run_history.scope(old) != (machine, path) or provider != job.provider
+                or old.get("without_memory") or receipt.get("without_memory") or old.get("account_id")
+                or old.get("plan_from") or old.get("workflow") == "plan"):
+            job.record["continuity"] = "boundary"
+            break
+        if old.get("model") != opts.get("model"):
+            continue
+        if status not in ("done", "waiting", "incomplete"):
+            # An interrupted attempt can only resume the previous committed file
+            # if its fingerprint is still identical on the selected machine.
+            continue
+        link = receipt.get("remote_native")
+        if (not isinstance(link, dict) or link.get("binding") != state.binding(rid)
+                or (receipt.get("checks") or {}).get("pending_changes")
+                or not worker.valid_session(provider, link.get("id")) or not _digest(link.get("digest"))):
+            state.blocked = True
+            break
+        state.sid, state.expected = link["id"], link["digest"]
+        break
+    return state
+
+
+def remote_request(machine, name, text, history, image, opts, error=ServerError):
+    """Allow only the current user input, explicit plan approval and CLI controls."""
+    if opts.get("machine", machine) != machine:
+        raise ValueError("Invalid remote target")
+    if opts.get("plan_from") and (not isinstance(history, (tuple, list)) or len(history) != 1):
+        raise error(HISTORY_ERROR)
+    state = opts.get("remote_thread")
+    if state is not None and (not isinstance(state, _RemoteTurn) or state.blocked
+            or state.target != _target(machine, name, opts.get("workspace", "default"),
+                                       opts.get("chat_id"), opts.get("request_id"), opts)
+            or not opts.get("ui_only") or not isinstance(opts.get("run_receipt"), dict)
+            or opts.get("private_turn") or opts.get("without_memory") or opts.get("plan_from")
+            or bool(state.sid) != bool(state.expected)
+            or state.sid and (not worker.valid_session(name, state.sid) or not _digest(state.expected))):
+        raise error(HISTORY_ERROR)
+    allowed = ("workspace", "workspace_id", "permission", "model", "effort", "speed",
+               "request_id", "chat_id", "run_receipt", "on_plan", "private_turn", "without_memory", "plan_from")
+    opts = {key: opts[key] for key in allowed if key in opts}
+    opts.update(machine=machine, ui_only=True)
+    if opts.get("without_memory"):
+        opts["private_turn"] = True
+    args, body = providers.provider_request(name, text, history if opts.get("plan_from") else [], image, opts)
     if name == "codex":
         if "features.hooks=false" not in args:
             args.extend(["-c", "features.hooks=false"])
         if "--json" not in args:
             args.append("--json")
+    if state:
+        opts["on_remote_event"] = state.observe
+        opts["remote_thread"] = state
+        opts["run_receipt"]["history_mode"] = "resumed" if state.expected else "new"
+        if name == "codex":
+            args.remove("--ephemeral")
+            if state.expected:
+                args.extend(["resume", state.sid])
+        else:
+            args.remove("--no-session-persistence")
+            state.sid = state.sid or str(uuid.uuid4())
+            args.extend(["--resume" if state.expected else "--session-id", state.sid])
     return args, body, opts
+
+
+def resume_check(opts):
+    state = opts.get("remote_thread")
+    return {"resume": state.sid, "expected": state.expected} if state and state.expected else {}
+
+
+def finish_remote(opts, path, cancel, query, error):
+    state = opts.get("remote_thread")
+    if not state or cancel.is_set():
+        return
+    if state.mismatch or (state.expected and not (state.started and state.completed)):
+        raise error(SESSION_CHANGED)
+    if state.started and state.completed:
+        try:
+            value = query(action="digest", provider=state.target[1], sid=state.sid, workspace=path)
+        except error:
+            value = None
+        if _digest(value) and value != state.expected:
+            opts["run_receipt"]["remote_native"] = dict(binding=state.binding(opts["request_id"]),
+                                                        id=state.sid, digest=value)
+            return
+    # Keep the received reply, but forbid a silent restart on the next turn.
+    opts["run_receipt"]["continuity"] = "unverified"
 
 
 def run(name, text, history, image, cancel, *, options=None):
@@ -212,11 +353,13 @@ def run(name, text, history, image, cancel, *, options=None):
         raise ServerError(CLAUDE_ROOT)
     opts["workspace_id"] = "default" if path == "default" else "server"
     args, body, opts = remote_request("server", name, text, history, image, opts)
-    payload = _packet(action="run", provider=name, workspace=path, args=args,
+    payload = _packet(action="run", provider=name, workspace=path, args=args, **resume_check(opts),
                       body=base64.b64encode(body).decode(), png=providers.codex_pngs(name, image).decode("ascii"))
     try:
         result = _invoke(payload, cancel, opts)
-        return providers.claude_result(result) if name == "claude" else result.strip()
+        answer = providers.claude_result(result) if name == "claude" else result
+        finish_remote(opts, path, cancel, _query, ServerError)
+        return answer
     except (ServerError, InterruptedError, providers.ProviderError):
         raise
     except OSError:

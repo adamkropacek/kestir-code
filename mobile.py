@@ -34,7 +34,8 @@ def phone_version():
     base = Path(__file__).resolve().parent
     for path in (base / "macos/Info.plist", base.parent / "Info.plist"):
         if path.is_file():
-            return plistlib.loads(path.read_bytes())["CFBundleShortVersionString"]
+            info = plistlib.loads(path.read_bytes())
+            return info["CFBundleShortVersionString"] + " (" + str(info["CFBundleVersion"]) + ")"
     return "dev"
 
 
@@ -174,6 +175,10 @@ def mobile_chat(record, grant=None):
               "parent_request_id", "status", "active_request_id", "active_effort", "active_provider", "queued_count",
               "active_created_at", "active_started_at")
     item = {key: record[key] for key in public if key in record}
+    # Share only the flag. Marking a chat read on the desktop stays a local action.
+    item["unread"] = bool(record.get("unread_request_id"))
+    if record.get("action_blocked") is True and record.get("status") == "waiting":
+        item["action_blocked"] = True
     for key in ("machine", "active_machine", "source_machine"):
         if record.get(key) in ("mac", "pc", "server", "cloud"):
             item[key] = record[key]
@@ -185,18 +190,34 @@ def mobile_chat(record, grant=None):
     if grant:
         item.update(phone_grant=grant, permission=record["permission"])
     if "messages" in record:
-        fields = ("request_id", "text", "reply", "status", "error", "created_at", "started_at", "finished_at", "has_image", "image_count", "provider")
+        fields = ("request_id", "text", "reply", "status", "error", "created_at", "started_at", "finished_at", "has_image", "image_count", "has_previews", "provider")
         if allowed:
             fields += ("model", "effort", "speed")
         item["messages"] = [{k: msg[k] for k in fields if k in msg} for msg in record["messages"]]
         for source, target in zip(record["messages"], item["messages"]):
-            if source.get("status") == "incomplete":
+            info = source.get("run_info") or {}
+            if allowed and info.get("ui_only") is True:
+                target["run_info"] = {"ui_only": True, "without_memory": info.get("without_memory") is True}
+                if info.get("continuity") in ("legacy", "boundary"):
+                    target["run_info"]["continuity"] = info["continuity"]
+            checks = info.get("checks")
+            if isinstance(checks, dict) and checks.get("input_question") is True:
+                target["input_question"] = True
+            if source.get("status") in ("incomplete", "waiting"):
                 reason = (source.get("run_info") or {}).get("reason")
-                if reason in {"pending_changes", "pending_tools", "agent_open", "agent_failed", "agent_no_result",
+                if reason in {"pending_changes", "pending_tools", "late_tool_failed", "agent_open", "agent_failed", "agent_no_result",
                               "awaiting_review", "promised_result", "missing_delivery", "missing_file", "server_unavailable",
-                              "check_error", "operation_denied", "tools_unavailable", "open_unverified",
+                              "check_error", "user_decision", "operation_denied", "tools_unavailable", "open_unverified",
                               "open_failed", "verification_failed", "verification_missing", "plan_open"}:
                     target["run_reason"] = reason
+                    facts = source["run_info"].get("checks")
+                    if isinstance(facts, dict) and facts.get("input_question") is True:
+                        target["input_question"] = True
+                    if reason == "operation_denied":
+                        code = (source["run_info"].get("controls") or {}).get("last_denial")
+                        if code in ("additional_permissions", "edit_scope", "edit_unknown", "duplicate", "guard_error",
+                                    "unsupported", "publish", "delete", "pay", "send", "dns", "write_api"):
+                            target["blocked_action"] = code
     return item
 
 
@@ -216,7 +237,8 @@ def eligible_turn(chat, request_id, remote=None):
         if writable(current) and writable(saved):
             return row["status"]
         if (remote and remote.grant_for(chat, current)
-                and row["turn_provider"] in (None, current["provider"])
+                and (row["turn_provider"] in (None, current["provider"])
+                     or remote.retained_turn(current["id"], request_id))
                 and all(saved.get(k) == current[k] for k in ("machine", "permission",
                     core.REMOTE_FOLDERS.get(current["machine"], "workspace_id")))):
             return row["status"]
@@ -254,8 +276,13 @@ def chat_route(chat, path, body, remote=None):
     def view(record, visible_ids=None):
         visible(record)
         item = mobile_chat(record, remote.grant_for(chat, record) if remote else None)
+        for message in item.get("messages", ()):
+            if message.get("has_previews") and not eligible_turn(chat, message["request_id"], remote):
+                message.pop("has_previews")
         if remote and "messages" in record:
             item["phone_folder"] = phone_targets.folder_name(chat, record)
+            if item.get("phone_grant"):
+                item["phone_providers"] = phone_targets.chat_providers(chat, record)
 
         def shared(cid):
             if visible_ids is not None:
@@ -292,25 +319,34 @@ def chat_route(chat, path, body, remote=None):
             return {"workspaces": [{"id": "default", "name": "Mac"}]}
         if match := core.PAGE_ROUTE.fullmatch(path):
             return detail(match[1], int(match[2]), match[3])
-        if match := re.fullmatch(r"/api/changes/([0-9]{1,10}-[0-9]{1,24})", path):
+        if match := re.fullmatch(r"/api/changes/([0-9]{1,10}-[0-9]{1,24}(?:-[0-9]{1,10})?)", path):
             return chat.list_changed(match[1], phone=True)
         if path == "/api/phone-version":
             return {"version": PHONE_VERSION}
         if path == "/api/phone-agents":
             # Never include private chats, prompts, tool arguments or agent transcripts.
             with chat.lock:
-                rows = chat.db.execute("""SELECT t.chat_id,a.id,a.name,a.status,a.created_at,a.finished_at
+                rows = chat.db.execute("""SELECT t.chat_id,t.request_id,a.id,a.name,a.status,a.created_at,a.finished_at
                     FROM agent_results a JOIN turns t ON a.request_id=t.request_id
                     JOIN chats c ON c.id=t.chat_id WHERE c.remote_enabled=1 AND c.archived=0
                     ORDER BY t.seq DESC,a.created_at LIMIT 120""")
-                cards = {r["id"]: dict(r) for r in rows}
+                cards, latest = {}, {}
+                for row in rows:
+                    latest.setdefault(row["chat_id"], row["request_id"])
+                    cards[row["id"]] = dict(row)
                 for cid, rid in chat.db.execute("""SELECT c.id,t.request_id FROM chats c JOIN turns t
                         ON c.id=t.chat_id WHERE c.remote_enabled=1 AND c.archived=0 AND t.status='running'"""):
                     for a in events.subagents(cid):
                         if a["request_id"] == rid:
-                            cards[a["id"]] = dict(chat_id=cid, **{k:a[k] for k in
+                            latest[cid] = rid
+                            cards[a["id"]] = dict(chat_id=cid, request_id=rid, **{k:a[k] for k in
                                 ("id", "name", "status", "created_at", "finished_at")})
-                return {"agents": sorted(cards.values(), key=lambda a:a["status"] != "running")}
+                public = []
+                for card in cards.values():
+                    rid = card.pop("request_id")
+                    if card["status"] != "unknown" or latest[card["chat_id"]] == rid:
+                        public.append(card)
+                return {"agents": sorted(public, key=lambda a:a["status"] != "running")}
         if path == "/api/chats":
             with chat.lock:
                 rows = chat.list_chats(phone=True)["chats"]
@@ -326,14 +362,28 @@ def chat_route(chat, path, body, remote=None):
                 if receipt["accepted"] and not chat._chat(receipt["chat_id"])["remote_enabled"]:
                     return {"accepted": False}
                 return receipt
+        if match := core.PROMPT_IMAGE_ROUTE.fullmatch(path):
+            with chat.lock:
+                if not eligible_turn(chat, match[1], remote):
+                    raise core.Problem(404, "Image not found.")
+                return chat.prompt_image(match[1], int(match[2]))
         if match := re.fullmatch("/api/progress/" + ID + r"(?:/since/([0-9]{1,6}))?", path):
             with chat.lock:
                 status = eligible_turn(chat, match[1], remote)
-                if status:
-                    state = events.read(match[1]) if status == "running" else {}
+                if status == "running":
+                    job = next((j for j in chat.executing.values() if j.rid == match[1]), None)
+                    started = job.started if job and match[2] is not None else None
+                    state = events.read(match[1], started=started, chat_id=job.cid if job else None)
                     part = events.slice_text(state, match[2])
                     return {"status": status, "text": part.get("text", ""),
-                            **{k: part[k] for k in ("append", "offset") if k in part}}
+                            **({"tokens": part["tokens"]} if part.get("tokens") else {}),
+                            **{k: part[k] for k in ("append", "offset", "waiting_for_tools", "waiting_for_agents",
+                                                "elapsed_s", "silent_s", "pending_commands") if k in part}}
+            if status:
+                tokens = chat.saved_context(match[1])
+                with chat.lock:
+                    if eligible_turn(chat, match[1], remote) == status:
+                        return {"status": status, "text": "", **({"tokens": tokens} if tokens else {})}
             return {}
     elif path in ("/api/messages", "/api/drafts", "/api/stop"):
         with chat.lock:
@@ -351,7 +401,11 @@ def chat_route(chat, path, body, remote=None):
             # Never infer elevated permission from a stale read-only composer.
             # A grant is scoped to the paired phone and an exact chat configuration.
             if grant:
-                if body.get("phone_grant") != grant or body.get("provider") != record["provider"]:
+                if body.get("phone_grant") != grant:
+                    raise core.Problem(403, "Reload this conversation before sending.")
+                # A switch requires an explicit model and the same rights at this destination.
+                if body.get("provider") != record["provider"] and (
+                        not body.get("model") or body.get("provider") not in phone_targets.chat_providers(chat, record)):
                     raise core.Problem(403, "Reload this conversation before sending.")
                 body = dict(body)
                 body.pop("phone_grant")
@@ -360,24 +414,34 @@ def chat_route(chat, path, body, remote=None):
                 permission = body["permission"]
             else:
                 permission = record["permission"] if grant else "read-only"
-                if (body.keys() - {"request_id", "chat_id", "text", "image", "images", "provider", "permission", "effort", "workspace_id", "model", "speed"}
+                if (body.keys() - {"request_id", "chat_id", "text", "image", "images", "save_previews", "provider", "permission", "effort", "workspace_id", "model", "speed"}
                         or body.get("permission", "read-only") != permission
                         or body.get("workspace_id", "default") != "default"
                         or (cid is not None and "workspace_id" in body)):
                     raise core.Problem(403, "Use read-only mode in the default workspace.")
-                if grant and record["machine"] in core.REMOTE_FOLDERS:
-                    # The destination, folder and model stay exactly as selected on desktop.
-                    if body.keys() & {"model", "speed", "effort"}:
-                        raise core.Problem(403, "Use the settings saved on the Mac.")
-                catalog = chat.claude_models if body.get("provider") == "claude" else chat.models
+                target = record["machine"] if grant else "mac"
+                claude = body.get("provider") == "claude"
+                if target in core.REMOTE_FOLDERS:
+                    info = (chat.pc_info if target == "pc" else chat.server_info) or {}
+                    catalog = providers.claude_aliases() if claude else info.get("models", [])
+                else:
+                    catalog = chat.claude_models if claude else chat.models
                 if "model" in body and not any(row["id"] == body["model"] for row in catalog):
-                    raise core.Problem(400, "Choose a model available on the Mac.")
+                    raise core.Problem(403 if grant else 400, "Choose a model available on this computer.")
             # A Mac draft is cleared on matching request ID. Use a distinct,
             # deterministic namespace so retries survive reloads without touching it.
             rid = "phone_" + hashlib.sha256(core.identifier(body.get("request_id")).encode()).hexdigest()
             if chat.db.execute("SELECT 1 FROM drafts WHERE request_id=?", (rid,)).fetchone():
                 raise core.Problem(409, "Choose a new request ID.")
+            switching = grant and body["provider"] != record["provider"]
+            if switching:
+                # Carry only previously controllable requests across this phone's own switch.
+                live = chat.db.execute("SELECT request_id FROM turns WHERE chat_id=? AND status IN ('queued','running')",
+                                       (cid,))
+                retained = {key for (key,) in live if eligible_turn(chat, key, remote)}
             ack = chat.submit(dict(body, permission=permission, request_id=rid))
+            if switching:
+                remote.grant_for(chat, chat._chat(cid), retained=retained)
             if cid is None:  # A retry may resolve to a previously created, now hidden chat.
                 visible(chat._chat(ack["chat_id"]))
             return ack
@@ -585,7 +649,6 @@ PHONE = META + """<style>
 #panel-entry,#extra-panel,#footer-settings,#footer-machine,#footer-analytics,
 #header-agents,#permission,#machine,#pc-state,#edit-chat,#branch,.branch-here,#extra-meta,#extra-tools,#extra-nav,
 #dock .meta,#dock:has(#composer[hidden]) #queued,main:has(#composer[hidden]) :is(.cancel-turn,.recover-prompt),
-#main:has(#status.working) .turn[data-status=running] .queue-state,
 #dock:has(#composer:not([hidden])) #mobile-note{display:none!important}
 /* A fixed phone header and thumb controls surround the scrollable conversation list. */
 #sidebar{
@@ -594,6 +657,7 @@ PHONE = META + """<style>
   background:var(--side);border:0;overflow:visible;padding: max(10px,env(safe-area-inset-top)) 12px max(14px,env(safe-area-inset-bottom));
 }
 :root[data-theme=dark] #sidebar{--side:#171717;--dim:#b7b7b2;--hover:#242424;--selection:#30302f}
+@media(min-width:761px){#sidebar{flex-basis:clamp(332px,32vw,420px)}}
 #sidebar .brand{height:54px;font-size:18px;letter-spacing:-.65px;font-weight:650;gap:9px;padding:0 4px 0 7px;white-space:nowrap}
 #sidebar .mark{width:32px;height:32px;border-radius:8px}
 #sidebar .icon{width:44px;height:44px;color:var(--ink);border-radius:50%}
@@ -646,8 +710,8 @@ PHONE = META + """<style>
 #sidebar .draft-delete{width:44px;height:44px;right:0}
 #sidebar :is(.draft-delete,.draft-open,.chat) svg:first-child{width:18px;height:18px}
 :root #sidebar #chats .chat[aria-current=true]{background:var(--selection)}
-#sidebar .chat time:not([data-since]),#sidebar .chat[data-machine=mac] .host-mark{display:none}
-#sidebar .chat time[data-since],#sidebar .chat .small{font-size:13px}
+#sidebar .chat time:not([data-since],.family-age),#sidebar .chat[data-machine=mac] .host-mark{display:none}
+#sidebar .chat time,#sidebar .chat .small{font-size:13px}
 #sidebar .chat .host-mark{width:18px;height:18px}
 #sidebar .chat .draft-mark{width:16px;height:16px}
 #sidebar .tree-row[data-child]{--indent:min(36px,var(--tree-offset))!important}
@@ -1010,7 +1074,12 @@ body.typing #main header{height:44px;min-height:44px}
 
 def app_html(*, remote=False):
     page = core.INDEX.read_text(encoding="utf-8")
-    for script in ("starter.js", "schedules.js", "permission.js", "insights.js", "machines.js", "overview.js", "viewer.js"):
+    viewer = Path(__file__).with_name("viewer.js")
+    if not viewer.is_file() or viewer.is_symlink():
+        raise core.Problem(503, "App unavailable.")
+    script = viewer.read_text(encoding="utf-8").replace("</script", r"<\/script")
+    page = page.replace('<script src="/viewer.js"></script>', "<script>" + script + "</script>", 1)
+    for script in ("starter.js", "accounts.js", "schedules.js", "permission.js", "insights.js", "machines.js", "overview.js"):
         page = page.replace(f'<script src="/{script}"></script>', '')
     if remote:
         # Keep the application scripts behind the pairing check. Script tags
@@ -1044,7 +1113,7 @@ def app_html(*, remote=False):
 
 
 def phone_usage(snapshot):
-    """Expose just the numeric windows understood by the phone's account view."""
+    """Only numeric windows and fixed access states, never account or plan details."""
     def copy_time(source, target, key):
         value = source.get(key)
         if type(value) is int and 0 < value <= 8640000000000000:
@@ -1056,6 +1125,9 @@ def phone_usage(snapshot):
         if not isinstance(data, dict):
             continue
         account = {}
+        access = data.get("access")
+        if access in ("local", "unknown", "signed_out", "inactive", "free", "api", "disabled", "missing"):
+            account["access"] = "inactive" if access == "free" else access
         for period in ("session", "weekly"):
             item = data.get(period)
             if not isinstance(item, dict):
@@ -1108,7 +1180,7 @@ class Handler(BaseHTTPRequestHandler):
         worklet = " blob:" if document else ""
         self.send_header("Permissions-Policy", f"microphone=({mic}), geolocation=(), camera=()")
         self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'self' 'unsafe-inline'{worklet}; "
-                         "style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; "
+                         "style-src 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; frame-ancestors 'none'; "
                          "base-uri 'none'; form-action 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1149,7 +1221,9 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             snapshot = {}
         try:
-            result = phone_usage(self.server.chat.account_usage(snapshot if isinstance(snapshot, dict) else {}))
+            chat = self.server.chat
+            report = chat.account_usage(snapshot if isinstance(snapshot, dict) else {})
+            result = phone_usage(chat.accounts.displayed_usage(report))
         except Exception:
             result = {}
         with remote.lock:

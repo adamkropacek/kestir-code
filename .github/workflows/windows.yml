@@ -1,5 +1,11 @@
 name: Build and verify Windows
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 permissions:
   contents: read
 jobs:
@@ -10,6 +16,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Set the release version
+        if: inputs.version != ''
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python -IB tools/release.py stamp "$env:VERSION"
       - name: Compile and test the desktop app
         shell: powershell
         run: |

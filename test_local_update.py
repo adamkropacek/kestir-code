@@ -22,7 +22,7 @@ class LocalUpdate(unittest.TestCase):
         cfg = self.root / 'source.json'
         cfg.write_text(json.dumps(dict(hash=self.before, root=str(self.root))))
         with patch('threading.Thread.start'):
-            updates = Updates(self.root, lambda: False)
+            updates = Updates(self.root)
         (self.root / 'test_example.py').write_text('test')
         self.assertFalse(updates.changed())
         for name in ('index.html', 'core.py', 'macos/Info.plist', 'macos/KestirLocal.swift', 'brand.png'):
@@ -36,11 +36,12 @@ class LocalUpdate(unittest.TestCase):
     def test_portable_build_does_not_watch(self):
         (self.root / 'source.json').write_text(json.dumps(dict(hash=self.before, root=None)))
         with patch('threading.Thread.start') as start:
-            Updates(self.root, lambda: False)
+            Updates(self.root)
             start.assert_not_called()
 
-    def test_waits_until_queue_empty_and_explicit_commit(self):
-        updates = Updates(self.root, Mock(side_effect=[True, False]))
+    def test_prepared_build_requires_explicit_commit(self):
+        updates = Updates(self.root)
+        self.assertFalse(updates.can_apply())
         updates.root = self.root
         updates.original = 'old'
         updates.git = Mock()
@@ -53,7 +54,19 @@ class LocalUpdate(unittest.TestCase):
             child.poll.return_value = None
             updates.watch()
             self.assertEqual([x.args[0] for x in report.call_args_list],
-                             ['update available', 'update waiting', 'update ready'])
+                             ['update available', 'update ready'])
+            self.assertTrue(updates.can_apply())
+            child.poll.return_value = 1
+            self.assertFalse(updates.can_apply())
+            updates.commit()
             child.stdin.write.assert_not_called()
+            with patch('threading.Thread.start') as retry:
+                updates.retry_if_exited()
+                retry.assert_called_once()
+            self.assertFalse(updates.prepared.is_set())
+            child.poll.return_value = None
+            updates.pending = ('a' * 40, 'a' * 40)
+            updates.requested.set()
+            updates.watch()
             updates.commit()
             child.stdin.write.assert_called_once_with(b'install\n')

@@ -32,7 +32,7 @@ class DayActivity(unittest.TestCase):
                                (name, name, start, status, start, start + 3000 if status == 'done' else None))
             page.evaluate("kestir.reload()")
             headings = page.locator('#chats .day')
-            expect(headings).to_have_text(['Today'])
+            expect(headings).to_have_text(['Activity', 'Today'])
 
             def section(chat):
                 return page.locator('.chat[data-chat-id=' + chat + ']').first.evaluate("""button => {
@@ -43,9 +43,9 @@ class DayActivity(unittest.TestCase):
 
             page.clock.set_fixed_time((midnight + 1000) / 1000)
             # The normal background refresh must notice the calendar change on its own.
-            expect(headings).to_have_text(['Today', 'Yesterday'], timeout=6000)
-            self.assertEqual(section('active'), 'Today')
-            self.assertEqual(section('root'), 'Today')
+            expect(headings).to_have_text(['Activity', 'Yesterday'], timeout=6000)
+            self.assertEqual(section('active'), 'Activity')
+            self.assertEqual(section('root'), 'Activity')
             self.assertEqual(section('older'), 'Yesterday')
             with server.chat.lock, server.chat.db as db:
                 db.execute("UPDATE turns SET status='done',finished_at=? WHERE status='running'", (midnight + 500,))
@@ -57,3 +57,44 @@ class DayActivity(unittest.TestCase):
             page.clock.set_fixed_time((midnight + 86401000) / 1000)
             page.evaluate("kestir.reload()")
             expect(headings).to_have_text(['Yesterday', '2 days ago'])
+
+    def test_activity_moves_on_status_change_and_read(self):
+        with self.site(self.playwright.chromium, 1240, 850) as (page, server):
+            q=page.locator
+            now=page.evaluate("Date.now()")
+            with server.chat.lock, server.chat.db as db:
+                for i,(cid,title,state) in enumerate([
+                    ('newest','Check the layout','done'), ('regular','Update the documentation','done'),
+                    ('question','Choose a date','done'), ('error','Retry the export','error'),
+                    ('reply','Review the changes','done'), ('older','Build the application','done')]):
+                    stamp=now-i*60000-(86400000 if i>2 else 0)
+                    db.execute("""INSERT INTO chats(id,title,updated_at,provider,remote_enabled,unread_request_id)
+                        VALUES (?,?,?,'codex',1,?)""",(cid,title,stamp,cid if cid=='reply' else None))
+                    db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply,options)
+                        VALUES (?,?,randomblob(32),'Review',0,?,?,?,'{"machine":"mac"}')""",
+                        (cid,cid,stamp,state,'Which date?' if cid=='question' else 'Finished.'))
+            def order():
+                page.evaluate('kestir.reload()')
+                return q('#chats .chat').evaluate_all('rows=>rows.map(r=>r.dataset.chatId)')
+            self.assertEqual(order(), ['question','error','reply','newest','regular','older'])
+            with server.chat.lock, server.chat.db as db:
+                db.execute("UPDATE turns SET status='running',started_at=?,reply=NULL WHERE chat_id='older'",(now-1615000,))
+            self.assertEqual(order(), ['older','question','error','reply','newest','regular'])
+            expect(q('.chat').first.locator('.session-dot[data-state=running]')).to_be_visible()
+            q('#sidebar').screenshot(path=test_browser.QA/'priority.png')
+            with page.expect_response('**/api/read'):
+                q('.chat[data-chat-id=reply]').click()
+            expect(q('.chat[data-chat-id=reply] .session-dot')).to_be_hidden()
+            self.assertEqual(order(), ['older','question','error','newest','regular','reply'])
+            with server.chat.lock, server.chat.db as db:
+                db.execute("UPDATE turns SET status='done',reply='Completed.' WHERE chat_id='older'")
+            self.assertEqual(order(), ['question','error','newest','regular','reply','older'])
+            q('#message').fill('/plan/example.md')
+            expect(q('#plan-commands')).to_be_hidden()
+            page.set_viewport_size(dict(width=390,height=812))
+            q('#message').fill('/')
+            expect(q('#command-run')).to_be_in_viewport()
+            page.screenshot(path=test_browser.QA/'commands-small.png')
+            q('#command-run').click()
+            expect(q('#message')).to_have_value('/plan-run ')
+            self.assertFalse(self.calls)

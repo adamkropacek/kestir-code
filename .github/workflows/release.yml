@@ -1,0 +1,86 @@
+name: Release desktop
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: desktop-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'adamkropacek/kestir-code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      previous: ${{ steps.plan.outputs.previous }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/release.py plan
+
+  mac:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test conversation boundaries and build the standalone app
+        run: |
+          test "$(uname -m)" = arm64
+          python="$(bash macos/python.sh -c 'import sys; print(sys.executable)')"
+          "$python" -IB tools/release.py stamp "$VERSION"
+          "$python" -B -m unittest test_context_boundary test_shared_context test_plan_receipts test_release
+          bash macos/build.sh --standalone
+          test -f ".build/release/KESTIR-CODE-mac-arm64-$VERSION.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-arm64
+          path: .build/release/KESTIR-CODE-mac-arm64-*.zip
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  windows:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
+  publish:
+    needs: [plan, mac, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check both archives, verify draft checksums and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          PREVIOUS: ${{ needs.plan.outputs.previous }}
+        run: python3 -IB tools/release.py publish "$VERSION" "$PREVIOUS"

@@ -30,6 +30,7 @@ class Workflow(unittest.TestCase):
         self.calls = []
         self.images = []
         self.proposal = PLAN
+        self.ask_user = False
         self.go, self.started = threading.Event(), threading.Event()
         self.go.set()
         self.chat = core.Chat(self.home / 'state', self.provider)
@@ -39,6 +40,13 @@ class Workflow(unittest.TestCase):
     def provider(self, name, text, history, image, cancel, *, options):
         self.calls.append((text, history, options))
         self.images.append(image)
+        if self.ask_user:
+            # Exercise the actual tool request, including the thread/turn check.
+            sent = []
+            client = live_run.Codex(sent.append, (text, None), dict(options, live_input=object()))
+            client.thread, client.turn = "one", "two"
+            return client.event(dict(id=9, method="item/tool/requestUserInput", params={
+                "threadId":"one", "turnId":"two", "questions":[{"question":self.proposal}]}))
         if options.get("workflow") == "plan":
             return self.proposal
         self.started.set()
@@ -46,7 +54,7 @@ class Workflow(unittest.TestCase):
             raise TimeoutError()
         if options.get("plan_from"):
             events.progress(options, {"type": "item.updated", "item": {"type": "todo_list", "items":
-                [dict(step, status="completed") for step in core._proposal(PLAN)]}})
+                [dict(text=step, status="completed") for step in PLAN.splitlines()]}})
         return "Verified on a copy."
 
     provider.live_input = True
@@ -62,10 +70,15 @@ class Workflow(unittest.TestCase):
         return self.chat.detail(cid)['messages'][-1]
 
     def test_plan_question_stays_open(self):
+        self.ask_user = True
         self.proposal = "Which file should I review?"
         draft = self.send(workflow="plan")
         answer = self.finish(draft["chat_id"])
         self.assertEqual(answer["status"], "waiting")
+        self.assertEqual(answer["reply"], self.proposal)
+        self.assertEqual(answer["run_info"]["reason"], "user_decision")
+        with self.assertRaises(core.Problem):
+            self.send(chat_id=draft["chat_id"],workflow="run",plan_from=draft["request_id"])
         self.assertFalse(answer.get("can_run_plan"))
         self.assertEqual(len(self.calls), 1)
 
@@ -84,7 +97,10 @@ class Workflow(unittest.TestCase):
             self.send(**run)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[-1][1], [(REQUEST, PLAN)])
-        self.assertTrue(self.calls[-1][-1]["persistent"])
+        self.assertNotIn("persistent",self.calls[-1][-1])
+        self.assertEqual(self.calls[-1][0],run["text"])
+        self.assertEqual(self.calls[-1][-1]["permission"], "bypass")
+        self.assertEqual(self.calls[-1][-1]["effort"], "max")
         self.assertEqual(self.chat.detail(cid)['effort'], "max")
         self.send(chat_id=cid, text="Quick question")
         self.assertNotIn("persistent", self.finish(cid))
@@ -106,18 +122,18 @@ class Workflow(unittest.TestCase):
         self.finish(cid)
         self.assertIsNone(self.images[-1])
 
-    def test_automatic_plan_steer_and_restart(self):
+    def test_direct_run_steer_and_restart(self):
         self.go.clear()
         req = self.send(workflow="run")
         cid, rid = req["chat_id"], req["request_id"]
         self.assertTrue(self.started.wait(4))
-        self.assertEqual(self.calls[0][-1]["permission"], "read-only")
-        self.assertNotIn("persistent",self.calls[0][-1])
-        self.assertEqual(self.calls[1][1][-1][1], PLAN)
-        opts = self.calls[1][-1]
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.calls[0][:2],(REQUEST,[]))
+        opts = self.calls[0][-1]
+        self.assertNotIn("persistent",opts)
         self.assertEqual(opts["permission"],"bypass")
-        self.assertEqual(len(events.read(rid)["plan"]), 3)
-        self.assertEqual(self.chat.detail(cid)["active_effort"], "persistent")
+        self.assertFalse(events.read(rid).get("plan"))
+        self.assertEqual(self.chat.detail(cid)["active_effort"], "max")
         self.send(chat_id=cid, text="Also keep contacts without an email address.")
         box = opts["live_input"]
         self.assertIn("email",box.take().text)
@@ -132,7 +148,7 @@ class Workflow(unittest.TestCase):
         self.chat = core.Chat(self.home / 'state', self.provider)
         restored=self.finish(cid)
         self.assertEqual(restored["plan"][0]["text"],"Add a test without an email address")
-        self.assertEqual(2,len(self.calls))
+        self.assertEqual(1,len(self.calls))
 
     def test_reject_stale_wrong_target_and_unknown_actions(self):
         first=self.send(workflow='plan')
@@ -153,8 +169,11 @@ class Workflow(unittest.TestCase):
     def test_no_execution_after_question_or_invalid_plan(self):
         for p in ["Which columns?", "No plan", "1. "+'x'*301, "1. Test\n\nUnrelated"]:
             self.proposal=p
-            result=self.finish(self.send(workflow="run")["chat_id"])
-            self.assertEqual(result["status"], "waiting" if p.endswith("?") else "error")
+            result=self.finish(self.send(workflow="plan")["chat_id"])
+            self.assertEqual((result["status"],result["reply"]), ("done",p))
+            self.assertFalse(self.started.is_set())
+            self.assertNotIn("live_input",self.calls[-1][-1])
+            self.assertNotIn("work_instructions",self.calls[-1][-1])
         self.assertEqual([o["permission"] for _,_,o in self.calls],["read-only"]*4)
 
     def test_claude_tasks_scope_and_fallback(self):
@@ -165,8 +184,10 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("persistent",opts)
         self.assertEqual(opts["permission"],"read-only")
         self.assertNotIn("persistent",repr(self.chat.detail(cid)))
-        self.assertIn("Run plan",opts["work_instructions"])
-        self.assertIn("link directly to each result", opts["work_instructions"])
+        self.assertNotIn("work_instructions",opts)
+        self.assertEqual(opts["workflow"],"run")
+        self.assertEqual(self.calls[0][:2],(REQUEST,[]))
+        self.assertEqual(len(self.calls),1)
         self.assertNotIn("Run plan",repr(self.chat.detail(cid)))
 
     def test_supplied_plan_and_undelivered_edits_never_replay(self):
@@ -177,6 +198,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(self.calls),1)
         change = dict(workflow="revise",chat_id=cid,provider="codex",plan_from=req["request_id"],
                       request_id=uuid.uuid4().hex,text="Add another test.")
+        # A supplied prompt alone is not a provider plan. Edits become valid only
+        # after an actual plan event on the live run.
+        with self.assertRaises(core.Problem):
+            self.chat.submit(change)
+        events.progress(self.calls[-1][-1], dict(type="item.updated",item=dict(type="todo_list",
+            items=[dict(text="Check the import", status="in_progress")])))
         self.assertEqual(self.chat.submit(change)["status"],"queued")
         self.assertEqual(self.chat.submit(change)["status"],"queued")
         box=self.calls[-1][-1]["live_input"]
@@ -189,36 +216,51 @@ class Workflow(unittest.TestCase):
             self.chat.submit(change | dict(request_id="late"))
 
     def test_text_progress_is_not_a_second_answer(self):
-        options = dict(request_id=uuid.uuid4().hex)
         answer = "- [x] An actual deliverable"
-        self.assertEqual(events.plan_reply(options, answer),answer)
         prefix = "- [>] Check\n- [ ] Confirm\n\n- [x] Check\n- [x] Confirm\n\n"
-        self.assertEqual(events.plan_reply(options, prefix+"Result"), "Result")
-        self.assertEqual([s["status"] for s in events.read(options["request_id"])["plan"]], ["completed"]*2)
-        self.assertEqual(events.plan_reply(options, "<work_plan>\n- [x] Check\n</work_plan>\n"+answer), answer)
+        for text in (answer, prefix+"Result", "<work_plan>\n- [x] Check\n</work_plan>\n"+answer):
+            self.proposal = text
+            cid = self.send(workflow="plan")["chat_id"]
+            result = self.finish(cid)
+            self.assertEqual(result["reply"], text)
+            self.assertEqual(len(self.chat.detail(cid)["messages"]), 1)
+            self.assertFalse(self.started.is_set())
+        self.assertEqual(len(self.calls), 3)
+        opts = dict(request_id=uuid.uuid4().hex)
+        events.progress(opts,dict(type="commentary",text="- [>] Check\n- [ ] Confirm",complete=True))
+        events.progress(opts,dict(type="commentary",text="- [x] Check\n- [x] Confirm",complete=True))
+        self.assertEqual([s["status"] for s in events.read(opts["request_id"])["plan"]], ["completed"]*2)
+
 
     def test_protocol(self):
         for name,host,model,mode in [('codex','pc',ASTRA,'run'),('codex','mac','gpt-6.2-sol','run'),
-                                      ('claude','mac',ASTRA,'run'),('codex','mac',ASTRA,'plan')]:
-            self.assertFalse(providers.persistent_run(name,dict(machine=host,model=model,workflow=mode)))
+                                      ('claude','mac','sonnet','run'),('codex','mac',ASTRA,'plan')]:
+            args,body=providers.provider_request(name,"Test",[],None,dict(
+                machine=host,model=model,workflow=mode,permission="read-only",effort="medium"))
+            self.assertNotIn("persistent",repr(args))
+            self.assertNotIn("work_instructions",repr(body))
+            if name=="codex":
+                self.assertEqual(args[args.index("--sandbox")+1],"read-only")
+                self.assertIn('model_reasoning_effort="medium"',args)
+                self.assertEqual(body,b"Test")
         opts=dict(model=ASTRA,effort="max",workspace=str(self.home),machine="mac",workflow="run",
                   permission="workspace-write",request_id="sample")
-        args,_=providers.provider_request("codex","Test",[],None,opts)
-        self.assertIn('model_reasoning_effort="persistent"',args)
+        args,body=providers.provider_request("codex","Test",[],None,opts)
+        self.assertIn('model_reasoning_effort="max"',args)
         self.assertIn("workspace-write",args)
+        self.assertEqual(body,b"Test")
         opts.update(permission="bypass",live_input=object())
         for selected in ("persistent", "medium", None):
             sent=[]
             run=live_run.Codex(sent.append,("Test",None),opts)
             run.event(dict(id=1,result={}))
-            self.assertEqual(sent[-1]["params"]["config"]["model_reasoning_effort"],"persistent")
-            response=dict(id=2,result=dict(thread={"id":"abc"},model=ASTRA,reasoningEffort=selected))
-            if selected=="persistent":
-                run.event(response)
-                self.assertEqual(sent[-1]["params"]["effort"], "persistent")
-            else:
-                with self.assertRaises(providers.ProviderError):run.event(response)
-                self.assertNotIn("turn/start",str(sent))
+            self.assertNotIn("persistent",repr(sent))
+            run.event(dict(id=2,result=dict(thread={"id":"abc"},model=ASTRA,reasoningEffort=selected)))
+            self.assertEqual(sent[-1]["method"],"turn/start")
+            self.assertEqual(sent[-1]["params"]["effort"], "max")
+            self.assertEqual(sent[-1]["params"]["input"], [{"type":"text","text":"Test"}])
+            self.assertEqual(sum(m.get("method")=="turn/start" for m in sent),1)
+
 
     def test_stop_and_recovery_with_public_checklist(self):
         self.go.clear()
@@ -235,7 +277,9 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result["plan"][1]["status"],"in_progress")
         self.send(chat_id=cid,text="Continue")
         self.finish(cid)
-        self.assertIn("Verify the export",self.calls[-1][1][0][1])
+        self.assertEqual(self.calls[-1][1], [])
+        self.assertEqual(result["plan"][1]["text"],"Verify the export")
+        self.assertNotIn("Never store me",repr(self.calls[-1][1]))
         self.assertNotIn("Never store me",str(list(self.chat.db.iterdump())))
 
 
@@ -256,7 +300,14 @@ class PlanUI(unittest.TestCase):
             browser.calls.append((text,history,options))
             if options.get('workflow')=='plan':return PLAN
             if options.get('workflow')=='run':
+                events.progress(options,dict(type="item.updated",item=dict(type="todo_list",
+                    items=[dict(text=line,status="pending") for line in PLAN.splitlines()])))
                 started.set()
+                if release.is_set():
+                    # Later mock runs also need to complete their own plan.
+                    plan = events.read(options["request_id"])["plan"]
+                    events.progress(options, dict(type="item.updated", item=dict(type="todo_list",
+                        items=[dict(step, status="completed") for step in plan])))
                 if not release.wait(25):raise TimeoutError()
             return "The import also passed for contacts without a phone number."
         provider.live_input=True
@@ -273,14 +324,32 @@ class PlanUI(unittest.TestCase):
                 expect(q("#permission")).to_have_value("read-only")
                 q("#permission").select_option("bypass")
                 expect(q("#permission")).to_have_value("bypass")
+                q("#model").select_option(ASTRA)
+                q("#effort").select_option("medium")
                 q("#message").fill(REQUEST)
-                expect(q("#plan-only")).to_be_visible()
-                expect(q("#plan-run")).to_be_enabled()
-                expect(q("#plan-run .plan-mode")).to_be_visible()
+                expect(q("#plan-actions, #plan-only, #plan-run")).to_have_count(0)
+                expect(q("#plan-commands")).to_be_hidden()
+                q("#message").fill("/")
+                q("#message").press("Escape")
+                expect(q("#plan-commands")).to_be_hidden()
+                q("#message").fill("/p")
+                expect(q("#command-plan")).to_be_visible()
+                expect(q("#command-run")).to_be_visible()
                 page.screenshot(path=directory/'composer.png')
-                q("#plan-only").click()
+                q("#command-plan").click()
+                expect(q("#message")).to_have_value("/plan ")
+                self.assertFalse(browser.calls)
+                q("#message").press("Enter")
+                expect(q("#notice")).to_contain_text("Add a task")
+                q("#message").fill("/plan "+REQUEST)
+                page.route("**/api/messages", lambda r:r.fulfill(status=400,json={"error":"Try again"}),times=1)
+                q("#send").click()
+                expect(q("#message")).to_have_value("/plan "+REQUEST)
+                expect(q("#notice")).to_contain_text("Try again")
+                self.assertFalse(browser.calls)
+                q("#message").press("Enter")
                 expect(q(".run-proposal")).to_be_enabled()
-                expect(q(".run-proposal .plan-mode")).to_be_visible()
+                expect(q(".run-proposal")).to_have_attribute("title", "Carry out this plan. Uses the selected model and permissions.")
                 page.screenshot(path=directory/'preview.png')
                 self.assertEqual(len(browser.calls),1)
                 self.assertEqual(browser.calls[0][2]["permission"],"read-only")
@@ -298,6 +367,10 @@ class PlanUI(unittest.TestCase):
                     dict(text="Also handle an empty email address",status="in_progress"),dict(text="Reload the whole file")])))
                 expect(q(".work-plan [data-step=in_progress]")).to_contain_text("email")
                 expect(q("#stop")).to_be_visible()
+                q("#message").fill("/plan Check again")
+                q("#send").click()
+                expect(q("#notice")).to_contain_text("idle Codex or Claude")
+                expect(q("#message")).to_have_value("/plan Check again")
                 expect(q(".plan-heading")).to_contain_text("Updated plan")
                 page.screenshot(path=directory/'running.png')
                 q("#message").fill("Draft in progress")
@@ -327,13 +400,18 @@ class PlanUI(unittest.TestCase):
                     ("Find the dropped rows","Handle an empty email address and phone number","Verify duplicates")])))
                 release.set()
                 expect(q("#stop")).to_be_hidden()
-                q("#message").fill("Repeat the test with duplicates.")
-                expect(q("#plan-run")).to_be_visible()
+                q("#message").fill("/")
+                q("#message").press("ArrowDown")
+                q("#message").press("Tab")
+                expect(q("#message")).to_have_value("/plan-run ")
+                q("#message").fill("/plan-run "+"Repeat the test with duplicates.")
                 browser.guard_view(page)
                 page.screenshot(path=directory/'narrow.png')
-                q("#plan-run").click()
+                q("#send").click()
                 expect(q("#thread .turn[data-status=done]")).to_have_count(4)
-                self.assertEqual(len(browser.calls),4)
+                self.assertEqual(len(browser.calls),3)
+                self.assertEqual(browser.calls[-1][0],"Plan & run\n\nRepeat the test with duplicates.")
+                self.assertEqual(browser.calls[-1][-1]["permission"],"bypass")
                 self.assertNotIn("plan_from",browser.calls[-1][-1])
                 q("#message").fill("Thanks")
                 q("#message").press("Enter")
@@ -344,8 +422,9 @@ class PlanUI(unittest.TestCase):
                     expect(q("#attachment .shot")).to_have_count(1)
                 for reload in (False,True):
                     q("#message").fill("Check the attached sample.")
+                    q("#message").fill("/plan "+q("#message").input_value())
                     attach()
-                    q("#plan-only").click()
+                    q("#send").click()
                     button=q(".turn:last-child .run-proposal")
                     expect(button).to_contain_text("Run plan with 1 image")
                     if reload:

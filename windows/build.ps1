@@ -43,12 +43,12 @@ foreach ($id in 'Core','WinForms') {
     Copy-Item -LiteralPath "$sdk\lib\net462\Microsoft.Web.WebView2.$id.dll" -Destination $bundle
 }
 $files = @('brand.png','brand@2x.png','favicon.ico','THIRD_PARTY_NOTICES.txt','index.html',
-           'controls.js','extras.js','starter.js','insights.js','overview.js','markdown.js','viewer.js','permission.js','queue.js','schedules.js',
+           'controls.js','extras.js','starter.js','accounts.js','accounts.py','account_keys.py','model_api.py','ollama_local.py','insights.js','overview.js','markdown.js','viewer.js','permission.js','queue.js','schedules.js',
            'outputs.py','output_formats.py','output_preview.py',
-           'core.py','completion.py','result_checks.py','run_history.py','run_record.py','providers.py','provider_setup.py','live_run.py','win_provider.py','pc.py','server_host.py','server_worker.py','machines.py','machine_local.py','machines.js',
+           'core.py','completion.py','result_checks.py','run_history.py','run_record.py','ecosystem.py','providers.py','provider_setup.py','live_run.py','win_provider.py','pc.py','server_host.py','server_worker.py','machines.py','machine_local.py','machines.js',
            'extensions.py','events.py','import_history.py','loops.py','schedules.py','sources.py','workspace.py')
 foreach ($name in $files) { Copy-Item -LiteralPath "$root\$name" -Destination $code }
-foreach ($name in '__init__.py','desktop.py','files.py','storage.py','update.py','usage.py') {
+foreach ($name in '__init__.py','desktop.py','documents.py','files.py','storage.py','update.py','usage.py') {
     Copy-Item -LiteralPath "$PSScriptRoot\$name" -Destination "$code\windows"
 }
 # Shared GitSource, loaded by windows\update.py from this exact file.

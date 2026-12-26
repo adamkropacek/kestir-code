@@ -109,10 +109,12 @@ class AutomaticNamingUI(unittest.TestCase):
             expect(q("#title")).to_have_text(name)
             expect(q("#chats .chat")).to_contain_text(name)
             q("#title").click()
+            q('#rename-title').click()
             q("#title-input").fill("Orion - filter review")
             q("#title-input").press("Enter")
             expect(q("#title")).to_have_text("Orion - filter review")
             q("#title").click()
+            q('#rename-title').click()
             if folder:=os.environ.get("KESTIR_ACTIONS_QA"):
                 page.evaluate("theme('dark')")
                 page.screenshot(path=Path(folder)/"auto-name.png", animations="disabled")

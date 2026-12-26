@@ -25,6 +25,12 @@ CLAUDE = [
 
 
 class Catalog(unittest.TestCase):
+    def test_full_context(self):
+        for maximum in (872000,1000000,200000):
+            row=dict(context_window=120000,max_context_window=maximum,effective_context_window_percent=95)
+            self.assertEqual(providers.model_details(row)["context"],maximum)
+        self.assertEqual(providers.model_details(dict(max_context_window=False,context_window=200000))["context"],200000)
+
     def test_tiers_and_cli_arguments(self):
         for row in ({"service_tiers":[{"id":"priority"}, {"id":"ultrafast"}, {"id":"unknown"}]},
                     {"additional_speed_tiers":["ultrafast","fast"]}):
@@ -40,7 +46,7 @@ class Catalog(unittest.TestCase):
         args, data = providers.provider_request("claude","Next",[("Q","A")],None,opts)
         self.assertEqual(args[args.index("--model")+1], opts["model"])
         self.assertEqual(args[args.index("--effort")+1], "max")
-        self.assertIn('"assistant": "A"', json.loads(data)["message"]["content"][0]["text"])
+        self.assertEqual(json.loads(data)["message"]["content"], [{"type":"text","text":"Next"}])
         for invalid in (dict(model="gpt-sol"),dict(model="--danger"),dict(speed="fast"),dict(effort="ultra")):
             with self.assertRaises(ValueError):
                 providers.provider_request("claude","hey",[],None,opts | invalid)
@@ -97,6 +103,38 @@ class SwitchUI(unittest.TestCase):
         browser.BrowserTest.setUp(self)
         self.enterContext(patch.object(providers, "codex_models", return_value=GPT))
         self.enterContext(patch.object(providers, "claude_models", return_value=CLAUDE))
+
+    def test_agent_defaults_and_manual_override(self):
+        def row(key):
+            return dict(id=key, name=key, efforts=["low","medium","high"])
+        models=[row("gpt-6.9-example"),row("gpt-6.10-example"),row("gpt-6.10-small")]
+        self.enterContext(patch.object(providers, "codex_models", return_value=models))
+        self.enterContext(patch.object(providers, "claude_models", return_value=list(reversed(CLAUDE))))
+        with self.site(self.playwright.chromium,1250,830) as (p,server):
+            q=p.locator
+            expect(q("#model")).to_have_value("")
+            expect(q("#effort")).to_have_value("default")
+            for key in ("model","effort"):
+                self.assertIn("Agent default", q("#"+key+" option").all_text_contents())
+            q("#provider").select_option("claude")
+            expect(q("#model")).to_have_value("")
+            expect(q("#effort")).to_have_value("default")
+            q("#message").fill("Check the selected model")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(1)
+            self.assertEqual((self.calls[-1][4]["model"],self.calls[-1][4]["effort"]),("","default"))
+            q("#provider").select_option("codex")
+            q("#model").select_option(models[0]["id"])
+            q("#effort").select_option("low")
+            q("#message").fill("Keep my selection")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(2)
+            self.assertEqual((self.calls[-1][4]["model"],self.calls[-1][4]["effort"]),(models[0]["id"],"low"))
+            cid=p.evaluate("kestir.active")
+            p.reload()
+            p.evaluate("id=>kestir.openChat(id)",cid)
+            expect(q("#model")).to_have_value(models[0]["id"])
+            expect(q("#effort")).to_have_value("low")
 
     def test_switch_existing_chat_and_restore(self):
         with self.site(self.playwright.webkit,1380,860) as (p,server):
@@ -179,7 +217,7 @@ class SwitchUI(unittest.TestCase):
             self.assertEqual([c[0] for c in self.calls],["codex","claude"])
             self.assertEqual(self.calls[-1][4]["model"],"claude-sonnet-5-5")
             self.assertEqual(self.calls[-1][4]["speed"],"standard")
-            self.assertEqual(self.calls[-1][2],[(browser.PROMPT,core.UNFINISHED)])
+            self.assertEqual(self.calls[-1][2],[(browser.PROMPT,"")])
             self.assertEqual(server.chat.list_chats()["chats"][0]["speed"],"ultrafast")
 
     def test_draft_and_narrow_composer(self):

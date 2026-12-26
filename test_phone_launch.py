@@ -44,6 +44,7 @@ class PhoneLaunch(unittest.TestCase):
             self.enterContext(patch.object(service, "pc_status", side_effect=lambda: service.pc_info))
             self.enterContext(patch.object(service, "server_status", side_effect=lambda: service.server_info))
             mac.on("dialog", lambda d: d.accept())
+            mac.locator('#session-options').click()
             mac.locator("#header-phone").click()
             mac.get_by_role("button", name="Start Remote Sessions").click()
             expect(mac.locator("#phone-code")).to_be_visible()
@@ -56,6 +57,41 @@ class PhoneLaunch(unittest.TestCase):
                 yield phone, service
             finally:
                 phone.context.close()
+
+    def test_context_after_phone_reload(self):
+        import events
+        original = self.provider
+        def provider(*args, **kwargs):
+            events.progress(kwargs['options'], dict(type='usage', usage=dict(input_tokens=152817),
+                total=dict(inputTokens=4861608,outputTokens=17000)))
+            return original(*args, **kwargs)
+        self.provider = provider
+        with self.paired() as (phone, service):
+            service.models[0]['context'] = 872000
+            phone.evaluate('kestir.loadModels()')
+            p = phone.locator
+            p('#model').select_option('mac-model')
+            p('#message').fill('Review the release')
+            p('#send').tap()
+            expect(p('.reply')).to_have_count(1)
+            expect(p('#context-usage')).to_have_text('18%')
+            options = self.calls[0][-1]
+            events.forget_chat(options['chat_id'], [options['request_id']])
+            phone.reload()
+            expect(p('#open-sidebar')).to_be_visible()
+            p('#open-sidebar').tap()
+            p(f'.chat[data-chat-id="{options["chat_id"]}"]').tap()
+            expect(p('#context-usage')).to_have_text('18%')
+            for width in (320,390):
+                phone.set_viewport_size(dict(width=width,height=740))
+                p('#context-usage').tap()
+                expect(p('#context-reading')).to_have_text('152,817 of 872,000 tokens used (18%). 719,183 tokens remaining.')
+                expect(p('#context-close')).to_be_in_viewport()
+                phone.screenshot(path=QA/f'context-{width}.png')
+                p('#context-close').tap()
+            p('#open-sidebar').tap()
+            p('#new-chat').tap()
+            expect(p('#context-usage')).to_have_text('-')
 
     def test_phone_shared_tree_and_refresh(self):
         with self.paired() as (phone, service):
@@ -84,6 +120,11 @@ class PhoneLaunch(unittest.TestCase):
                 phone.set_viewport_size(dict(width=width,height=1366 if width==1024 else 844))
                 expect(child).to_be_in_viewport()
                 self.assertTrue(child.evaluate('e=>e.scrollWidth<=e.clientWidth+1'))
+                close = p("#close-sidebar").bounding_box()
+                panel = p("#sidebar").bounding_box()
+                self.assertLessEqual(close["x"]+close["width"], panel["x"]+panel["width"]+1)
+                if width == 1024:
+                    self.assertGreaterEqual(panel["width"], 320)
                 phone.screenshot(path=QA/f'tree-{width}.png')
             phone.set_viewport_size(dict(width=390,height=844))
             expect(p('#sidebar')).to_be_hidden()
@@ -282,7 +323,7 @@ class PhoneLaunch(unittest.TestCase):
                 self.assertEqual(self.calls[-1][2], [])
                 cid = self.calls[-1][4]["chat_id"]
                 model = self.calls[-1][4]["model"]
-                self.assertEqual(model, {"mac":"mac", "pc":"windows", "server":"linux"}[host]+"-model")
+                self.assertEqual(model, "")  # Use this host’s native default.
                 p("#message").fill("Follow up")
                 p("#send").tap()
                 expect(p(".reply")).to_have_count(2)
@@ -291,6 +332,56 @@ class PhoneLaunch(unittest.TestCase):
                     self.assertEqual((options["machine"], options["workspace"], options["permission"],
                                       options["model"], options["chat_id"]), (host, path, mode, model, cid))
                 p("#quick-new").tap()
+
+    def test_collapsed_unread_stays_local_to_phone(self):
+        with self.paired() as (phone, service):
+            now = int(time.time() * 1000)
+            with service.lock, service.db as db:
+                db.executemany('''INSERT INTO chats(id,title,group_name,provider,updated_at,remote_enabled,
+                               sidebar_parent,parent_id,is_subsession,unread_request_id)
+                               VALUES (?,?,'Studio','codex',?,?,'',?,?,?)''',
+                               [('main','Release',now,1,None,0,'reply'),
+                                ('sub','Parallel',now,1,'main',1,'side'),
+                                ('private','Private',now,0,None,0,None),
+                                ('branch','Branch',now,1,'private',0,'fork')])
+                db.executemany('''INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply)
+                               VALUES (?,?,randomblob(32),'Check',0,?,'done','Complete')''',
+                               [('reply','main',now), ('side','sub',now), ('fork','branch',now)])
+            phone.evaluate('kestir.reload()')
+            rows = phone.evaluate("async()=> (await kestir.api('chats')).chats")
+            self.assertEqual(len(rows), 3)
+            for row in rows:
+                self.assertIs(row['unread'], True)
+                self.assertNotIn('unread_request_id', row)
+            stamp = f"3-{sum(row['updated_at'] for row in rows)}"
+            for suffix in ('', '-3'):
+                self.assertFalse(phone.evaluate("s=>kestir.api('changes/'+s)", stamp+suffix)['changed'])
+            p = phone.locator
+            p('#open-sidebar').tap()
+            folder = p('[data-group="Studio"] .group')
+            folder.tap()
+            expect(p('#chats .chat')).to_have_count(1)
+            expect(p('#conversation-heading ~ .tree-row .chat')).to_have_count(0)
+            main = p('[data-chat-id=main][data-unread]')
+            expect(main.locator('.session-dot[data-state=done]')).to_be_visible()
+            main.tap()
+            expect(p('#thread .reply')).to_contain_text('Complete')
+            p('#open-sidebar').tap()
+            phone.evaluate('kestir.reload()')
+            expect(p('#chats .chat')).to_have_count(0)
+            self.assertEqual(service.detail('main')['unread_request_id'], 'reply')
+            with phone.expect_response('**/api/changes/*') as response:
+                phone.evaluate('checkList()')
+            self.assertTrue(response.value.url.endswith('/'+stamp+'-3'))
+            self.assertFalse(response.value.json()['changed'])
+            with service.lock, service.db as db:
+                db.execute("UPDATE chats SET updated_at=updated_at+1,unread_request_id='fresh' WHERE id='main'")
+                db.execute('''INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply)
+                              VALUES ('fresh','main',randomblob(32),'Check',0,?,'done','Another answer')''', (now+1,))
+            expect(main).to_be_visible()
+            service.mark_read({'chat_id':'main', 'request_id':'fresh'})
+            expect(p('#chats .chat')).to_have_count(0)
+            expect(folder).to_have_attribute('aria-expanded', 'false')
 
     def test_phone_folder_alignment_and_nested_running_chat(self):
         with self.paired() as (phone, service):
@@ -341,6 +432,9 @@ class PhoneLaunch(unittest.TestCase):
             expect(root).to_have_count(0)
             expect(child.locator("time[data-since]")).to_be_visible()
             expect(child).to_have_count(1)
+            expect(p('[data-group="Studio"] + .tree-row .chat')).to_have_attribute("data-chat-id", "child")
+            expect(p("#conversation-heading ~ .tree-row .chat")).to_have_count(0)
+            p("#sidebar").screenshot(path=QA / "running-folder.png", animations="disabled")
             p("#toggle-search").tap()
             p("#search").fill("Documentation")
             expect(p("#chats .chat")).to_have_count(1)
@@ -353,8 +447,12 @@ class PhoneLaunch(unittest.TestCase):
                 db.execute("UPDATE chats SET updated_at=updated_at+1 WHERE id='child'")
             phone.evaluate("kestir.reload()")
             expect(child).to_have_count(0)
+            expect(studio).to_have_attribute("aria-expanded", "false")
+            expect(p("#conversation-heading ~ .tree-row .chat")).to_have_count(0)
             studio.tap()
             expect(child).to_have_count(1)
+            expect(p('[data-group="Studio"] + .tree-row .chat')).to_have_attribute("data-chat-id", "root")
+            expect(p("#conversation-heading ~ .tree-row .chat")).to_have_count(0)
             p(".tree-row:has([data-chat-id=root]) .toggle").tap()
             expect(child).to_have_count(0)
             p(".tree-row:has([data-chat-id=root]) .toggle").tap()
@@ -420,6 +518,7 @@ class PhoneLaunch(unittest.TestCase):
             service.pc_info["models"] = online("Windows", [])["models"] + service.models
             p = phone.locator
             p("#message").fill("Review the project")
+            p("#model").select_option("mac-model")
             p("#effort").select_option("high")
             p("#phone-destination").tap()
             p('#phone-computers [data-machine=pc]').tap()

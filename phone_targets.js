@@ -181,7 +181,7 @@ window.phoneLaunch = (() => {
       ((!old.model && old.machine===selected.machine) || catalog(selected.machine,engine).some(m=>m.id===old.model));
     draft.destination={machine:selected.machine,id:folder.id,name:folder.name,permission:access.value};
     changeSettings({machine:selected.machine,permission:access.value,provider:engine,
-      ...(!same && {model:'',speed:'standard',effort:'medium'})});
+      ...(!same && {model:'',speed:'standard',effort:'default'})});
     dialog.close();
   }
   async function loadPicker(){
@@ -227,8 +227,19 @@ window.phoneLaunch = (() => {
     },
     sync(d,known,settings){
       bar.hidden=!!active;
-      for(const option of provider.options) option.disabled=false;
       if(active){
+        if(known?.phone_grant){
+          const remote=remotes.get(settings.machine);
+          for(const option of provider.options){
+            const disabled=!known.phone_providers?.includes(option.value) ||
+              (!!remote && (!remote.info?.online || !remote.info.providers.includes(option.value))) ||
+              !catalog(settings.machine,option.value).length;
+            if(option.disabled!==disabled) option.disabled=disabled;
+          }
+          if(!Array.from(provider.options).some(o=>!o.disabled && o.value!==settings.provider)) provider.disabled=true;
+        } else {
+          for(const option of provider.options) if(option.disabled) option.disabled=false;
+        }
         if(known?.phone_folder && (!known.active_machine || known.active_machine===known.machine)){
           const label=el('header-machine');
           label.textContent=[hostNames[known.machine],known.phone_folder,known.phone_locked?'View only':modes[known.permission]].join(' · ');

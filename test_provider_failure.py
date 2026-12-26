@@ -7,7 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import core
 import providers
@@ -29,10 +29,17 @@ class LocalRunTest(unittest.TestCase):
             self.spawn = self.enterContext(patch.object(providers.subprocess, "Popen"))
             self.kill = self.enterContext(patch.object(providers.os, "killpg"))
         self.proc = self.spawn.return_value.__enter__.return_value
+        if not providers.WINDOWS:
+            self.proc.pid = 900001
+            def signal_group(pid, sig):
+                if sig == 0:
+                    raise ProcessLookupError
+            self.kill.side_effect = signal_group
         self.proc.stdin, self.proc.stdout = io.BytesIO(), io.BytesIO(ANSWER)
         self.proc.wait.return_value = self.proc.poll.return_value = 0
         self.clock = self.enterContext(patch.object(providers, "time")).monotonic
         self.clock.return_value = 0
+        self.enterContext(patch("provider_setup.subscription_login", return_value=True))
         self.chat = core.Chat(root / "state", core.native_provider)
         self.addCleanup(self.chat.close)
         self.request = dict(request_id="test", text="test", provider="codex")
@@ -80,7 +87,8 @@ class LocalRunTest(unittest.TestCase):
         if providers.WINDOWS:
             self.proc.terminate_tree.assert_called_once()
         else:
-            self.kill.assert_called_once_with(self.proc.pid, signal.SIGTERM)
+            self.assertEqual(self.kill.call_args_list, [call(self.proc.pid, signal.SIGTERM),
+                                                       call(self.proc.pid, 0)])
 
     def test_no_total_limit_while_output_continues(self):
         # Regression: a run with steady output must survive well past the former 2 h cap.

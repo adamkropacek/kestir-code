@@ -26,15 +26,22 @@ def _links(reply):
             continue
         if raw.startswith(("    ", "\t")) or len(raw) > 4096:
             continue
-        if line.startswith((">", "„", "“", '"', "'")) or _EXAMPLE.search(line):
+        if line.startswith((">", "„", "“", '"', "'")):
+            continue
+        # A domain or folder called "example" is not a prose instruction to
+        # ignore another file. Keep the conservative rule for port probes.
+        target_example = _EXAMPLE.search(line)
+        if target_example and _EXAMPLE.search(_LINK.sub(lambda m: m[1], line)):
             continue
         line = re.sub(r'`[^`]*`|„[^“”]*[“”]|“[^”]*”|"[^"]*"', " ", line)
         if "`" in line:
             continue
-        if _LOCAL.fullmatch(line):
+        if not target_example and _LOCAL.fullmatch(line):
             yield line
         for match in _LINK.finditer(line):
-            yield match[2] or match[3]
+            target = match[2] or match[3]
+            if not target_example or target.startswith("/"):
+                yield target
 
 
 def _path(target, roots):

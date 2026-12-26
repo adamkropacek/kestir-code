@@ -23,7 +23,7 @@ The approved phone can control shared chats with their current permissions. **By
 
 ## Start a chat on another computer
 
-The computer picker is available in [builds from the latest source](DEVELOPMENT.md) with **Remote Sessions**. The 1.0.30 ZIP starts new phone chats in the default Mac folder.
+Use the computer picker in **Remote Sessions** to choose where a new phone chat runs.
 
 1. Tap **+** or **New chat**. The row above the message shows the computer, folder and permission. You can send immediately to the default Mac workspace in **Read-only**.
 2. Tap that row to choose a different computer. **PC** and **Server** appear after you [connect them on the Mac](REMOTES.md). Pick a folder under **Environment**. To add a Mac project, choose it on the desktop first. Remote choices include folders the computer suggests and folders from shared chats.
@@ -39,6 +39,8 @@ On an approved Remote Sessions phone, **Mac accounts** in the sidebar and **Sett
 Open **Settings** to change the text size or dark mode. On short screens the archive button appears beside **Settings**.
 
 To continue a shared chat, open it in the sidebar. Follow its progress, send a follow-up, cancel a queued message or tap **Stop**. The chat keeps its saved computer, folder and permissions. If someone changes these on the Mac, reload the chat before sending.
+
+In an open chat, tap **Codex** or **Claude** below the draft, then tap the model name. You can switch while a reply is running. Your choice applies to the next message and stays with the draft when you leave and return. Only providers already allowed for the same computer, folder and permission are available. The selected provider receives your message, recent history and attachments.
 
 ## Connect over a private network
 

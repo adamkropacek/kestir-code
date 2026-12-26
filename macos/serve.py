@@ -74,24 +74,39 @@ def view(chat, command):
     target = command["view"]
     if not isinstance(target, str) or not 0 < len(target) <= 4096 or any(ord(char) < 32 for char in target):
         return None
-    path = Path(target).expanduser()
-    if not path.is_absolute():
-        path = Path(chat.workspace(command["workspace_id"], views=True)["path"]) / path
-    if not path.exists():  # Agents often add a line number, as in core.py:42.
-        path = Path(re.sub(r"(?::\d+){1,2}$", "", str(path)))
+    def local(value):
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            return path
+        return Path(chat.workspace(command["workspace_id"], views=True)["path"]) / path
+    # A literal filename wins, including names with '#'. Never resolve a
+    # fragment as a path or put it in a Finder / document request.
+    fragment = ""
+    section = re.match(r"^(.+?\.html?)#(.*)$", target, re.I)
+    if section and ("/" in section[2] or not os.path.lexists(local(target))):
+        path, fragment = local(section[1]), section[2]
+    else:
+        path = local(target)
+        if re.search(r":\d+$", target) and not path.exists():
+            path = Path(re.sub(r"(?::\d+){1,2}$", "", str(path)))
     item = chat.view(path)
-    if command.get("action") == "reveal":
+    action = command.get("action")
+    if action == "reveal":
         if Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]:
             return None
         return document(chat, {"workspace_id": item["workspace_id"], "path": item["path"] or ".", "action": "reveal"})
-    # A symlink or a file with another suffix must not silently launch an HTML target.
-    if (path.suffix.lower() not in PAGES or not item["path"]
-            or Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]):
+    # Neither a symlink nor a renamed target may silently launch a document.
+    if not item["path"] or Path(os.path.abspath(path)) != Path(item["root"]) / item["path"]:
         return item
-    checked = document(chat, {"workspace_id": item["workspace_id"], "path": item["path"]}, PAGES)
+    if fragment:
+        item["fragment"] = fragment
+    page = path.suffix.lower() in PAGES
+    if action == "preview" or (not page and action != "native"):
+        return item
+    checked = document(chat, {"workspace_id": item["workspace_id"], "path": item["path"]}, PAGES if page else DOCUMENTS)
     if not checked or (checked["root"], checked["path"]) != (item["root"], item["path"]):
         return item
-    return {**item, "page": "1", "dev": checked["dev"], "inode": checked["inode"]}
+    return {**item, ("page" if page else "native"): "1", "dev": checked["dev"], "inode": checked["inode"]}
 
 
 def handle_selection(chat, command):
@@ -104,7 +119,7 @@ def handle_selection(chat, command):
                 record = chat.register_workspace(path)
                 result = {key: record[key] for key in ("id", "path", "name")}
         elif isinstance(selection, dict) and (set(selection) == {"workspace_id", "view"} or
-                (set(selection) == {"workspace_id", "view", "action"} and selection["action"] == "reveal")):
+                (set(selection) == {"workspace_id", "view", "action"} and selection["action"] in ("reveal", "preview", "native"))):
             action = "view"
             result = view(chat, selection)
         elif isinstance(selection, dict) and set(selection) - {"action"} == {"workspace_id", "path"}:
@@ -113,6 +128,20 @@ def handle_selection(chat, command):
     except Exception:
         pass  # The app can retry. Never log selected paths or database diagnostics.
     print(action, json.dumps(result), flush=True)
+
+
+def record_ready():
+    manifest = RESOURCES / "source.json"
+    if RESOURCES.name != "Resources" or not manifest.is_file():
+        return
+    fingerprint = json.loads(manifest.read_text()).get("hash")
+    if not fingerprint:
+        return
+    # No capability, address, chat identifier or user data in this receipt.
+    temp = core.STATE / (".ready-" + secrets.token_hex(12))
+    with temp.open("x") as out:
+        json.dump(dict(hash=fingerprint, pid=os.getpid(), parent=os.getppid()), out)
+    os.replace(temp, core.STATE / "service-ready.json")
 
 
 def run():
@@ -134,19 +163,26 @@ def run():
             # Port and capability only cross a private pipe, never the URL or argv.
             print(f"ready {server.server_port} {capability}", flush=True)
             from update import Updates
-            updates = Updates(RESOURCES, server.chat.busy)
+            updates = Updates(RESOURCES)
+            record_ready()
             updating = False
             for command in sys.stdin:
-                if command == "prepare-update\n":
+                if command == "check-update\n":
+                    print("update preview " + updates.preview(), flush=True)
+                    continue
+                if command == "prepare-update\n" or re.fullmatch(r"prepare-update (?:git [a-f0-9]{40}|(?:git )?[a-f0-9]{64})\n", command):
+                    updates.expected_git = command.startswith("prepare-update git ")
+                    updates.expected = command.strip().rpartition(" ")[2] if " " in command else None
                     updates.requested.set()
                     continue
-                if command == "apply-update\n":
-                    with server.chat.lock:
-                        if server.chat.busy():
-                            print("update busy", flush=True)
-                            continue
-                        # Close admission before another phone or scheduled request can enter.
-                        server.chat.interrupt()
+                if command == "restart-after-update\n":
+                    if not updates.can_apply():
+                        print("update failed", flush=True)
+                        updates.retry_if_exited()
+                        continue
+                    # Only the native sheet authorizes interruption. interrupt() atomically
+                    # closes admission and records work that must not be sent twice.
+                    server.chat.interrupt(updating=True)
                     updating = True
                     break
                 if command == "quit\n":
@@ -162,8 +198,9 @@ def run():
             if extensions is not None:
                 schedules.stop(server)
                 extensions.stop(server)
-        if updating:
-            updates.commit()
+    # Release the database and stop workers before handing off to the installer.
+    if updating:
+        updates.commit()
 
 
 if __name__ == "__main__":

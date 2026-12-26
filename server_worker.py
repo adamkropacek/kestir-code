@@ -2,6 +2,8 @@
 
 import base64
 from contextlib import suppress
+from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,55 @@ BIN_DIRS = (HOME / ".local/bin", Path("/usr/local/bin"), Path("/usr/bin"))
 DEFAULT = HOME / ".local/share/kestir-core/workspace"
 # Reserved worker exits, independent of provider exit codes.
 INVALID_FOLDER, MISSING, TIMEOUT, FAILED, UNSUPPORTED = 41, 42, 43, 44, 45
+INVALID_HISTORY = 46
+
+
+def valid_session(name, sid):
+    return (name in TOOLS and isinstance(sid, str)
+            and bool(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", sid))
+            and sid[14] == ("7" if name == "codex" else "4"))
+
+
+def session_digest(name, sid, cwd):
+    """Only the fingerprint of one verified native transcript may leave this host."""
+    if not valid_session(name, sid) or not folder(cwd):
+        return None
+    try:
+        if name == "codex":
+            stamp = datetime.fromtimestamp(int(sid.replace("-", "")[:12], 16) / 1000)
+            directory = HOME / ".codex/sessions" / stamp.strftime("%Y/%m/%d")
+            path, = directory.glob("rollout-*-" + sid + ".jsonl")
+        else:
+            project = re.sub(r"[^a-zA-Z0-9]", "-", cwd)
+            path = HOME / ".claude/projects" / project / (sid + ".jsonl")
+        if path.resolve(strict=True) != path or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if stat.st_uid != os.getuid() or stat.st_size > 128 * 1024 * 1024:
+                return None
+            digest = hashlib.sha256()
+            valid = False
+            for index, line in enumerate(stream):
+                if not line.endswith(b"\n"):
+                    return None
+                digest.update(line)
+                if name == "codex":
+                    if not index:
+                        meta = json.loads(line)
+                        payload = meta["payload"]
+                        valid = (meta.get("type") == "session_meta" and payload.get("id") == sid
+                                 and payload.get("cwd") == cwd)
+                else:
+                    row = json.loads(line)
+                    if row.get("type") in ("user", "assistant") and not row.get("isSidechain"):
+                        valid = (row["type"] == "assistant" and row.get("sessionId") == sid
+                                 and row.get("cwd") == cwd)
+            after = os.fstat(stream.fileno())
+        if valid and (stat.st_size, stat.st_mtime_ns) == (after.st_size, after.st_mtime_ns):
+            return digest.hexdigest()
+    except (OSError, ValueError, RuntimeError, OverflowError, TypeError, KeyError, AttributeError):
+        return None
 
 
 def valid_path(value):
@@ -57,6 +108,7 @@ def status():
                     levels = [v.get("effort") for v in row.get("supported_reasoning_levels", [])]
                     tiers = [tier.get("id") for tier in row.get("service_tiers") or [] if isinstance(tier, dict)]
                     models.append(dict(id=row.get("slug"), name=row.get("display_name"), efforts=levels,
+                                       max_context_window=row.get("max_context_window"), context_window=row.get("context_window"),
                                        additional_speed_tiers=tiers or row.get("additional_speed_tiers", [])))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
@@ -174,6 +226,10 @@ def run(request):
         workspace(request["workspace"])
     except OSError:
         return INVALID_FOLDER
+    if "resume" in request:
+        actual = session_digest(name, request["resume"], str(Path.cwd()))
+        if not actual or actual != request.get("expected"):
+            return INVALID_HISTORY
     import pwd
     account = pwd.getpwuid(os.geteuid()).pw_name
     args = [exe, *request["args"]]
@@ -231,6 +287,10 @@ def main():
         print(json.dumps(metrics()))
     elif request["action"] == "folder":
         print(json.dumps(folder(request["path"])))
+    elif request["action"] == "digest":
+        cwd = request["workspace"]
+        print(json.dumps(session_digest(request["provider"], request["sid"],
+                                        str(DEFAULT) if cwd == "default" else cwd)))
     elif request["action"] == "run":
         return run(request)
     else:

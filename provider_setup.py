@@ -26,6 +26,9 @@ class SetupError(RuntimeError):
     """Only fixed, user-facing messages cross the HTTP boundary."""
 
 
+CHECK_UNAVAILABLE = "Could not verify this account. Open Accounts, choose Check for the same profile and try again."
+
+
 # SHA-256 from the publisher's release assets and Claude Code's versioned manifest.json.
 # Keep the entire Codex distribution together, including the Windows sandbox helpers.
 _CODEX = "https://github.com/openai/codex/releases/download/rust-v0.179.0/codex-package-"
@@ -60,12 +63,22 @@ def _package(name):
     return _PACKAGES.get((sys.platform, platform.machine().lower()), {}).get(name)
 
 
-def _state(name):
+def _profile_env(name, command, account_env):
+    env = providers.cli_environment(name, command)
+    if account_env:
+        key = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR"}[name]
+        if set(account_env) != {key} or not Path(account_env[key]).is_absolute():
+            raise SetupError("Invalid sign-in profile.")
+        env[key] = account_env[key]
+    return env
+
+
+def _state(name, *, account_env=None, details=None):
     try:
         command = providers.cli_command(name)
         if not command:
             return "missing"
-        env = providers.cli_environment(name, command)
+        env = _profile_env(name, command, account_env)
         env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
         result = subprocess.run(
             command + _STATUS[name], env=env, cwd=Path.home(), stdin=subprocess.DEVNULL,
@@ -73,6 +86,8 @@ def _state(name):
             timeout=4, creationflags=subprocess.CREATE_NO_WINDOW if providers.WINDOWS else 0)
         if name == "codex":
             if result.returncode == 0:
+                if details is not None:
+                    details["subscription"] = b"Logged in using ChatGPT" in result.stdout.splitlines()
                 return "ready"
             if result.returncode == 1 and b"Not logged in" in result.stdout.splitlines():
                 return "signed_out"
@@ -80,6 +95,8 @@ def _state(name):
             data = json.loads(result.stdout)
             if isinstance(data, dict):
                 if result.returncode == 0 and data.get("loggedIn") is True:
+                    if details is not None:
+                        details["subscription"] = data.get("authMethod")=="claude.ai" and data.get("subscriptionType") not in ("free","none")
                     return "ready"
                 if result.returncode == 1 and data.get("loggedIn") is False:
                     return "signed_out"
@@ -93,6 +110,140 @@ def status():
     with _STATUS_LOCK, ThreadPoolExecutor(max_workers=2) as pool:
         return {name: {"state": state, "can_install": state == "missing" and bool(_package(name))}
                 for name, state in zip(_STATUS, pool.map(_state, _STATUS))}
+
+
+def subscription_login(name, profile):
+    """Return False only for a confirmed sign-out. Other failures have distinct safe messages."""
+    details = {}
+    state = _state(name, account_env=profile, details=details)
+    if state == "ready" and details.get("subscription"):
+        return True
+    # A CLI status line can change language or time out. Ask the same profile
+    # for its structured account type, without sending the message or using an API key.
+    if state not in ("missing", "signed_out"):
+        try:
+            state = account_probe(name, profile, identity_only=True).get("state")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+            state = "unknown"
+    if state == "local":
+        return True
+    if state == "signed_out":
+        return False
+    if state == "missing":
+        raise SetupError("The provider CLI is missing. Check its installation in Accounts.")
+    if state == "api":
+        raise SetupError("This profile uses API credentials. Choose a subscription profile in Accounts.")
+    if state == "inactive":
+        raise SetupError("This plan does not include access. Choose an active subscription in Accounts.")
+    raise SetupError(CHECK_UNAVAILABLE)
+
+
+def account_probe(name, profile, catalog=False, *, identity_only=False):
+    """Read CLI metadata only. Never return raw provider responses."""
+    import hashlib
+    command = providers.cli_command(name)
+    if not command:
+        return dict(state="missing")
+    env = _profile_env(name, command, profile)
+    env.update(DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+    opts = dict(env=env, cwd=Path.home(), stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if providers.WINDOWS else 0)
+    def identity(email, organization=None):
+        # An organization or a subscription alone cannot identify a user.
+        if not isinstance(email, str) or not email.strip():
+            return None
+        if organization is not None and not isinstance(organization, str):
+            return None
+        value = [email, organization] if name == "claude" else email
+        return hashlib.sha256(str(value).encode()).hexdigest()
+
+    if name == "claude":
+        response = subprocess.run(command + ["auth", "status", "--json"], **opts,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=6)
+        data = json.loads(response.stdout)
+        if data.get("loggedIn") is False:
+            return dict(state="signed_out")
+        if response.returncode or data.get("loggedIn") is not True:
+            raise ValueError()
+        if data.get("authMethod") != "claude.ai":
+            return dict(state="api" if data.get("authMethod") in ("api_key", "apiKey", "console") else "unknown")
+        plan = data.get("subscriptionType")
+        return dict(state="local" if plan not in ("free", "none") else "inactive",
+                    plan=plan if providers.valid_model_id(plan) else None,
+                    identity=identity(data.get("email"), data.get("orgId")))
+    with subprocess.Popen(command + ["app-server"], **opts, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        timer = threading.Timer(14, proc.kill)
+        timer.start()
+        def rpc(n, method, params):
+            proc.stdin.write(json.dumps(dict(id=n, method=method, params=params)).encode()+b"\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                msg = json.loads(line)
+                if msg.get("id") == n:
+                    return msg["result"]
+            raise ValueError()
+        try:
+            rpc(0, "initialize", {"clientInfo":{"name":"kestir","version":"1"}})
+            account = rpc(1, "account/read", {"refreshToken": False})["account"]
+            if account is None:
+                return dict(state="signed_out")
+            if account.get("type") != "chatgpt":
+                return dict(state="api" if account.get("type") in ("apiKey", "api_key") else "unknown")
+            info = dict(state="local", identity=identity(account.get("email")))
+            if identity_only:
+                return info
+            try:
+                usage = rpc(2, "account/rateLimits/read", {})
+                base = usage.get("rateLimits") or {}
+                plan = base.get("planType") or account.get("planType")
+                windows = {}
+                buckets = dict(usage.get("rateLimitsByLimitId") or {})
+                if base:
+                    buckets.setdefault(base.get("limitId") or "codex", base)
+                for key, bucket in buckets.items():
+                    if not providers.valid_model_id(key):
+                        continue
+                    for field, period in (("primary","session"),("secondary","weekly")):
+                        item = bucket.get(field)
+                        if not isinstance(item, dict):
+                            continue
+                        minutes = item.get("windowDurationMins")
+                        label = {300:"session",10080:"weekly"}.get(minutes, period if minutes is None else str(minutes)+"min")
+                        dest = label if key=="codex" and label in ("session","weekly") else "limit:"+key+"-"+label
+                        providers._window(windows, dest, item)
+                if buckets:
+                    info.update(state="live", plan=plan if providers.valid_model_id(plan) else None, windows=windows)
+            except (KeyError, ValueError, OSError, TypeError, AttributeError):
+                pass
+            if catalog:
+                try:
+                    models, cursor = [], None
+                    for n in range(3, 23):
+                        page = rpc(n, "model/list", {"cursor":cursor})
+                        for item in page["data"]:
+                            slug = item.get("model")
+                            if item.get("hidden") or not providers.valid_model_id(slug):
+                                continue
+                            levels = [v["reasoningEffort"] for v in item.get("supportedReasoningEfforts",[])]
+                            models.append(dict(id=slug,name=str(item.get("displayName") or slug)[:80],
+                                efforts=[v for v in providers.CODEX_EFFORTS if v in levels],
+                                **providers.speed_options({"service_tiers":item.get("serviceTiers"),
+                                    "additional_speed_tiers":item.get("additionalSpeedTiers")})))
+                        cursor = page.get("nextCursor")
+                        if not cursor:
+                            info["models"] = models
+                            break
+                except (KeyError, ValueError, OSError, TypeError, AttributeError):
+                    pass
+            return info
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 def _download(url, digest, path):
@@ -162,11 +313,11 @@ def _install(name):
         staging.rename(target)
 
 
-def _login(name):
+def _login(name, *, account_env=None):
     command = providers.cli_command(name)
     if not command:
         raise SetupError("Install the provider before signing in.")
-    env = providers.cli_environment(name, command)
+    env = _profile_env(name, command, account_env)
     args = command + _LOGIN[name]
     if providers.WINDOWS:
         process = subprocess.Popen(args, cwd=Path.home(), env=env, creationflags=subprocess.CREATE_NEW_CONSOLE)
@@ -191,12 +342,12 @@ def _login(name):
         raise SetupError("Open your terminal to sign in on this computer.")
 
 
-def perform(name, action):
+def perform(name, action, *, account_env=None):
     if name not in ("codex", "claude") or action not in ("login", "install"):
         raise SetupError("Invalid provider setup request.")
     try:
         if action == "login":
-            _login(name)
+            _login(name, account_env=account_env)
             return
         if not _INSTALL_LOCK.acquire(blocking=False):
             raise SetupError("Another provider installation is in progress.")

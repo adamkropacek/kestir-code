@@ -12,7 +12,7 @@ _OPENING = re.compile(
     r"(?:i think )?there(?:'s| is) (?:a |an )?(?:problem|bug|issue)|"
     r"ahoj|prosim(?: te)?|prosimte|hele|dobre|mohl bys(?: mi)?|muzes(?: mi)?|"
     r"chtel bych(?:,? aby(?:s|chom)?)?|chci,? aby(?:s|chom)?|"
-    r"(?:ted(?:ka)? )?pojdme(?: se)?(?: podivat na| bavit o)?|potreboval bych(?:,? abys)?|"
+    r"(?:ted(?:ka)? )?pojdme(?: se)?(?: podivat na| bavit o)?|potreboval bych(?: od tebe)?(?:,? abys)?|"
     r"dobry den|cau|zdravim|tak(?:ze)?|ted(?:ka)?|prosim vas|mohl by ses|"
     r"mrkni se na|podivej se na|koukni se na"
     r")(?:[\s,.!?:-]+|$)")
@@ -27,7 +27,7 @@ _VAGUE = re.compile(
     r"(?: (?:this|that|it|here|these|this out))?|(?:here(?:'s| is) )?(?:this|it|the file|the screenshot)|"
     r"(?:image|screenshot|file)(?: attached| displayed)?|attachment|code|chat|"
     r"ano|jo|ne|diky(?: moc)?|dekuju|dekuji|pokracuj|zacni|hotovo|jasne|jsi (?:tu|tam)|jak se mas|slysis me|"
-    r"(?:mam |mam na tebe |mam pro tebe )?(?:jeden |jednu |mensi |rychly )?(?:dotaz|otazku|problem|ukol|prosbu)|"
+    r"(?:mam |mam na tebe |mam pro tebe )?(?:jeden |jednu |mensi |takovy |takovou |rychly )?(?:dotaz|otazku|problem|ukol|prosbu)|"
     r"(?:(?:potrebuji|potrebuju|chci)(?: te)? )?(?:s necim |neco )?(?:pomoc(?:t|i)?|poradit|vyresit|probrat)"
     r"(?: s (?:jednou veci|necim|timhle|tim))?|"
     r"(?:mrkni|podivej|koukni|prover|vyres|zkontroluj|oprav|udelej|precti)(?: se)?(?: mi)?(?: prosim)?"
@@ -66,7 +66,7 @@ _TASK = re.compile(
     r"show me|help me(?: with)?|i need|i want|please|set up|enable|launch|configure|design|plan|run|handle|"
     r"mi|prosim te|prosim|potrebuji|potrebuju|chci|ted|tedka|udelat|nastav|nastavit|spust|zapni|nachystej|vypracuj|"
     r"pripravit|zkontrolovat|vytvorit|udelej|vytvor|priprav|zkontroluj|prover|"
-    r"zjisti|proc|resime|resit|pomoz mi s|oprav|uprav|pridej|vyres|zpracuj|over|opravit|pridat|upravit)[ ,]+)+")
+    r"zjisti|zjistit|opravil|pripravil|vytvoril|proc|resime|resit|pomoz mi s|oprav|uprav|pridej|vyres|zpracuj|over|opravit|pridat|upravit)[ ,]+)+")
 _PREFIX = re.compile(
     r"(?:^|\s+)(?:(?:for|in|on|about|with|to|pro|ohledně|ohledne|u|ve?|k|na|do|s)\s+)?"
     r"(?:for|in|on|about|with|to|(?:the )?(?:project|client|brand|repo(?:sitory)?)|"
@@ -240,30 +240,30 @@ def _capital(text):
     return text if text[:1].islower() and any(c.isupper() for c in text.split(" ")[0]) else text[:1].upper() + text[1:]
 
 
-def _compose(sentence, name, topic):
+def _compose(sentence, name, topic, separator):
     topic = _short_topic(topic, 6 - len(name.split()))
     if not topic or _fold(topic) == _fold(name):
         return name
     # Keep a project with its document. For features, preserve the order of the request.
     key = _fold(topic)
     if key in {"research", "audit", "analysis"}:
-        return name + " " + topic
+        return name + separator + topic
     document = key in {"proposal", "contract", "invoice", "budget", "presentation",
                        "nabidka", "smlouva", "faktura", "rozpocet", "prezentace"}
     before, found, _ = _fold(sentence).partition(_fold(name))
     if not document and found and key in before:
-        return _capital(topic) + " " + name
-    return name + " " + _capital(topic)
+        return _capital(topic) + separator + name
+    return name + separator + _capital(topic)
 
 
-def _format(prompts, project, limit):
+def _format(prompts, project, limit, separator=" "):
     summary, result, _ = _request(prompts, project)
     heading = _LABEL.match(summary)
     # An explicit heading belongs to the user, including their separator and casing.
     explicit = heading and " - " in summary and not _TASK.match(_fold(heading[1]))
     if not explicit:
         if result:
-            summary = _compose(summary, *result)
+            summary = _compose(summary, *result, separator)
         elif len(summary.split()) > 4:
             summary = _capital(_short_topic(_topic(summary)) or summary)
         else:
@@ -282,87 +282,6 @@ def title_for(text, limit=48, *, project=None):
     return _format([text], project, max(16, int(limit)))
 
 
-def conversation_title(prompts, *, project=None):
+def conversation_title(prompts, *, project=None, separator=" "):
     """Name a conversation locally from the first concrete user request."""
-    return _format(prompts, project, 48)
-
-
-def request_title_hint(text):
-    # Avoid private text, tagged examples, and titles explicitly supplied in a prompt.
-    return (has_topic([text]) and not _LABEL.match(text.strip())
-            and "<chat-title" not in text.lower() and not _PRIVATE.search(text))
-
-
-class TitleHint:
-    """Optional one-line metadata in the existing run, never an extra model call."""
-    instructions = """
-Start your first public text block with one metadata line: <chat-title>Project Topic</chat-title>
-Replace Project Topic with a concise sidebar title in the user's language (2-6 words, up to 48 characters).
-Name the concrete task, keeping any project, product or acronym from the request. Omit filler and greetings.
-Use only the user's request, never contacts, personal details, secrets, paths, URLs or tool output.
-Continue with the normal response on the next line. Do not repeat the metadata. Skip it for exact-output requests.
-"""
-    prefix = "<chat-title>"
-    suffix = "</chat-title>"
-
-    def __init__(self, save):
-        self.save = save
-        self.pending = ""
-
-    def clean(self, text, *, partial=False):
-        if not isinstance(text, str):
-            return text
-        head = text.lstrip()
-        if partial and self.prefix.startswith(head):
-            return ""
-        if not head.startswith(self.prefix):
-            return text
-        value, closing, body = head[len(self.prefix):].partition(self.suffix)
-        if not closing:
-            return "" if partial and len(value) < 160 and "\n" not in value else text
-        if self.save:
-            save, self.save = self.save, None
-            name = unicodedata.normalize("NFC", value.strip())
-            if (len(name) <= 48 and 2 <= len(name.split()) <= 6 and not _PRIVATE.search(name)
-                    and re.fullmatch(r"[^\W_][\w &'’+()-]*", name) and not re.search(r"\d{5}|\w{21}", name)
-                    and _fold(name) not in {"project topic", "new chat", "new conversation"}):
-                # A naming failure must never turn a valid reply into a failed run.
-                try:
-                    save(name)
-                except Exception:
-                    pass
-        return body.lstrip("\r\n")
-
-    def _delta(self, chunk):
-        # Buffer just a possible prefix, including split opening/closing tags.
-        if self.pending is None:
-            return chunk
-        text = self.pending + chunk
-        clean = self.clean(text, partial=True)
-        self.pending = None if clean or self.suffix in text else text
-        return clean
-
-    def filter_event(self, event):
-        if event.get("parent_tool_use_id"):
-            return event
-        kind = event.get("type")
-        if kind == "commentary":
-            if event.get("complete"):
-                self.pending = ""
-                return dict(event, text=self.clean(event.get("text")))
-            if isinstance(event.get("text"), str):
-                return dict(event, text=self._delta(event["text"]))
-        elif kind == "reply":
-            return dict(event, text=self.clean(event.get("text"), partial=not event.get("complete")))
-        elif kind == "stream_event":
-            entry = event.get("event") or {}
-            delta = entry.get("delta") or {}
-            if entry.get("type") == "content_block_start":
-                self.pending = ""
-            if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
-                return dict(event, event=dict(entry, delta=dict(delta, text=self._delta(delta["text"]))))
-        elif kind == "item.completed":
-            item = event.get("item") or {}
-            if item.get("type") == "agent_message":
-                return dict(event, item=dict(item, text=self.clean(item.get("text"))))
-        return event
+    return _format(prompts, project, 48, separator)

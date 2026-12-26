@@ -38,28 +38,30 @@ class Screens(unittest.TestCase):
                 }""")
                 expect(q(".shot")).to_have_count(8)
                 q("#file").set_input_files(dict(name="extra.png", mimeType="image/png", buffer=DATA[1]))
-                expect(q("#notice")).to_contain_text("8 images")
+                expect(q(".shot")).to_have_count(9)
+                expect(q("#attachment-summary")).to_have_text("9 images")
+                expect(q("#notice")).to_be_hidden()
                 q(".shot button").nth(2).click()
                 expect(q(".shot img").nth(4)).to_have_attribute("alt", "5. second.png")
-                expect(q(".shot img").last).to_have_attribute("alt", "7. third.png")
+                expect(q(".shot img").last).to_have_attribute("alt", "8. extra.png")
                 q("#new-chat").click()
                 expect(q("#attachment")).to_be_hidden()
                 q(".draft-open").filter(has_text="Compare these screenshots").click()
-                expect(q(".shot")).to_have_count(7)
+                expect(q(".shot")).to_have_count(8)
                 p.route("**/api/messages",lambda route:route.fulfill(status=400,json={"error":"Try again"}),times=1)
                 q("#send").click()
                 expect(q("#notice")).to_contain_text("Try again")
-                expect(q(".shot")).to_have_count(7)
+                expect(q(".shot")).to_have_count(8)
                 q("#send").click()
-                expect(q(".user")).to_contain_text("7 PNGs attached")
+                expect(q(".user").locator(".sent-image img")).to_have_count(8)
                 expect(q("#attachment")).to_be_hidden()
-                self.assertEqual(self.calls[-1][3], DATA + (DATA[1],) + DATA * 2)
+                self.assertEqual(self.calls[-1][3], DATA + (DATA[1],) + DATA * 2 + (DATA[1],))
                 p.reload()
                 q(".chat").first.click()
-                expect(q(".user")).to_contain_text("7 PNGs attached")
+                expect(q(".user").locator(".sent-image img")).to_have_count(8)
                 self.guard_view(p)
 
-    def test_working_indicator_follows_mac_color_and_motion_preference(self):
+    def test_working_indicator_follows_theme_and_motion_preference(self):
         with self.site(self.playwright.webkit, 1150, 770) as (p, _):
             q = p.locator
             p.emulate_media(reduced_motion="no-preference")
@@ -70,11 +72,12 @@ class Screens(unittest.TestCase):
             for theme in ("dark", "light"):
                 p.evaluate("value => document.documentElement.dataset.theme = value", theme)
                 purple = q("#machine-trigger .choice-mark").evaluate("el => getComputedStyle(el).color")
+                self.assertEqual(purple, "rgb(189, 171, 210)" if theme == "dark" else "rgb(114, 89, 135)")
                 expect(state).to_have_css("color", purple)
                 self.assertEqual(state.evaluate("""el => {
                     const icon = getComputedStyle(el, '::before');
-                    return [icon.color, icon.animationIterationCount, icon.animationTimingFunction];
-                }"""), [purple, "infinite", "linear"])
+                    return [icon.color, icon.animationName, icon.animationIterationCount, icon.animationTimingFunction];
+                }"""), [purple, "working-orbit", "infinite", "linear"])
             p.emulate_media(reduced_motion="reduce")
             self.assertEqual(state.evaluate("el => getComputedStyle(el, '::before').animationName"), "none")
             expect(state).to_be_visible()
@@ -115,7 +118,12 @@ class Screens(unittest.TestCase):
             expect(q('.work-plan b')).to_have_count(0)
             expect(q('.work-plan li')).to_have_count(1)
             q('#stop').click()
-            expect(q('.work-plan')).to_have_count(0)
+            expect(q('.turn[data-status=stopped] .plan-view')).to_be_visible()
+            expect(q('.work-plan')).to_be_hidden()
+            expect(q('.run-info')).to_have_count(0)
+            q('.plan-view summary').click()
+            expect(q('.work-plan li')).to_have_text('Check <b>labels</b>')
+            self.assertEqual(q('.work-plan li').evaluate("el=>getComputedStyle(el,'::before').animationName"),'none')
 
     def test_mixed_selection_and_invalid_jpeg(self):
         with self.site(self.playwright.webkit, 1150, 770) as (p,server):
@@ -133,6 +141,76 @@ class Screens(unittest.TestCase):
             self.assertTrue(first.startswith(b'\x89PNG'))
             self.assertEqual(second,DATA[1])
 
+    def test_large_files_and_later_pastes_share_the_budget(self):
+        from test_multi_images import padded_png
+        import base64
+        import core
+        with self.site(self.playwright.chromium, 1240, 820) as (p, _):
+            q = p.locator
+            # Valid PNGs with large ancillary chunks need no reduction in resolution.
+            def image(n):
+                data = base64.b64decode(padded_png(n * 1024 * 1024).split(",")[1])
+                return dict(name=f"shot{n}.png", mimeType="image/png", buffer=data)
+            q("#file").set_input_files(image(6))
+            expect(q(".shot")).to_have_count(1)
+            q("#file").set_input_files([image(4)] * 4)
+            expect(q(".shot")).to_have_count(5, timeout=15000)
+            q("#file").set_input_files([image(4)] * 2)
+            expect(q(".shot")).to_have_count(7, timeout=20000)
+            expect(q("#attachment-summary")).to_have_text("7 images")
+            expect(q("#notice")).to_be_hidden()
+            q("#send").click()
+            expect(q(".reply")).to_be_visible(timeout=15000)
+            images = self.calls[-1][3]
+            self.assertEqual(len(images), 7)
+            self.assertLessEqual(sum(map(len, images)), core.MAX_IMAGE_TOTAL)
+            self.assertTrue(all(i[16:24] == DATA[0][16:24] for i in images))
+
+    def test_wide_webp_and_bad_batch_keep_the_draft(self):
+        with self.site(self.playwright.chromium, 1200, 780) as (p, _):
+            q = p.locator
+            q("#message").fill("Compare the screenshots")
+            p.evaluate("""async () => {
+                const canvas=document.createElement('canvas');
+                canvas.width=9600; canvas.height=120;
+                canvas.getContext('2d').fillRect(0,0,500,40);
+                const webp=await new Promise(r=>canvas.toBlob(r,'image/webp'));
+                attach([new File([webp],'wide.webp',{type:'image/webp'})]);
+            }""")
+            expect(q("#attachment-summary")).to_have_text("1 image · 1 resized")
+            q("#file").set_input_files([dict(name="ok.png",mimeType="image/png",buffer=DATA[1]),
+                                        dict(name="bad.jpg",mimeType="image/jpeg",buffer=b"bad")])
+            expect(q("#notice")).to_contain_text("Could not read")
+            expect(q("#message")).to_have_value("Compare the screenshots")
+            expect(q(".shot")).to_have_count(1)
+            q("#file").set_input_files(dict(name="ok.png",mimeType="image/png",buffer=DATA[1]))
+            expect(q("#attachment-summary")).to_have_text("2 images · 1 resized")
+            q("#send").click()
+            expect(q(".reply")).to_be_visible()
+            first, second = self.calls[-1][3]
+            self.assertEqual(int.from_bytes(first[16:20], "big"), 8192)
+            self.assertEqual(second, DATA[1])
+
+    def test_touch_navigation_and_removal_across_pages(self):
+        with self.site(self.playwright.chromium, 390, 844) as (p, _):
+            q = p.locator
+            q("#file").set_input_files([dict(name=f"{n}.png", mimeType="image/png", buffer=DATA[n%2])
+                                        for n in range(12)])
+            expect(q("#attachment-summary")).to_have_text("12 images")
+            expect(q("#attachment-range")).to_have_text("10-12")
+            expect(q("#attachment-next")).to_be_disabled()
+            q("#attachment-prev").tap()
+            expect(q("#attachment-range")).to_have_text("7-9")
+            remove = q(".shot button").nth(7)
+            expect(remove).to_be_in_viewport()
+            self.assertTrue(remove.evaluate("e=>e.clientWidth>=44 && e.clientHeight>=44"))
+            remove.tap()
+            expect(q("#attachment-summary")).to_have_text("11 images")
+            expect(q(".shot img").nth(7)).to_have_attribute("alt","8. 8.png")
+            q("#send").tap()
+            expect(q(".reply")).to_be_visible()
+            self.assertEqual(self.calls[-1][3], (DATA*6)[:7]+(DATA*6)[8:])
+
     def test_image_only_queue(self):
         with self.site(self.playwright.webkit, 390, 844) as (p,server):
             q=p.locator
@@ -146,7 +224,7 @@ class Screens(unittest.TestCase):
             q('#send').click()
             expect(q('#queue-preview')).to_have_text('2 PNGs')
             q('#stop').click()
-            expect(q('.user').last).to_contain_text('2 PNGs attached')
+            expect(q('.user').last.locator(".sent-image img")).to_have_count(2)
             expect(q('.reply')).to_be_visible()
             self.assertEqual(self.calls[-1][3],DATA)
             self.guard_view(p)

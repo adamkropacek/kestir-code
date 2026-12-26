@@ -109,7 +109,7 @@ class RemoteAccess(Access):
         return (record["machine"], record[field], record["permission"],
                 record["provider"], chat.scope_versions.get(record["id"], 0))
 
-    def grant_for(self, chat, record):
+    def grant_for(self, chat, record, *, retained=()):
         # The caller holds the access lock and chat.lock, in that order.
         if (not self.digest or self.verification or not record["remote_enabled"]
                 or record["machine"] not in ("mac", *core.REMOTE_FOLDERS) or record["permission"] not in core.PERMISSIONS
@@ -118,8 +118,12 @@ class RemoteAccess(Access):
         # The approved phone gets the current chat scope. Never silently upgrade a stale send.
         cid, scope = record["id"], self.scope(chat, record)
         if cid not in self.grants or self.grants[cid][0] != scope:
-            self.grants[cid] = (scope, secrets.token_hex(16))
+            # Only an explicit switch on this phone may retain control of earlier live turns.
+            self.grants[cid] = (scope, secrets.token_hex(16), frozenset(retained))
         return self.grants[cid][1]
+
+    def retained_turn(self, cid, rid):
+        return cid in self.grants and rid in self.grants[cid][2]
 
     def status(self, origin):
         with self.lock:

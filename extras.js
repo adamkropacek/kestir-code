@@ -11,12 +11,106 @@ if (location.protocol==='https:') {
 const panel = get('extra-panel'), tools = get('extra-tools'), nav = get('extra-nav'), meta = get('extra-meta');
 const style = document.createElement('style');
 style.textContent = `
+/* The desktop session title and panel switches sit directly on the conversation. */
+#main > header {height:42px; min-height:42px; border:0; padding:0 10px 0 15px; gap:5px; background:transparent}
+#main > header :is(.header-model,#panel-toggle svg,#panel-menu svg) {width:16px;height:16px}
+#main > header .header-model {display:none}
+#main > header :is(#panel-toggle,#panel-menu,#show-overview,#open-sidebar) {width:29px;height:29px;border-radius:8px}
+#main > header #show-overview svg,#sidebar #close-sidebar svg,#main #open-sidebar svg {width:16px;height:16px}
+#main.home > header .chat-heading {display:flex}
+#main #session-options {min-width:0;max-width:100%; align-self:flex-start; font-size:13px; font-weight:500; height:30px; gap:6px; margin-left:-5px;padding:0 5px}
+#session-options svg {width:12px;height:12px;color:var(--dim)}
+#session-options[aria-expanded=true] {background:var(--hover)}
+#main #session-options #title {font:inherit;letter-spacing:normal;display:block;white-space:nowrap;line-height:20px}
+#main.home #session-options #title:empty::after {content:"New chat"}
+#main .heading-copy:has(#title-form:not([hidden])) #session-options {display:none}
+#main > header:has(#title-error:not([hidden])) {height:auto;padding-block:5px}
+#session-actions {position:fixed; z-index:15; padding:5px; width:min(268px,100vw - 20px); overflow:auto;
+  color:var(--ink); background:var(--bg); border:1px solid var(--line);border-radius:14px;box-shadow:0 5px 24px #0002}
+:root[data-theme=dark] #session-actions {background:var(--soft);box-shadow:0 6px 26px #0005}
+#main #session-actions :is(.session-action,#chat-phone,#rename-title,#header-machine) {
+  display:flex;align-items:center;justify-content:flex-start;gap:9px;padding:0 10px;height:33px;width:100%;margin:0;
+  color:inherit;font-size:13px;border-radius:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#main.home #session-actions :is(#rename-title,#branch,#edit-chat,#header-machine,#session-project) {display:none}
+#session-actions button svg {width:16px;height:16px;color:var(--dim)}
+#main #session-actions #title-path:not([hidden]) {display:flex;max-width:100%;padding:6px 9px;flex-wrap:wrap}
+#main #session-actions #title-path .step {display:flex;max-width:100%}
+#main #session-actions #title-path .more,#session-actions .step:last-child .sep {display:none}
+#session-actions .relations {height:auto;padding:0}
+#session-actions #relatives {display:block;max-height:160px;overflow:auto;border-top:1px solid var(--line);padding-top:4px}
+#session-actions #relatives button {width:100%;justify-content:flex-start;background:none;border:none;border-radius:7px}
+#session-actions #relatives button:is(:hover,[aria-current=true]) {background:var(--selection)}
+#main:not(.home) #session-actions #header-agents.has-agents {width:100%;justify-content:flex-start;display:flex}
+#main #session-actions #header-phone:not([hidden]) {display:flex}
+#main #session-actions button:enabled:hover {background:var(--hover)}
+#main #session-actions button:disabled {opacity:.55}
+#main #session-actions #chat-phone[aria-pressed=true] svg {color:var(--accent)}
+#session-actions #header-machine::before {content:"Work in";color:var(--dim)}
+#session-actions #session-project {border-bottom:1px solid var(--line);border-radius:0}
+#main:not(.home) #dock:not([data-expanded]) .meta:not(:has(#machine option:not([value=mac]):checked,#workspace option:not([value=default]):checked)) {display:none}
+#dock[data-api] .meta {display:none}
+#dock .meta {background:var(--side);margin:0 13px -17px; padding:5px 7px 22px;gap:6px 9px;min-height:0;
+  border-radius:17px 17px 0 0;flex-wrap:wrap;font-size:13px}
+#dock .meta #machine-trigger {order:-1;color:var(--ink)}
+#dock .meta .choice-trigger {border-radius:18px}
+#dock .meta .choice-face {height:29px;gap:7px;padding:0 9px}
+#dock .meta .choice-arrow {display:none}
+#dock .meta #extra-meta {min-width:0;max-width:55%;margin:0;gap:0}
+#dock #workspace:not(:has(option[value=default]:checked)) + .choice-face {color:var(--ink)}
+#dock #choose-folder {width:25px;border-radius:12px}
+#dock #choose-folder:not([hidden]) + #workspace-trigger .choice-face {padding-left:3px}
+#dock #server-identity {font-size:11px}
+#dock #composer {border-radius:21px;padding:11px 11px 8px}
+#dock #message {padding-left:2px;min-height:35px}
+#dock .tools {margin:4px 0 0 -3px}
+#dock .actions {gap:7px}
+#dock :is(#dictate,#send,#attach) {height:34px;width:34px}
+#dock #dictate:not([aria-pressed=true]):not(:hover) {background:transparent}
+#dock #send[data-action]:enabled {width:auto}
+#dock #send svg {width:18px;height:18px}
+#dock .choices .choice-arrow {display:none}
+#dock #model-face {color:var(--ink)}
+@container (min-width:776px) {
+  #dock .tools {flex-wrap:nowrap;gap:4px}
+  #dock .choices {flex:1;gap:2px}
+  #dock #permission-trigger {order:-1;margin-right:auto}
+  #dock #permission-face {font-weight:500}
+  #dock :is(#effort-face,#permission-face) .choice-mark,#dock #provider-face span {display:none}
+  #dock #speed:not([data-fast]) + #speed-face span {display:none}
+  #dock #provider-face {padding:0 5px}
+  #dock .actions {margin-left:3px}
+}
+@container (max-width:540px) {
+  #dock .meta {margin-inline:6px;column-gap:3px;padding-inline:4px;font-size:12px}
+  #dock .meta .choice-face {padding-inline:6px;gap:5px}
+  #dock .meta #extra-meta {max-width:50%}
+  #main > header {padding-inline:6px}
+}
+@container (max-width:775px) {
+  #main #dock #composer .tools {display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:0 4px;align-items:center}
+  #main #dock #composer .choices {display:contents}
+  #main #dock #composer #attach {grid-area:2/1}
+  #main #dock #composer #permission-trigger {grid-area:2/2;justify-self:start;margin:0}
+  #main #dock #composer #permission-face span {display:block!important}
+  #main #dock #composer .actions {grid-area:2/3;justify-self:end}
+  #main #dock #composer #provider-trigger {grid-area:1/1}
+  #main #dock #composer #provider-face span,#main #dock #composer #speed-face span {display:none}
+  #main #dock #composer #model-trigger {grid-area:1/2;justify-self:start;max-width:calc(100% - 34px)}
+  #main #dock #composer #speed-trigger {grid-area:1/2;justify-self:end}
+  #main #dock #composer #effort-trigger {grid-area:1/3;justify-self:end}
+  #main #dock #composer .choice-face {font-size:12px}
+  #main #dock #composer #model-face {width:100%}
+}
+@container (max-width:370px) {
+  #main #dock #composer :is(#permission-face,#effort-face) svg {display:none}
+}
+
 #extra-nav {padding-bottom:7px; margin-top:-7px}
 #extra-nav button {height:37px; width:100%; justify-content:flex-start; padding:0 12px; gap:11px; font-weight:500}
 #extra-nav small {margin-left:auto; color:var(--dim); font-size:11px; font-weight:400; white-space:nowrap}
 #extra-nav .x-go {margin-left:auto; width:13px; height:13px; color:var(--dim)}
 :where(#panel-entry) {margin-left:auto; flex:none}
-#extra-tools {display:block; flex:0 0 68px; width:68px; height:100dvh; margin:0; padding-top:63px; border-left:1px solid var(--divider); background:var(--panel-bg); overflow:hidden auto; scrollbar-width:none}
+#extra-tools {display:block; flex:0 0 68px; width:68px; height:100dvh; margin:0; padding-top:63px; background:var(--side); overflow:hidden auto; scrollbar-width:none}
 #extra-buttons {display:flex; flex-direction:column; min-height:100%}
 #extra-buttons button {flex-direction:column; width:100%; height:58px; gap:4px; border-radius:0; color:var(--dim); font-size:11px}
 #extra-buttons svg {width:19px; height:19px}
@@ -34,7 +128,7 @@ style.textContent = `
 @media (min-width:1061px) {
   #extra-buttons button[aria-pressed=true] {background:var(--selection); box-shadow:inset 3px 0 var(--mac-mark)}
 }
-#extra-panel {width:clamp(314px,30vw,550px); flex:none; background:var(--panel-bg); border-left:1px solid var(--divider); display:flex; flex-direction:column; color:var(--ink); font-size:13px}
+#extra-panel {width:clamp(314px,30vw,550px); flex:none; --panel-bg:var(--side); background:var(--panel-bg); display:flex; flex-direction:column; color:var(--ink); font-size:13px}
 #extra-panel .x-bar {display:flex; align-items:center; gap:5px; height:63px; border-bottom:1px solid var(--divider); flex:none; padding:0 10px 0 18px}
 #panel-environment {flex:none; padding:13px 18px 14px; border-bottom:1px solid var(--line); max-height:35dvh; overflow:auto; scrollbar-width:thin}
 .env-label {display:flex; align-items:center; gap:6px; color:var(--dim); font-size:12px; line-height:18px}
@@ -263,7 +357,7 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 @media(min-width:951px) {
   body:is(.tool-open,.agents-open):not(.agents-zoom) #collapse-panel {
     display:flex;position:absolute;z-index:3;top:calc(50% - 21px);left:-23px;width:23px;height:42px;
-    background:var(--panel-bg);border:1px solid var(--divider);border-right:0;border-radius:9px 0 0 9px
+    background:var(--panel-bg);border:0;border-radius:9px 0 0 9px
   }
   #collapse-panel:hover,#collapse-panel:focus-visible {color:var(--ink);background:var(--selection)}
   #collapse-panel svg {width:15px;height:15px}
@@ -345,6 +439,7 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 .html-open {background:var(--ink);color:var(--bg);text-decoration:none}
 .html-open svg {width:15px;height:15px}
 .html-open:hover {opacity:.85}
+.html-actions:has(+ .x-frame) {margin:0 0 10px}
 .html-source {color:var(--dim)}
 .git-project {display:flex;align-items:center;gap:8px;margin:5px;font-size:15px}
 .git-project svg {color:var(--mac-mark)}
@@ -388,7 +483,7 @@ const glyphs = {
   review:'M5 3h9l5 5v13H5z M12 8v6m-3-3h6 M9 17.5h6',
   terminal:'M4 6l6 6-6 6M12 19h8',
   right:'M9 5l7 7-7 7',
-  panels:'M3 4h18v16H3z M14 4v16 M17 8h1m-1 4h1',
+  panels:'M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm9 0v16',
   close:'M6 6l12 12M6 18 18 6',
   refresh:'M20 10a8 8 0 1 0-1 6M20 4v6h-6',
   down:'M5 9l7 7 7-7',
@@ -874,10 +969,11 @@ window.kestirOverview({app,el,svg,button,get,stamp,jumpTo,localHost,
   }
 });
 // A folder opened from a link in a reply. It never changes where the chat runs.
-let viewing=null, missing='', tree=null, expanded=new Set();
+let viewing=null, missing='', tree=null, expanded=new Set(), sectionId='';
 const recentViews=new Map();
 function projectTab() {return ['files','git','review'].includes(tab)}
 function resetTree() {
+  sectionId='';
   tree=null;
   expanded.clear();
   treePane.replaceChildren();
@@ -897,13 +993,15 @@ window.kestirView=(item,target)=>{
   viewing=item && {id:item.workspace_id,name:item.name,root:item.root};
   missing=item ? '' : target;
   preview=item?.path || '';
-  directory=preview.split('/').slice(0,-1).join('/');
+  sectionId=item?.fragment || '';
+  directory=item?.directory || preview.split('/').slice(0,-1).join('/');
   if (tab==='files' || (item && !preview && projectTab())) render();
   else open('files',document.activeElement,true);
   // Only this explicit video link can start playback. Refresh and browsing get a new ticket.
   if (target && /\.(mp4|mov|m4v)$/i.test(target)) playTicket=version;
 };
 function go(path, file=false) {
+  sectionId='';
   directory=file ? path.split('/').slice(0,-1).join('/') : path;
   preview=file ? path : '';
   if (tab!=='files') open('files',undefined,true); else render();
@@ -912,7 +1010,7 @@ function folderName(id) {
   return workspaces.find(item=>item.id===id)?.name || 'Workspace';
 }
 function fileHeading(workspace) {
-  const title=preview;
+  const title=preview+(sectionId?'#'+sectionId:'');
   const row=el('div','x-cluster');
   refresh.before(fileActions);
   if (preview) row.append(button('Back to folder',()=>{
@@ -920,7 +1018,7 @@ function fileHeading(workspace) {
     go(directory);
     tree?.rows.get(file)?.focus({preventScroll:true});
   },'back','icon'));
-  const name=el('strong','truncate',title); name.title=preview;
+  const name=el('strong','truncate',title); name.title=title;
   row.append(name);
   // The native side acts only on a real click on this exact button.
   const native=(label,id,path,icon,extra)=>{
@@ -937,8 +1035,27 @@ function fileHeading(workspace) {
     item.dataset.path=path;
     fileActions.append(item);
   };
-  if (host('openDocument')) {
-    if (preview && /\.(csv|doc|docx|gif|heic|html|ics|jpeg|jpg|json|key|log|m4a|m4v|md|mov|mp3|mp4|numbers|odp|ods|odt|pages|pdf|png|ppt|pptx|rtf|sql|tsv|txt|wav|webp|xls|xlsx|xml|yaml|yml)$/i.test(preview)) native('Open in default app','open-document',preview,'open');
+  if (window.kestirWindowsDocs) {
+    const action=(label,id,path,icon,reveal)=>{
+      const item=button(label,null,icon,'icon');
+      item.id=id;
+      item.dataset.winDocument='';
+      item.dataset.folder=workspace;
+      if (reveal) item.dataset.reveal=path;
+      else {item.dataset.open=path; item.dataset.fileAction='native'}
+      fileActions.append(item);
+    };
+    if (preview && window.kestirDocumentType(preview)) action('Open in default app','open-document',preview,'open');
+    action('Show in Explorer','reveal-document',preview || directory || '.','files',true);
+  } else if (host('openDocument')) {
+    if (host('fileAction') && (sectionId || /\.htm$/i.test(preview)) && /\.html?$/i.test(preview)) {
+      const item=button('Open in browser',null,'open','icon');
+      item.id='open-document';
+      item.dataset.fileAction='native';
+      item.dataset.folder=workspace;
+      item.dataset.open='./'+title;
+      fileActions.append(item);
+    } else if (preview && window.kestirDocumentType(preview)) native('Open in default app','open-document',preview,'open');
     native('Show in Finder','reveal-document',preview || directory || '.','files',{action:'reveal'});
   }
   const box=el('div','file-heading');
@@ -953,7 +1070,17 @@ window.kestirDocumentOpened=ok=>{
   element.disabled=false;
   if (!ok && ticket===version) (body.hidden?treePane:body).prepend(error('The document did not open.'));
 };
-function htmlPreview(content) {
+function htmlPreview(content,{sheets={},images={}}={}) {
+  // Bound expansion even if a document repeats the same large reference.
+  let budget=24*1024*1024;
+  const take=value=>{
+    if (typeof value!=='string' || value.length>budget) return '';
+    budget-=value.length;
+    return value;
+  };
+  const css=(value,urls=images)=>value.replace(/url\(\s*["']?([^"'()\r\n]{1,1024}?)["']?\s*\)/gi,
+    (all,ref)=>Object.hasOwn(urls,ref.trim())?'url("'+take(urls[ref.trim()])+'")':all);
+  const styleText=(value,urls)=>css(value,urls).replaceAll('<','\\3c ');
   // Template content stays inert. Rebuild only ordinary layout and text elements.
   // A parsed document runs no scripts and loads nothing. It keeps the page's own theme attributes.
   const page=new DOMParser().parseFromString(content,'text/html'), source=page.documentElement, result=el('template');
@@ -963,37 +1090,87 @@ function htmlPreview(content) {
     return (!type || type==='module' || /^(?:application|text)\/(?:x-)?(?:java|ecma)script$/.test(type)) &&
       !script.noModule && (script.getAttribute('src')?.trim() || script.textContent.trim());
   });
-  const text=[];
-  const tags=new Set(('article aside header footer main section nav div p pre blockquote span br hr details summary figure figcaption picture img style small strong em b i u s code kbd mark sub sup label del ins time h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tfoot tr th td colgroup col caption').split(' '));
-  const drop=new Set(('title script noscript link base meta iframe frame frameset embed object svg math audio video source template input button textarea select').split(' '));
+  const tags=new Set(('a button dialog article aside header footer main section nav div p pre blockquote span br hr details summary figure figcaption picture img style small strong em b i u s code kbd mark sub sup label del ins time h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tfoot tr th td colgroup col caption').split(' '));
+  const drop=new Set(('title script noscript link base meta iframe frame frameset embed object svg math audio video source template input textarea select').split(' '));
   const attr=new Set(('class style id title lang dir width height colspan rowspan scope alt open').split(' '));
+  const target=sectionId && page.getElementById(sectionId);
   const copy=(from,to,depth)=>{
     if (depth>100) return;
     for (const child of from.childNodes) {
       if (child.nodeType===3) {
-        if (scripted) text.push(child.data);
         to.append(document.createTextNode(child.data));
         continue;
       }
+      if (child.localName==='link' && child.relList?.contains('stylesheet') && !child.hasAttribute('disabled')) {
+        const ref=child.getAttribute('href');
+        if (Object.hasOwn(sheets,ref)) {
+          const sheet=sheets[ref], style=result.content.ownerDocument.createElement('style');
+          style.media=child.getAttribute('media') || 'all';
+          style.textContent=styleText(take(sheet.css),sheet.urls);
+          to.append(style);
+        }
+      }
       if (child.nodeType!==1 || child.namespaceURI!=='http://www.w3.org/1999/xhtml' || drop.has(child.localName)) continue;
+      // Unwrapping an unsupported element must not make its hidden descendants visible.
+      const hidden=child.localName!=='style' && (child.hasAttribute('hidden') || child.style.display==='none');
+      if (hidden && !(target && child.contains(target))) continue;
       if (!tags.has(child.localName)) {copy(child,to,depth+1); continue}
       const item=result.content.ownerDocument.createElement(child.localName);
+      if (child.localName==='button') item.disabled=true;
       for (const {name,value} of child.attributes) {
+        if (name==='style') {item.setAttribute(name,css(value)); continue}
+        if (child.localName==='img' && name==='src' && Object.hasOwn(images,value)) {
+          const src=take(images[value]);
+          if (src.startsWith('data:image/')) item.setAttribute('src',src);
+          continue;
+        }
         if (attr.has(name) || (child.localName==='img' && name==='src' && /^data:image\/(png|jpeg|gif|webp);base64,/i.test(value))) item.setAttribute(name,value);
       }
-      if (child.localName==='style') item.textContent=child.textContent.replaceAll('<','\\3c ');
+      // Only a direct link may reveal a hidden section and its enclosing layout.
+      if (hidden) item.style.setProperty('display','block','important');
+      if (child.localName==='style') item.textContent=styleText(child.textContent);
       else copy(child,item,depth+1);
       to.append(item);
     }
   };
   copy(source,result.content,0);
   if (scripted) {
+    // Script-driven routes may not exist in the static DOM. Preserve the
+    // sandbox and offer the full URL instead of showing the wrong section.
+    const section=sectionId && result.content.getElementById(sectionId);
+    if (sectionId && !section) return null;
+    if (section?.matches?.('article,section,main,div')) {
+      if (section.localName==='article') {
+        // A routed article should not be obscured by sticky navigation.
+        // Keep style sheets and the ancestors used by its layout.
+        for (let node=section;node.parentNode;node=node.parentNode) {
+          for (const other of [...node.parentNode.children]) {
+            if (other!==node && other.localName!=='style') other.remove();
+          }
+        }
+      }
+      section.style.setProperty('display','block','important');
+      for (let node=section;node;node=node.parentElement)
+        if (node.localName==='details') node.open=true;
+    }
     // Test only what survived the copy. A short heading or a single picture can be the whole page.
+    // Navigation and a subject label can survive even when the main content needs a script.
+    // Prefer a requested section, then a single explicit page root. Avoid guessing from arbitrary IDs.
+    const mains=result.content.querySelectorAll('main');
+    const roots=mains.length ? mains : result.content.querySelectorAll('#app,#root');
+    if (!section && !roots.length && source.querySelector('main,#app,#root')) return null;
+    const scope=section || (roots.length===1 ? roots[0] : result.content);
+    const walker=document.createTreeWalker(scope,NodeFilter.SHOW_TEXT);
+    const text=[];
+    while (walker.nextNode()) {
+      if (walker.currentNode.parentElement?.localName!=='style') text.push(walker.currentNode.data);
+    }
     const visible=text.join(' ').trim().replace(/\s+/g,' ').normalize();
     const loading=/^(?:loading|načítám|načítání|please wait|prosím,? čekejte)(?: (?:data|content|page|podklady|obsah|stránku))? *[.…]*$/i;
     const progress=/^(?:loading|načítám|načítání)[, ]+[^.!?…]{1,60}(?:…|\.{3})$/i;
     if (loading.test(visible) || progress.test(visible)) return null;
-    if (!visible && !result.content.querySelector('img[src], img[alt]:not([alt=""])')) return null;
+    const image='img[src], img[alt]:not([alt=""])';
+    if (!visible && !scope.matches?.(image) && !scope.querySelector(image)) return null;
   }
   const shell=tag=>{
     const item=result.content.ownerDocument.createElement(tag);
@@ -1013,7 +1190,7 @@ function showHtmlSource(path,content) {
     const actions=el('div','html-actions'), link=el('a','html-open'), toggle=el('button','html-source','View source');
     link.href='#';
     link.dataset.folder=shownFolder();
-    link.dataset.open=/^http/i.test(path)?'./'+path:path;
+    link.dataset.open=(/^http/i.test(path)?'./'+path:path)+(sectionId?'#'+sectionId:'');
     link.append(svg('open'),'Open in browser');
     source.hidden=true;
     source.id='html-source';
@@ -1143,7 +1320,7 @@ function showPreview(data,ticket) {
   if (kind==='text') {previewElement(textPreview(path,content)); return}
   let blob;
   if (kind==='html') {
-    const html=htmlPreview(content);
+    const html=htmlPreview(content,data.assets);
     if (html===null) return showHtmlSource(path,content);
     blob=new Blob([html],{type:'text/html;charset=utf-8'});
   } else {
@@ -1165,7 +1342,17 @@ function showPreview(data,ticket) {
   frame.setAttribute('sandbox','');
   frame.referrerPolicy='no-referrer';
   frame.title=path;
-  frame.src=objectURL;
+  frame.src=objectURL+(kind==='html' && sectionId?'#'+encodeURIComponent(sectionId):'');
+  if (kind==='html' && (sectionId || data.assets) && host('openLink') && path===preview &&
+      /\.html?$/i.test(path) && !/^~|[:\\\x00-\x1f]/.test(path) && path.split('/').every(part=>part && !part.startsWith('.'))) {
+    const row=el('div','html-actions'), link=el('a','html-open');
+    link.href='#';
+    link.dataset.folder=shownFolder();
+    link.dataset.open='./'+path+(sectionId?'#'+sectionId:'');
+    link.append(svg('open'),'Open in browser');
+    row.append(link,note('Static preview · open in browser for all content'));
+    body.append(row);
+  }
   previewElement(frame);
 }
 function formattedSize(bytes) {
@@ -1916,7 +2103,7 @@ function phoneSettings(target, guided=false) {
         area.append(note('Keep this Mac awake and connected to Tailscale. Your phone only needs a browser.'),
           note('Tailscale Funnel makes the pairing page public. Scan the QR code, tap Connect and approve your phone here.'),
           primary('Start Remote Sessions',()=>refresh({action:'start-remote'})),
-          note('Chats are shared by default. To hide a chat, clear the Share this chat checkbox below the message box.'),
+          note('Chats are shared by default. To hide a chat, clear the Allow phone control checkbox in the conversation title menu.'),
           section('Private network'),note('For read-only access, connect both devices to the same Tailscale account.'),
           action('Enable private access',()=>refresh({enabled:true})));
         if(!guided)area.append(button('Check Tailscale',check));
@@ -1931,7 +2118,7 @@ function phoneSettings(target, guided=false) {
         paired.id='phone-paired';
         area.append(paired);
         if(current.reconnecting)area.append(launchTailscale());
-        if(remote && !current.reconnecting)area.append(note('Clear Share this chat below the message box to hide a conversation from your phone.'));
+        if(remote && !current.reconnecting)area.append(note('Clear Allow phone control in the conversation title menu to hide a conversation from your phone.'));
       } else if(current.verify) {
         area.append(title('Compare the numbers'),note('Approve only if your phone shows the same six digits.'));
         const verify=el('strong','',current.verify);
@@ -1992,6 +2179,7 @@ function settings() {
   accent.value=document.documentElement.dataset.accent || 'green';
   accent.onchange=()=>{document.documentElement.dataset.accent=accent.value;app.savePreference({accent:accent.value})};
   body.append(section('Accent color'),accent);
+  body.append(section('Conversations'),el('p','small','Codex and Claude Code use their own sessions when available. API and Ollama chats send previous messages and attachments from this conversation.'));
   if (!window.kestirWindows) phoneSettings(body);
   const input=el('input'); input.type='file'; input.accept='.json,application/json'; input.hidden=true; input.id='history-file';
   input.onchange=()=>{const file=input.files[0]; input.value=''; importFile(file)};
@@ -2177,4 +2365,82 @@ separator.onkeydown=event=>{
   event.preventDefault();
   setPanelWidth(panelKey(),options[event.key],true);
 };
+// Reuse the desktop actions and their existing permission and navigation checks.
+{
+  const heading=get('title-form').parentElement;
+  const trigger=el('button');
+  trigger.type='button';
+  trigger.id='session-options';
+  trigger.title='Conversation options';
+  const arrow=svg('right');
+  arrow.style.transform='rotate(90deg)';
+  trigger.append(get('title'),arrow);
+  heading.prepend(trigger);
+  const actions=el('div');
+  actions.id='session-actions';
+  actions.hidden=true;
+  actions.setAttribute('role','group');
+  actions.setAttribute('aria-label','Conversation options');
+  trigger.setAttribute('aria-controls',actions.id);
+  trigger.setAttribute('aria-expanded','false');
+  heading.append(actions);
+  const dock=get('dock'), strip=dock.querySelector('.meta');
+  get('composer').before(strip);
+  const machine=get('header-machine');
+  const project=button('Choose project',null,'files','session-action');
+  project.id='session-project';
+  const dismiss=(focus=false)=>{
+    if (actions.hidden) return;
+    actions.hidden=true;
+    trigger.setAttribute('aria-expanded','false');
+    if (focus) trigger.focus({preventScroll:true});
+  };
+  function reveal(id) {
+    dock.dataset.expanded='';
+    dismiss();
+    const select=get(id);
+    select.focus({preventScroll:true});
+    select.click();
+  }
+  machine.onclick=()=>reveal('machine');
+  project.onclick=()=>reveal('workspace');
+  const path=get('title-path');
+  if (path) actions.append(path);
+  actions.append(machine,project);
+  for (const id of ['rename-title','edit-chat','branch','quick-new','header-phone']) {
+    const item=get(id);
+    item.classList.add('session-action');
+    item.append(el('span','truncate',id==='rename-title'?'Rename conversation':item.getAttribute('aria-label')));
+    actions.append(item);
+  }
+  actions.append(get('chat-phone'),get('header-agents'),document.querySelector('.relations'));
+  function place() {
+    const r=trigger.getBoundingClientRect();
+    actions.style.left=Math.max(10,Math.min(innerWidth-actions.offsetWidth-10,r.left))+'px';
+    actions.style.top=(r.bottom+4)+'px';
+    actions.style.maxHeight=Math.max(0,innerHeight-r.bottom-14)+'px';
+  }
+  trigger.onclick=event=>{
+    if (!actions.hidden) return dismiss(true);
+    window.kestirDismissPermission?.();
+    project.disabled=picker.disabled;
+    project.hidden=!!dock.hasAttribute('data-api');
+    project.querySelector('span').textContent=app.workspace==='default'?'Choose project':picker.selectedOptions[0]?.label || 'Choose project';
+    actions.hidden=false;
+    trigger.setAttribute('aria-expanded','true');
+    place();
+    if (!event.detail) [...actions.querySelectorAll('button:enabled')].find(shown)?.focus({preventScroll:true});
+  };
+  actions.addEventListener('click',event=>{
+    const item=event.target.closest('button');
+    if (item && item.id!=='chat-phone') dismiss(actions.contains(document.activeElement));
+  });
+  get('edit-dialog').addEventListener('close',()=>trigger.focus({preventScroll:true}));
+  const outside=event=>{if (!trigger.contains(event.target) && !actions.contains(event.target)) dismiss()};
+  document.addEventListener('pointerdown',outside);
+  document.addEventListener('focusin',outside);
+  window.kestirDismissSession=()=>{if (actions.hidden) return false; dismiss(true); return true};
+  document.addEventListener('kestir:navigate',()=>{dismiss();delete dock.dataset.expanded});
+  window.addEventListener('resize',()=>{if (!actions.hidden) place()});
+}
 })();

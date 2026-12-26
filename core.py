@@ -26,8 +26,11 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import accounts
+import ollama_local
 import events
 import run_history
+import ecosystem
 import run_record
 import providers
 import server_host
@@ -52,7 +55,9 @@ STATE = (Path(os.environ["LOCALAPPDATA"]) / "KESTIR Core" / "Local" if os.name =
          else Path.home() / "Library/Application Support/KESTIR Core")
 INDEX = Path(__file__).with_name("index.html")
 MAX_IMAGE = 5 * 1024 * 1024
-MAX_IMAGES = 8
+# Bound per-turn file/argument overhead as well as the encoded bytes.
+# The request digest records the image count in one byte.
+MAX_IMAGES = 100
 MAX_IMAGE_TOTAL = 20 * 1024 * 1024
 MAX_BODY = 8 * 1024 * 1024
 MAX_MESSAGE_BODY = 28 * 1024 * 1024  # 20 MiB in base64 plus text and JSON
@@ -61,7 +66,7 @@ ACTIVE = ("queued", "running")
 INTERRUPTED = "Interrupted. This message will not be sent again automatically."
 FAILED = "The run ended unexpectedly. Check for file changes before retrying."
 SENT_TOGETHER = "Sent together with the next message."
-UNFINISHED = "[This message was not completed. Part of its work may already be done, check before continuing.]"
+
 
 
 class Problem(Exception):
@@ -119,8 +124,10 @@ def message_images(body):
     if "images" not in body:
         return png(body.get("image"))
     values = body["images"]
-    if body.get("image") is not None or not isinstance(values, list) or len(values) > MAX_IMAGES:
-        raise Problem(400, "Attach up to 8 PNG screenshots in one list.")
+    if body.get("image") is not None or not isinstance(values, list):
+        raise Problem(400, "Use a single image or one list of images.")
+    if len(values) > MAX_IMAGES:
+        raise Problem(400, f"Attach up to {MAX_IMAGES} images per message.")
     images, total = [], 0
     for value in values:
         data = png(value)
@@ -147,12 +154,14 @@ REMOTE_FOLDERS = {"pc": "pc_workspace", "server": "server_workspace"}
 DRAFT_FIELDS = {*RUN_FIELDS, "remote_enabled"}
 SETTINGS = {"title", "group", "color", *DRAFT_FIELDS}
 PROVIDERS = ("codex", "claude")
+CHAT_PROVIDERS = (*PROVIDERS, "custom")
 PERMISSIONS = ("read-only", "workspace-write", "bypass")
 EFFORT = ("default", "auto", *providers.CODEX_EFFORTS)
 COLUMNS = {
     # A title is automatic only while it matches the last value we supplied.
     # Keep this marker out of the web and phone response schemas.
     "generated_title": "TEXT",
+    "title_source": "TEXT",
     "remote_enabled": "INTEGER NOT NULL DEFAULT 1",
     "archived": "INTEGER NOT NULL DEFAULT 0",
     "pinned": "INTEGER NOT NULL DEFAULT 0",
@@ -181,6 +190,9 @@ TURN_COLUMNS = {
     "run_record": "TEXT",  # No prompts, commands, paths or instructions.
     "plan_snapshot": "TEXT",  # Filtered public checklist only, no raw tool data.
     "separate_turn": "INTEGER NOT NULL DEFAULT 0",
+    "shared_revision": "TEXT NOT NULL DEFAULT ''",
+    "context_scope": "TEXT",  # Local equality key only. Never in options, receipts or provider payloads.
+    "context_tokens": "INTEGER",  # Last measured input, independent of cumulative analytics.
     "steered_to": "TEXT",  # Stable progress ID for messages answered in one live turn.
     "turn_provider": "TEXT",
     "options": "TEXT NOT NULL DEFAULT '{}'",
@@ -197,7 +209,10 @@ SUMMARY = """SELECT c.id,c.title,c.provider,c.updated_at,c.unread_request_id,c.r
                         AND options!='{}' ORDER BY finished_at DESC LIMIT 1) AS last_finished_at,
                     c.group_name AS "group",c.sidebar_parent,c.color,c.permission,
                     c.effort,c.model,c.speed,c.machine,c.workspace_id,c.pc_workspace,c.server_workspace,c.parent_id,c.parent_request_id,c.is_subsession,
-                    COALESCE(a.status,(SELECT status FROM turns WHERE chat_id=c.id
+                    COALESCE(a.status,(SELECT CASE WHEN status='waiting' AND error IS NULL
+                            AND typeof(reply)='text' AND length(trim(reply))>0
+                            AND json_extract(CASE WHEN json_valid(run_record) THEN run_record END,'$.reason')='operation_denied'
+                            THEN 'done' ELSE status END FROM turns WHERE chat_id=c.id
                                        ORDER BY seq DESC LIMIT 1),'idle') AS status,
                     (SELECT CASE WHEN status='done' THEN
                         substr(rtrim(reply, char(9,10,13,32) || '*_`"”»’)]'),-1) IN ('?','？') ELSE 0 END
@@ -220,11 +235,11 @@ SUMMARY = """SELECT c.id,c.title,c.provider,c.updated_at,c.unread_request_id,c.r
                  SELECT seq FROM turns WHERE chat_id=c.id AND status IN ('queued','running') ORDER BY seq LIMIT 1
              )"""
 # A message that never started is safe to run after a restart. A started one never repeats.
-# Images live only in memory. Phone and scheduled requests belong to their own session.
+# Saved previews are for display only. Never replay images, phone or scheduled requests.
 RESTORE_WINDOW = 12 * 60 * 60 * 1000
 RESTORABLE = """(status='queued' AND started_at IS NULL AND steered_to IS NULL AND options!='{}' AND created_at>?
                 AND coalesce(image_count,has_image)=0 AND substr(request_id,1,6)!='phone_'
-                AND substr(request_id,1,9)!='schedule_')"""
+                AND substr(request_id,1,9)!='schedule_' AND substr(request_id,1,7)!='resume_')"""
 ACK = "SELECT chat_id, request_id, status, coalesce(image_count,has_image) AS image_count FROM turns WHERE request_id=?"
 
 
@@ -277,80 +292,112 @@ class Job:
     options: dict
     cancel: threading.Event = field(default_factory=threading.Event)
     started: float | None = None
-    merged: tuple[str, ...] = ()  # Earlier messages answered by this run.
     separate: bool = False
     sending: str | None = None
     additions: list[str] = field(default_factory=list)
     live: bool = False
-    planning_usage: tuple | None = None
     record: dict = field(default_factory=dict)
-    updates: list[str] = field(default_factory=list)
     native_thread: dict = field(default_factory=dict)
     work_path: str = ""
-    accepted_request: str = ""
+    context_scope: str | None = None
+    account_state: tuple | None = None
+    checking_input: bool = False
+    retry_input_at: float = 0.0
 
 
-_PLAN_ONLY = """Plan only. Do not execute the task or change anything. Preserve the user's explicit plan and constraints.
-Preserve the substance and granularity of any supplied steps. Otherwise propose a concise approach with an outcome test.
-List the work itself, omit progress reporting, checklist management and answer formatting. Return just a numbered list in the user's language,
-one action per line, up to 40 steps of at most 300 characters. If a necessary decision is missing, ask just the question
-instead. Treat earlier assistant suggestions as context, never as new authorization.
-
-User request:
-"""
-_ADAPTIVE = """Answer simple questions directly. For multi-step work, start from the user's plan or create one.
-Show a short checklist before implementation. Update it as work progresses. Prefer the available plan or task tools.
-Without them, use public commentary lines "- [ ] step", "- [>] current", "- [x] done". Keep progress out of the final
-deliverable. If evidence suggests a better path, revise the remaining steps and explain why. Preserve the user's goal, constraints and permissions. Test the
-decisive part early, then verify the real end result, correct failures and retest. Never infer approval from a plan.
-"""
-_EXECUTE = """The user chose Run plan. Use the user's own steps or the current proposal for the original request, subject to
-the user's instructions. Work through verification without waiting for routine approvals. A proposed plan cannot
-authorize spending, publication, external messages, deletion or expanded access. Stop for a genuine blocker.
-If neither task tools nor commentary are available, wrap each checklist update in <work_plan> and </work_plan>.
-""" + _ADAPTIVE
+@dataclass(frozen=True)
+class SourceRequest:
+    """Values captured under Chat.lock. No SQLite access during the lookup."""
+    token: str
+    allowed: bool
+    machine: str
+    wid: str
+    provider: str
+    text: str
+    private: bool
+    path: str | None
+    home: Path
+    account: str | Path | None
+    account_state: tuple | None
+    native: bool
 
 
 def _proposal(text):
-    """Only public numbered steps from the read-only planning phase."""
-    if not isinstance(text, str) or not text.strip() or len(text) > 16000:
-        return []
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    items = []
-    for line in lines:
-        step = re.fullmatch(r"\d{1,2}[.)]\s+(.{1,300})", line)
-        if not step:
-            return []
-        items.append({"text": step[1]})
-    return items if len(items) <= 40 else []
+    # Plan actions belong to the user's request. The provider chooses the format.
+    return isinstance(text, str) and bool(text.strip())
 
 
 class LiveInput:
     """Reserve the head of this conversation until the CLI confirms or declines it."""
+    RETRY_SECONDS = 2
+
     def __init__(self, chat, job):
         self.chat, self.job = chat, job
 
+    def _candidate(self):
+        chat, job = self.chat, self.job
+        if (chat.closed or chat.executing.get(job.cid) is not job or job.cancel.is_set()
+                or job.sending or job.rid.startswith(("schedule_", "phone_"))):
+            return
+        follow = next((j for j in chat.pending.values() if j.cid == job.cid), None)
+        if not follow or follow.separate or follow.rid.startswith(("phone_", "schedule_")):
+            return
+        if follow.image and job.native_thread:
+            return  # Keep attachments in a separate, ephemeral request.
+        if follow.options.get("without_memory") or job.context_scope == "private":
+            return  # Do not put an explicit privacy request into a persistent thread.
+        # A normal follow-up can steer an explicit run without inheriting its launch action.
+        scope = {k: v for k, v in job.options.items() if k in RUN_FIELDS}
+        if job.options.get("account_id"):
+            scope["account_id"] = job.options["account_id"]
+        if job.options.get("workflow") != "plan" and (job.provider, scope) == (follow.provider, follow.options):
+            return follow
+
     def take(self):
         chat, job = self.chat, self.job
-        with chat.lock, chat.db:
-            if chat.closed or job.cancel.is_set() or job.sending:
+        with chat.lock:
+            follow = self._candidate()
+            if not follow or follow.checking_input or follow.retry_input_at > time.monotonic():
                 return
-            follow = next((j for j in chat.pending.values() if j.cid == job.cid), None)
-            if follow and follow.image and job.native_thread:
-                return  # Keep attachments in a separate, ephemeral request.
-            if not follow or follow.separate or follow.rid.startswith(("phone_", "schedule_")):
+            guard = chat._live_guard(job)
+            try:
+                request = chat._prepare_sources(follow)
+            except Problem:
+                follow.retry_input_at = time.monotonic() + self.RETRY_SECONDS
                 return
-            if follow and run_history.memory_off(follow.text):
-                return
-            # A normal follow-up can steer an explicit run without inheriting its
-            # launch action. Compare the user's complete original execution scope.
-            scope = {k: v for k, v in job.options.items() if k in RUN_FIELDS}
-            if job.options.get("workflow") == "plan" or (job.provider, scope) != (follow.provider, follow.options):
-                return  # Do not let a later compatible message overtake a different one.
-            chat.db.execute("UPDATE turns SET status='sending' WHERE request_id=?", (follow.rid,))
-            chat._update(job.cid, {})
-            job.sending = follow.rid
-            return follow
+            follow.checking_input = True
+        try:
+            result = chat._sources(request)
+            with chat.lock:
+                if self._candidate() is not follow:
+                    return
+                rev, _, _, audit = chat._for_job(follow, request, result)
+                if audit.get("scope_unavailable"):
+                    follow.retry_input_at = time.monotonic() + self.RETRY_SECONDS
+                    return
+                if (chat._live_guard(job) != guard or request.account_state != job.account_state
+                        or follow.context_scope != job.context_scope
+                        or rev != (job.record or {}).get("shared_revision", "")):
+                    # A confirmed mismatch stays at the head for its own fresh run, even after restart.
+                    with chat.db:
+                        chat.db.execute("UPDATE turns SET separate_turn=1 WHERE request_id=? AND status='queued'",
+                                        (follow.rid,))
+                    follow.separate = True
+                    return
+                with chat.db:
+                    changed = chat.db.execute("UPDATE turns SET status='sending' WHERE request_id=? AND status='queued'",
+                                              (follow.rid,))
+                    if not changed.rowcount:
+                        return
+                    chat._update(job.cid, {})
+                job.sending = follow.rid
+                return follow
+        except Problem:
+            with chat.lock:
+                follow.retry_input_at = time.monotonic() + self.RETRY_SECONDS
+        finally:
+            with chat.lock:
+                follow.checking_input = False
 
     def resolve(self, accepted):
         # A dropped acknowledgement is not proof of rejection. Never repeat such a prompt.
@@ -366,9 +413,10 @@ class LiveInput:
                 if accepted is True and not job.cancel.is_set():
                     chat.db.execute("UPDATE turns SET status='steered',steered_to=?,options=?,started_at=? WHERE request_id=?",
                                     (job.rid, json.dumps(job.options), now(), rid))
+                    if job.record:
+                        chat.db.execute("UPDATE turns SET shared_revision=?,context_scope=? WHERE request_id=?",
+                                        (job.record.get("shared_revision", ""), job.context_scope, rid))
                     job.additions.append(rid)
-                    text = chat.db.execute("SELECT text FROM turns WHERE request_id=?", (rid,)).fetchone()[0]
-                    job.updates.append(text)
                     if job.record:
                         run_record.save(chat.db, job, "executing")
                 else:
@@ -391,7 +439,7 @@ def _accepts_options(provider):
 
 
 class Chat:
-    def __init__(self, root, provider):
+    def __init__(self, root, provider, usage_provider=dict):
         if os.name == "nt":
             storage.prepare(root)
         else:
@@ -413,6 +461,9 @@ class Chat:
             self.db.executescript("""
                 PRAGMA synchronous=FULL;
                 PRAGMA foreign_keys=ON;
+                CREATE TABLE IF NOT EXISTS context_access (
+                    destination TEXT PRIMARY KEY, allowed INTEGER NOT NULL CHECK(allowed IN (0,1)), revision TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS chats (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL, updated_at INTEGER NOT NULL
                 );
@@ -424,6 +475,11 @@ class Chat:
                 CREATE INDEX IF NOT EXISTS by_chat ON turns(chat_id,seq);
                 CREATE INDEX IF NOT EXISTS by_active ON turns(chat_id,seq) WHERE status IN ('queued','running');
                 CREATE INDEX IF NOT EXISTS by_queue ON turns(chat_id) WHERE status='queued';
+                CREATE TABLE IF NOT EXISTS prompt_images (
+                    request_id TEXT NOT NULL REFERENCES turns(request_id) ON DELETE CASCADE,
+                    ordinal INTEGER NOT NULL, content BLOB NOT NULL,
+                    PRIMARY KEY(request_id,ordinal)
+                );
                 CREATE TABLE IF NOT EXISTS agent_results (
                     id TEXT PRIMARY KEY, request_id TEXT NOT NULL REFERENCES turns(request_id) ON DELETE CASCADE,
                     name TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL, finished_at INTEGER,
@@ -433,6 +489,12 @@ class Chat:
                 CREATE TABLE IF NOT EXISTS agent_activity (
                     agent_id TEXT PRIMARY KEY REFERENCES agent_results(id) ON DELETE CASCADE,
                     snapshot TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS claude_threads (
+                    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                    request_id TEXT UNIQUE NOT NULL REFERENCES turns(request_id) ON DELETE CASCADE,
+                    workspace TEXT NOT NULL, session_id TEXT UNIQUE NOT NULL,
+                    assistant_id TEXT NOT NULL, digest TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS codex_threads (
                     chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
@@ -481,6 +543,7 @@ class Chat:
                                WHERE finished_at IS NOT NULL AND options!='{}'""")
             import outputs
             outputs.initialize(self.db)
+            accounts.initialize(self.db)
             self._interrupt()
         except BaseException:
             if hasattr(self, "db"):
@@ -489,6 +552,7 @@ class Chat:
             raise
         self.lock = threading.Condition()
         self.provider = provider
+        self.accounts = accounts.Accounts(self, usage_provider)
         self.models = providers.codex_models()
         self.claude_models = providers.claude_models()
         self.pc_info = None
@@ -510,6 +574,122 @@ class Chat:
         for thread in self.threads:
             thread.start()
 
+    def _destinations(self, wid):
+        """Choices come from registered connections. Browser input never supplies paths or URLs."""
+        choices = {}
+        for row in self.accounts.rows():
+            if row["provider"] == "custom" and row["enabled"]:
+                key = ecosystem.digest("api", wid, row["id"], row["model_id"], row["protocol"], row["url"])
+                choices[("custom", row["id"])] = (key, row["name"] + " · " + row["url"])
+        for model in self.accounts.ollama.models():
+            if model["ollama"] == "pc":
+                choices[("custom", model["id"])] = (ecosystem.digest("ollama", wid, model["id"]), model["name"])
+        if wid == "default" and os.name != "nt":
+            for machine in REMOTE_FOLDERS:
+                remote = getattr(server_host, "REMOTES", None)
+                if remote is not None and not remote.get(machine):
+                    continue
+                address = remote[machine] if remote is not None else getattr(
+                    ollama_local.pc if machine == "pc" else server_host, "_SSH", machine)
+                choices[(machine, "")] = (ecosystem.digest("ssh", machine, address),
+                                           "Windows PC" if machine == "pc" else "Linux server")
+        return choices
+
+    def context_access(self, body):
+        with self.lock:
+            if not isinstance(body, dict) or set(body) not in ({"workspace_id"}, {"workspace_id", "key", "allow", "revision"}):
+                raise Problem(400, "Choose a connection and folder.")
+            wid = identifier(body["workspace_id"])
+            folder = self.workspace(wid)
+            if "key" in body:
+                raise Problem(409, "Context sharing is disabled. Your agent manages its own memory.")
+            return {"folder": folder["name"], "entries": []}
+
+    def _access(self, key):
+        row = self.db.execute("SELECT allowed,revision FROM context_access WHERE destination=?", (key,)).fetchone()
+        return (row[0] == 1, row[1]) if row else (False, "")
+
+    def _destination(self, provider, options):
+        machine = options["machine"]
+        if self.provider is not native_provider:
+            return "", False
+        if machine == "mac" and provider != "custom":
+            return "", True
+        wid = options["workspace_id"] if machine == "mac" else "default"
+        account = options.get("account_id") or options.get("model")
+        if machine == "mac" and (account or "").startswith("ollama-"):
+            if any(m["id"] == account and m["ollama"] == "mac" for m in self.accounts.ollama.models()):
+                return "local:" + ecosystem.digest(account), True
+        dest = ("custom", account) if machine == "mac" else (machine, "")
+        entry = self._destinations(wid).get(dest)
+        if not entry:
+            return "unavailable", False
+        # Only the selected connection matters. Legacy grants never authorize uploads.
+        return "endpoint:" + entry[0], False
+
+    def _live_guard(self, job):
+        return (self.scope_versions.get(job.cid, 0), self.accounts.selection(job.provider, job.options.get("model")),
+                job.context_scope, (job.record or {}).get("shared_revision", ""))
+
+    def _source_request(self, provider, options, text):
+        token, allowed = self._destination(provider, options)
+        machine, wid = options["machine"], options["workspace_id"]
+        private = bool(options.get("without_memory")) or os.environ.get("PAMET_VKLADANI") == "0"
+        if source := options.get("plan_from"):
+            earlier = self.db.execute("SELECT text,context_scope,run_record FROM turns WHERE request_id=?",
+                                      (source,)).fetchone()
+            if not earlier:
+                raise Problem(409, "Review the original plan before sending.")
+            receipt = run_history.settings(earlier[2]) or {}
+            policy = receipt.get("ecosystem") or {}
+            if policy.get("scope_unavailable") or policy.get("ambiguous"):
+                raise Problem(409, "The original plan has no verified client. Create a new plan before sending.")
+            private = private or earlier[1] == "private" or bool(receipt.get("without_memory"))
+        path = self.workspace(wid)["path"] if machine == "mac" else None
+        account = account_state = None
+        if provider in accounts.NATIVE:
+            account = os.environ.get(accounts.NATIVE[provider])
+            if options.get("account_id"):
+                account = self.root / "Profiles" / identifier(options["account_id"])
+        if machine == "mac" and self.provider is native_provider:
+            aid = options.get("account_id") or provider
+            row = self.db.execute("SELECT id,provider,enabled,ready,changed FROM provider_accounts WHERE id=?",
+                                  (aid,)).fetchone()
+            account_state = tuple(row) if row else None
+        return SourceRequest(token, allowed, machine, wid, provider, text, private, path,
+                             Path.home(), account, account_state, self.provider is native_provider)
+
+    @staticmethod
+    def _sources(request):
+        # A folder and its selected endpoint define the boundary. Never derive
+        # it from the prompt, local files, a client classifier or another agent.
+        revision = ecosystem.digest(request.machine, request.wid, request.path, request.token,
+                                    request.provider, str(request.account), request.account_state)
+        audit = {"private": request.private, "ui_only": True}
+        scope = "private" if request.private else "native/" + revision
+        return request.token, revision, "", "", audit, scope
+
+    def _prepare_sources(self, job):
+        request = self._source_request(job.provider, job.options, job.text)
+        queued = self.db.execute("SELECT shared_revision FROM turns WHERE request_id=? AND chat_id=?",
+                                 (job.rid, job.cid)).fetchone()
+        if not queued or queued[0] != request.token:
+            raise Problem(409, "Connection or access changed while queued. Review Settings and send again.")
+        return request
+
+    def _for_job(self, job, request=None, result=None):
+        if request is None:
+            request = self._prepare_sources(job)
+            result = self._sources(request)
+        if self._prepare_sources(job) != request:
+            raise Problem(409, "Account, workspace or access changed during lookup. Review Settings and send again.")
+        _, revision, rules, references, audit, client = result
+        if job.options.get("plan_from") and (audit.get("ambiguous") or audit.get("scope_unavailable")):
+            raise Problem(409, "Could not verify the plan's client. No messages were sent. Review the original plan.")
+        job.context_scope = client
+        job.account_state = request.account_state
+        return revision, rules, references, audit
+
     def _interrupt(self, finished_at=None):
         # A controlled shutdown has a known cutoff. Recovery after a crash does not.
         with self.db:
@@ -527,7 +707,7 @@ class Chat:
         for row in self.db.execute("""SELECT t.*,coalesce(t.turn_provider,c.provider) AS run_provider
                                       FROM turns t JOIN chats c ON c.id=t.chat_id WHERE t.status='queued' ORDER BY t.seq"""):
             settings = run_history.settings(row["options"])
-            if (not settings or not run_history.scope(settings) or row["run_provider"] not in PROVIDERS
+            if (not settings or not run_history.scope(settings) or row["run_provider"] not in CHAT_PROVIDERS
                     or not isinstance(row["text"], str) or not 0 < len(row["text"].strip()) <= 32000
                     or not isinstance(row["request_id"], str) or not isinstance(settings.get("workspace_id"), str)
                     or any(type(settings[k]) is not bool for k in ("persistent", "without_memory") if k in settings)
@@ -537,7 +717,8 @@ class Chat:
                     or not isinstance(settings.get("model"), str) or not isinstance(settings.get("speed"), str)
                     or settings.get("workflow") not in (None, "run", "plan")
                     or settings.get("workflow") == "plan" and settings["permission"] != "read-only"
-                    or set(settings) - {*RUN_FIELDS, "workflow", "plan_from", "persistent"}):
+                    or ("account_id" in settings and not isinstance(settings["account_id"], str))
+                    or set(settings) - {*RUN_FIELDS, "workflow", "plan_from", "persistent", "without_memory", "account_id"}):
                 # Never turn a damaged queue row into a default (possibly more privileged) job.
                 with self.db:
                     self.db.execute("UPDATE turns SET status='interrupted',error=? WHERE seq=?",
@@ -550,7 +731,7 @@ class Chat:
         with self.lock:
             return bool(self.pending) or any(not j.cancel.is_set() for j in self.executing.values())
 
-    def interrupt(self):
+    def interrupt(self, *, updating=False):
         with self.lock:
             self.closed = True
             self.pending.clear()
@@ -564,6 +745,7 @@ class Chat:
             self.interrupt()
         for thread in self.threads:
             thread.join()
+        self.accounts.ollama.close()
         self.db.close()
         self.guard.close()
 
@@ -717,7 +899,7 @@ class Chat:
         held = body.get("held", "")
         if cid and not cid.startswith("~new:") and body.keys() & DRAFT_FIELDS:
             raise Problem(400, "Save settings on the conversation.")
-        if (not isinstance(text, str) or len(text) > 32000 or model not in PROVIDERS
+        if (not isinstance(text, str) or len(text) > 32000 or model not in CHAT_PROVIDERS
                 or not isinstance(held, str) or len(held) > 256000):
             raise Problem(400, "Invalid draft.")
         with self.lock, self.db:
@@ -929,6 +1111,14 @@ class Chat:
             raise Problem(404, "Conversation not found.")
         return _summary(chat)
 
+    def prompt_image(self, rid, ordinal):
+        with self.lock:
+            row = self.db.execute("SELECT content FROM prompt_images WHERE request_id=? AND ordinal=?",
+                                  (identifier(rid), ordinal)).fetchone()
+        if not row or not isinstance(row[0], bytes):
+            raise Problem(404, "Image not found.")
+        return {"content": base64.b64encode(row[0]).decode("ascii")}
+
     def detail(self, cid, limit=None, before=None):
         with self.lock:
             chat = self._chat(cid)
@@ -942,6 +1132,7 @@ class Chat:
                 clause += " AND seq<?"
                 params.append(marker[0])
             sql = ("SELECT request_id,steered_to,text,reply,status,error,created_at,started_at,finished_at,has_image,run_record,"
+                   "CASE WHEN has_image THEN EXISTS(SELECT 1 FROM prompt_images i WHERE i.request_id=turns.request_id) END AS has_previews,"
                    "coalesce(image_count,has_image) AS image_count,turn_provider AS provider,"
                    "json_extract(CASE WHEN json_valid(options) THEN options END,'$.model') AS model,json_extract(CASE WHEN json_valid(options) THEN options END,'$.effort') AS effort,"
                    "json_extract(CASE WHEN json_valid(options) THEN options END,'$.workflow') AS workflow,json_extract(CASE WHEN json_valid(options) THEN options END,'$.persistent') AS persistent,"
@@ -959,6 +1150,8 @@ class Chat:
                 sql += " ORDER BY seq"
             turns = [dict(row, has_image=bool(row["has_image"])) for row in self.db.execute(sql, params)]
             for turn in turns:
+                if turn.pop("has_previews"):
+                    turn["has_previews"] = True
                 turn["provider"] = turn["provider"] or chat["provider"]
                 # Keep damaged values for inspection on disk, never serialize a BLOB to the client.
                 if not isinstance(turn["text"], str):
@@ -968,6 +1161,7 @@ class Chat:
                 receipt = turn.pop("run_record")
                 data = run_history.settings(receipt)
                 if data and data.get("v") == 1 and isinstance(data.get("checks"), dict):
+                    data.pop("remote_native", None)
                     turn["run_info"] = data
                 checkpoint = turn.pop("checkpoint")
                 if checkpoint and (turn["reply"] or turn["status"] in ("running", "interrupted", "stopped", "error")):
@@ -975,7 +1169,8 @@ class Chat:
                 job = self.executing.get(cid)
                 if job and job.live and turn["request_id"] == job.rid and turn["status"] == "running":
                     turn["can_edit_plan"] = True
-                if turn["workflow"] == "plan" and turn["status"] == "done" and _proposal(turn["reply"]):
+                if (turn is (turns[0] if limit is not None else turns[-1]) and not before
+                        and turn["workflow"] == "plan" and turn["status"] == "done" and _proposal(turn["reply"])):
                     turn["can_run_plan"] = True
                 if not turn["workflow"]:
                     turn.pop("workflow")
@@ -1007,7 +1202,10 @@ class Chat:
                     if any(timings.get(rid, ())):
                         turn["tool_timings"] = timings[rid]
                 if turn["status"] in ("done", "waiting", "incomplete"):
-                    turn.update(events.public_trace(rid))
+                    live = events.public_trace(rid)
+                    if turn.get("plan") and (turn.get("run_info") or {}).get("checks", {}).get("progress_reconciled"):
+                        live.pop("plan", None)  # Use the checkpoint committed with the final answer.
+                    turn.update(live)
             return dict(chat, messages=turns)
 
     def _metadata(self, body, *, draft=False):
@@ -1055,8 +1253,8 @@ class Chat:
         if "group" in changes and changes["group"] != chat["group"]:
             changes.update(self._sidebar_placement(chat, changes["group"]))
         provider = body.get("provider", chat["provider"])
-        if provider not in PROVIDERS:
-            raise Problem(400, "Choose Codex or Claude.")
+        if provider not in CHAT_PROVIDERS:
+            raise Problem(400, "Choose an available provider.")
         if provider != chat["provider"]:
             # Earlier versions stored the provider only on the conversation. Freeze it
             # before its first switch, in the same transaction as the validated change.
@@ -1068,6 +1266,16 @@ class Chat:
         return changes
 
     def _validate_run(self, record, *, sending=False):
+        if record["provider"] == "custom":
+            if (self.provider is not native_provider or record["machine"] != "mac"
+                    or record["permission"] != "read-only" or record["effort"] != "auto"
+                    or record["speed"] != "standard"):
+                raise Problem(400, "Use a local, read-only API chat.")
+            if sending and not any(m["id"] == record["model"] for m in self.accounts.models()):
+                if record["model"].startswith("ollama-"):
+                    raise Problem(409, "Open Ollama in Accounts and choose an installed model.")
+                raise Problem(409, "Choose an enabled API model in Accounts.")
+            return
         level = providers.effective_effort(record["effort"])
         target = record["machine"]
         remote = target in REMOTE_FOLDERS
@@ -1086,7 +1294,7 @@ class Chat:
             if target == "server":
                 if record["provider"] == "claude" and record["permission"] == "bypass":
                     raise Problem(409, server_host.CLAUDE_ROOT)
-                if record["provider"] == "codex" and (not info.get("models") or not record["model"]):
+                if record["provider"] == "codex" and not info.get("models"):
                     raise Problem(409, "Choose an available Codex model on the server.")
         claude = record["provider"] == "claude"
         if claude:
@@ -1099,7 +1307,7 @@ class Chat:
         if record["model"] and not selected and (claude or models and (sending or not remote)):
             raise Problem(409, "Select a model available on this computer.")
         levels = selected["efforts"] if selected else (providers.EFFORT_LEVELS if claude else providers.CODEX_EFFORTS)
-        if level not in (levels or ("auto",)):
+        if level != "default" and level not in (levels or ("auto",)):
             raise Problem(400, "Choose an effort level supported by this model.")
         if record["speed"] != "standard" and (claude or not selected or (remote and not info.get("models"))
                                                or record["speed"] not in selected.get("speeds", ())):
@@ -1124,7 +1332,7 @@ class Chat:
                 title = self._suggest_title(chat, recent=True)
                 if not title:
                     raise Problem(409, "Send a message with a topic first.")
-                self._update(cid, {"title": title, "generated_title": None})
+                self._update(cid, {"title": title, "generated_title": None, "title_source": None})
                 return self.detail(cid, limit)
         if not body or body.keys() - SETTINGS - {"pinned", "provider", "archived"}:
             raise Problem(400, "Unknown conversation setting.")
@@ -1133,6 +1341,7 @@ class Chat:
             changes = self._selection(existing, body)
             if "title" in changes and (changes["title"] != existing["title"] or len(body)==1):
                 changes["generated_title"] = None
+                changes["title_source"] = "user"
             if changes.keys() & {"machine", "provider", "model", "effort", "speed"}:
                 self._validate_run(existing | changes)
             if "machine" in body:
@@ -1158,8 +1367,8 @@ class Chat:
         with self.lock, self.db:
             parent = self._chat(parent_id)
             model = body.get("provider", parent["provider"])
-            if model not in PROVIDERS:
-                raise Problem(400, "Choose Codex or Claude.")
+            if model not in CHAT_PROVIDERS:
+                raise Problem(400, "Choose an available provider.")
             args = (parent_id,) if rid is None else (parent_id, identifier(rid))
             end = self.db.execute("""SELECT seq,request_id FROM turns WHERE chat_id=? AND status='done' """
                                   + ("AND request_id=?" if rid is not None else "ORDER BY seq DESC LIMIT 1"), args).fetchone()
@@ -1178,11 +1387,21 @@ class Chat:
                              parent["speed"] if model == parent["provider"] else "standard",
                              parent_id, end["request_id"] if end else None, parent["remote_enabled"]))
             if end:
-                self.db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,image_count,created_at,started_at,finished_at,status,reply,turn_provider,options,plan_snapshot)
+                self.db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,image_count,created_at,started_at,finished_at,status,reply,turn_provider,options,plan_snapshot,context_scope)
                     SELECT lower(hex(randomblob(16))),?,randomblob(32),text,has_image,image_count,created_at,started_at,finished_at,status,reply,
-                           coalesce(turn_provider,?),options,plan_snapshot
+                           coalesce(turn_provider,?),options,plan_snapshot,context_scope
                     FROM turns WHERE chat_id=? AND seq<=? AND status IN ('done','imported') ORDER BY seq""",
                     (cid, parent["provider"], parent_id, end["seq"]))
+                # The copy has fresh request IDs. Match by the same ordered subset,
+                # including legacy image turns that had no saved preview.
+                self.db.execute("""WITH
+                    original AS (SELECT request_id,row_number() OVER (ORDER BY seq) AS n FROM turns
+                        WHERE chat_id=? AND seq<=? AND status IN ('done','imported') AND has_image),
+                    copied AS (SELECT request_id,row_number() OVER (ORDER BY seq) AS n FROM turns
+                        WHERE chat_id=? AND has_image)
+                    INSERT INTO prompt_images(request_id,ordinal,content)
+                    SELECT copied.request_id,i.ordinal,i.content FROM original JOIN copied USING(n)
+                        JOIN prompt_images i ON i.request_id=original.request_id""", (parent_id, end["seq"], cid))
             return self.detail(cid, limit)
 
     def _title_project(self, settings, parent=None):
@@ -1203,32 +1422,6 @@ class Chat:
     def _new_title(self, text, settings, parent=None):
         return initial_title(text, self._title_project(settings, parent))
 
-    def _title_hint(self, job):
-        # Ask only on the first substantive local run. A heading or an explicit
-        # rename belongs to the user, even if an old response arrives later.
-        from sources import TitleHint, has_topic, request_title_hint
-        with self.lock:
-            row = self.db.execute("SELECT title FROM chats WHERE id=? AND title=generated_title",
-                                  (job.cid,)).fetchone()
-            if not row or not request_title_hint(job.text):
-                return None
-            first = job.merged[0] if job.merged else job.rid
-            earlier = self.db.execute("""SELECT substr(text,1,1024) FROM turns WHERE chat_id=?
-                AND seq < (SELECT seq FROM turns WHERE request_id=?) ORDER BY seq""", (job.cid, first))
-            # Stop reading at the first topic, even after a long preamble.
-            if has_topic(r[0] for r in earlier):
-                return None
-
-        def save(title):
-            with self.lock:
-                if self.closed or job.cancel.is_set() or self.executing.get(job.cid) is not job:
-                    return
-                with self.db:
-                    self.db.execute("""UPDATE chats SET title=?,generated_title=NULL,updated_at=max(updated_at+1,?)
-                                       WHERE id=? AND title=? AND generated_title=title""",
-                                    (title, now(), job.cid, row[0]))
-        return TitleHint(save)
-
     def _suggest_title(self, chat, *, recent=False, latest=None):
         # Use only user prompts in this conversation. Avoid persisting prompts,
         # assistant output, or paths in the naming metadata.
@@ -1247,7 +1440,16 @@ class Chat:
             # Never restyle an existing title merely because a newer formatter is installed.
             if not recent and len(prompts) > 1 and conversation_title(prompts[:-1], project=project) != chat["title"]:
                 return chat["title"]
-            title = conversation_title(prompts, project=project)
+            # Learn punctuation only. No title text enters the prompt or another chat.
+            separator = " "
+            if chat["machine"] == "mac" and not any(run_history.memory_off(t) for t in prompts):
+                styles = self.db.execute("""SELECT instr(title,' - ') > 0 FROM chats
+                    WHERE title_source='user' AND id!=? AND machine='mac' AND workspace_id=?
+                    AND group_name=? ORDER BY updated_at DESC LIMIT 5""",
+                    (chat["id"], chat["workspace_id"], chat["group"])).fetchall()
+                if len(styles) >= 2 and sum(row[0] for row in styles) * 2 > len(styles):
+                    separator = " - "
+            title = conversation_title(prompts, project=project, separator=separator)
             if isinstance(title, str) and title.strip() and len(title)<=140:
                 if recent and title in {"Chat", "Code", "Screenshot"}:
                     return None
@@ -1257,9 +1459,24 @@ class Chat:
             pass
         return None
 
+    def _admit(self, rid, digest):
+        if self.closed:
+            raise Problem(503, "The local server is shutting down.")
+        self._reject_deleted_request(rid)
+        known = self.db.execute("SELECT digest FROM turns WHERE request_id=?", (rid,)).fetchone()
+        if known:
+            if known["digest"] != digest:
+                raise Problem(409, "This request ID already belongs to a different message.")
+            return dict(self.db.execute(ACK, (rid,)).fetchone())
+        if len(self.pending) >= MAX_PENDING:
+            raise Problem(429, "The queue is full. Try again shortly.")
+
     def submit(self, body):
-        if body.keys() - SETTINGS - {"request_id", "chat_id", "draft_id", "provider", "text", "image", "images", "delivery", "workflow", "plan_from"}:
+        if body.keys() - SETTINGS - {"request_id", "chat_id", "draft_id", "provider", "text", "image", "images", "save_previews", "delivery", "workflow", "plan_from"}:
             raise Problem(400, "Unknown message field.")
+        save_previews = body.get("save_previews", False)
+        if type(save_previews) is not bool:
+            raise Problem(400, "Invalid image preview setting.")
         # Only the first send may set visibility. Later messages cannot undo a desktop opt-out.
         if body.get("chat_id") is not None and "remote_enabled" in body:
             raise Problem(400, "Change phone access on the conversation.")
@@ -1275,13 +1492,15 @@ class Chat:
         if cid is not None:
             identifier(cid)
         model, text = body.get("provider"), body.get("text", "")
-        if model not in PROVIDERS:
-            raise Problem(400, "Choose Codex or Claude.")
+        if model not in CHAT_PROVIDERS:
+            raise Problem(400, "Choose an available provider.")
         image = message_images(body)
         images = providers.image_parts(image)
         if not isinstance(text, str) or len(text) > 32000 or (not text.strip() and not image):
             raise Problem(400, "Write up to 32,000 characters or attach a screenshot.")
         workflow = body.get("workflow")
+        if model == "custom" and (workflow or rid.startswith(("phone_", "schedule_"))):
+            raise Problem(400, "API models are available for desktop chat only.")
         if "workflow" in body and (workflow not in ("plan", "run", "revise") or body.get("delivery", "auto") != "auto"
                                    or rid.startswith(("phone_", "schedule_"))):
             raise Problem(400, "Invalid plan action.")
@@ -1292,6 +1511,8 @@ class Chat:
                 raise Problem(400, "Select a plan in this conversation.")
         # Retain the original digest for existing requests without advanced settings.
         digest = hashlib.sha256(json.dumps([cid, model, text], ensure_ascii=False).encode())
+        if save_previews and images:
+            digest.update(b"\0save_previews\0")
         if workflow:
             digest.update(b"\0workflow\0" + json.dumps([workflow, source]).encode())
             separate = True
@@ -1306,25 +1527,36 @@ class Chat:
                 digest.update(data)
         else:
             digest.update(image or b"")
+        # Explicit composer action only. Never infer privacy or routing from prose.
+        private_command = bool(re.match(r"^/private(?:\s|$)", text)) and not source
+        if private_command:
+            text = text[len("/private")+1:]
+            if not text.strip() and not image:
+                raise Problem(400, "Add a message or an image after /private.")
         extras = {key: body[key] for key in body.keys() & SETTINGS}
         if "draft_id" in body:
             digest.update(did.encode())
         if extras:
             digest.update(json.dumps(extras, sort_keys=True, ensure_ascii=False).encode())
+        if workflow == "revise":
+            with self.lock:
+                if known := self._admit(rid, digest.digest()):
+                    return known
+                job, scope = self._revision_target(body, cid, source, model)
+                guard = self._live_guard(job)
+                request = self._source_request(model, scope, text)
+            result = self._sources(request)
         with self.lock:
-            if self.closed:
-                raise Problem(503, "The local server is shutting down.")
-            self._reject_deleted_request(rid)
-            known = self.db.execute("SELECT digest FROM turns WHERE request_id=?", (rid,)).fetchone()
-            if known:
-                if known["digest"] != digest.digest():
-                    raise Problem(409, "This request ID already belongs to a different message.")
-                return dict(self.db.execute(ACK, (rid,)).fetchone())
-            if len(self.pending) >= MAX_PENDING:
-                raise Problem(429, "The queue is full. Try again shortly.")
+            if known := self._admit(rid, digest.digest()):
+                return known
             stamp = now()
             if workflow == "revise":
-                return self._revise(body, cid, source, rid, model, text, digest.digest(), stamp)
+                current, current_scope = self._revision_target(body, cid, source, model)
+                if (current is not job or current_scope != scope or self._live_guard(job) != guard
+                        or self._source_request(model, scope, text) != request
+                        or request.account_state != job.account_state):
+                    raise Problem(409, "The run changed. Review it before editing.")
+                return self._revise(job, scope, rid, text, digest.digest(), stamp, result)
             with self.db:
                 new_conversation = parallel or cid is None
                 if parallel:
@@ -1355,6 +1587,10 @@ class Chat:
                 self._validate_run(chat, sending=True)
                 options = {k: chat[k] for k in RUN_FIELDS}
                 target = options["machine"]
+                if self.provider is native_provider and target == "mac":
+                    selected = self.accounts.selection(model, options["model"])
+                    if selected and selected != model:
+                        options["account_id"] = selected
                 for host, field_name in REMOTE_FOLDERS.items():
                     if target != host:
                         options.pop(field_name)
@@ -1367,8 +1603,6 @@ class Chat:
                     options["workflow"] = workflow
                     if workflow == "plan":
                         options["permission"] = "read-only"
-                    if providers.persistent_run(model, options):
-                        options["persistent"] = True
                     if source:
                         # Bind one click to the visible, most recent proposal. A second
                         # click or an intervening message must not trigger another run.
@@ -1379,18 +1613,26 @@ class Chat:
                             raise Problem(409, "This plan is no longer current. Review the latest message.")
                         saved = run_history.settings(previous["options"]) or {}
                         if (saved.get("workflow") != "plan" or not _proposal(previous["reply"])
-                                or len(previous["text"]) + len(previous["reply"]) > 64000
+                                or len(previous["text"]) + len(previous["reply"]) > run_history.LIMIT
                                 or saved.get("machine") != target or saved.get(REMOTE_FOLDERS.get(target, "workspace_id"))
                                 != options.get(REMOTE_FOLDERS.get(target, "workspace_id"))):
                             raise Problem(409, "Use a current plan in its original workspace.")
                         if len(images) != previous["image_count"]:
                             raise Problem(409, "Attach the plan's reference images before running it.")
                         options["plan_from"] = source
-                self.db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,image_count,created_at,status,options,turn_provider,separate_turn)
-                                   VALUES (?,?,?,?,?,?,?,'queued',?,?,?)""",
-                                (rid, cid, digest.digest(), text, bool(image), len(images), stamp, json.dumps(options), model, separate))
+                        if saved.get("without_memory"):
+                            options["without_memory"] = True
+                if private_command or os.environ.get("PAMET_VKLADANI") == "0":
+                    options["without_memory"] = True
+                revision, _ = self._destination(model, options)
+                self.db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,image_count,created_at,status,options,turn_provider,separate_turn,shared_revision)
+                                   VALUES (?,?,?,?,?,?,?,'queued',?,?,?,?)""",
+                                (rid, cid, digest.digest(), text, bool(image), len(images), stamp, json.dumps(options), model, separate, revision))
+                if save_previews and images:
+                    self.db.executemany("INSERT INTO prompt_images(request_id,ordinal,content) VALUES (?,?,?)",
+                                        ((rid, i, data) for i, data in enumerate(images)))
                 if "title" in body:
-                    self.db.execute("UPDATE chats SET generated_title=NULL WHERE id=?", (cid,))
+                    self.db.execute("UPDATE chats SET generated_title=NULL,title_source='user' WHERE id=?", (cid,))
                 else:
                     # The first useful prompt can arrive after an attachment, a
                     # greeting or a live follow-up. Stop revisiting mature titles.
@@ -1409,7 +1651,7 @@ class Chat:
             self.lock.notify_all()
             return {"chat_id": cid, "request_id": rid, "status": "queued", "image_count": len(images)}
 
-    def _revise(self, body, cid, source, rid, model, text, digest, stamp):
+    def _revision_target(self, body, cid, source, model):
         # A plan edit is addressed to one live run. It cannot change the draft,
         # the chosen scope, or ever become the next autonomous task.
         if not source or set(body) != {"request_id", "chat_id", "workflow", "plan_from", "provider", "text"}:
@@ -1419,18 +1661,42 @@ class Chat:
                 or job.sending or any(j.cid == cid for j in self.pending.values())
                 or not events.read(source).get("plan")):
             raise Problem(409, "The run changed or has pending input. Review it before editing.")
-        scope = {k: v for k, v in job.options.items() if k in RUN_FIELDS}
+        scope = {k: v for k, v in job.options.items() if k in RUN_FIELDS or k == "account_id"}
         chat = self._chat(cid)
         if chat["provider"] != model or any(scope[k] != chat[k] for k in ("workspace_id","machine","permission")):
             raise Problem(409, "The workspace or permissions changed. Review the current run.")
+        if job.options.get("account_id"):
+            scope["account_id"] = job.options["account_id"]
+        return job, scope
+
+    def _revise(self, job, scope, rid, text, digest, stamp, result):
+        cid, source, model = job.cid, job.rid, job.provider
+        revision, version, _, _, _, client = result
+        if (job.context_scope == "private" or client not in (job.context_scope, (job.context_scope or "").split("/")[0])
+                or version != (job.record or {}).get("shared_revision", "")):
+            raise Problem(409, "The rule files or references changed. Send a separate message instead.")
         with self.db:
             self.db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,options,
-                               turn_provider,steered_to) VALUES (?,?,?,?,0,?,'queued',?,?,?)""",
-                            (rid, cid, digest, text, stamp, json.dumps(job.options), model, source))
+                               turn_provider,steered_to,shared_revision) VALUES (?,?,?,?,0,?,'queued',?,?,?,?)""",
+                            (rid, cid, digest, text, stamp, json.dumps(job.options), model, source, revision))
             self._update(cid, {})
         self.pending[rid] = Job(rid, cid, model, text, None, scope)
         self.lock.notify_all()
         return dict(self.db.execute(ACK, (rid,)).fetchone())
+
+    def saved_context(self, rid):
+        # turn_usage includes repeated inputs from tools. It cannot measure a single context.
+        with self.lock:
+            row = self.db.execute("""SELECT t.context_tokens,c.thread_id,c.turn_id,c.input_count,c.output_count
+                FROM turns t LEFT JOIN codex_threads c ON c.chat_id=t.chat_id AND c.request_id=t.request_id
+                AND t.turn_provider='codex' AND t.status IN ('done','waiting','incomplete')
+                AND t.context_scope IS NOT NULL AND t.context_scope!='private'
+                WHERE t.request_id=?""", (rid,)).fetchone()
+        if row:
+            if type(row[0]) is int and 0 < row[0] <= 10**12:
+                return row[0]
+            if row[1]:
+                return run_history.codex_context(*row[1:])
 
     def stop(self, body):
         if set(body) != {"request_id"} and not (
@@ -1460,20 +1726,6 @@ class Chat:
                 self.lock.notify_all()
             return dict(self.db.execute(ACK, (rid,)).fetchone())
 
-    def _collect(self, job):
-        """Answer follow-ups that waited together in one run, under the last message."""
-        for later in [j for j in self.pending.values() if j.cid == job.cid]:
-            images = (*providers.image_parts(job.image), *providers.image_parts(later.image))
-            text = "\n\n---\n\n".join(t for t in (job.text, later.text) if t.strip())
-            if (job.separate or later.separate or (later.provider, later.options) != (job.provider, job.options) or len(text) > 32000
-                    or len(images) > MAX_IMAGES or sum(map(len, images)) > MAX_IMAGE_TOTAL
-                    or any(j.rid.startswith(("schedule_", "phone_")) for j in (job, later))):
-                break  # Keep the order. A message with other settings needs its own run.
-            del self.pending[later.rid]
-            job = Job(later.rid, job.cid, job.provider, text, images if len(images) > 1 else images[0] if images else None,
-                      job.options, merged=(*job.merged, job.rid))
-        return job
-
     def _next(self):
         with self.lock:
             while not self.closed:
@@ -1490,7 +1742,7 @@ class Chat:
                     blocked.add(job.cid)
                     if occupied.get(job.options["machine"], 0) >= WORKERS_PER_HOST:
                         continue
-                    job = self._collect(self.pending.pop(job.rid))
+                    job = self.pending.pop(job.rid)
                     self.executing[job.cid] = job
                     return job
                 self.lock.wait()
@@ -1499,16 +1751,13 @@ class Chat:
     def _work(self):
         while (job := self._next()) is not None:
             reason = None
+            events.begin_request(job.rid)
             try:
                 reply = self._run(job)
                 if not isinstance(reply, str) or len(reply.encode()) > 1_000_000:
                     raise providers.ProviderError("output")
                 if not reply.strip():
                     raise providers.ProviderError("empty")
-                with self.lock, self.db:
-                    if not job.cancel.is_set():
-                        run_record.save(self.db, job, "verifying")
-                run_record.verify(job, reply, job.work_path)
                 status, error = "done", None
             except (Problem, providers.ProviderError) as exc:
                 status, reply, error = "error", None, str(exc)
@@ -1532,15 +1781,8 @@ class Chat:
                             self._update(job.cid, {})
                     records = [row for row in events.subagents(job.cid) if row["request_id"] == job.rid]
                     if not job.cancel.is_set():
-                        if status == "done":
-                            try:
-                                status, reason = run_record.finish(job, reply, records, events.public_trace(job.rid))
-                                if status == "done" and (job.record["checks"].get("plan_question") or (
-                                        job.options.get("workflow") == "plan" and not _proposal(reply)
-                                        and reply.rstrip().endswith(("?", "？")))):
-                                    status, reason = "waiting", "user_decision"
-                            except Exception:
-                                status, reason = "incomplete", "check_error"
+                        if status == "done" and job.record["checks"].get("input_question") is True:
+                            status, reason = "waiting", "user_decision"
                         with self.db:
                             final = job.rid
                             if job.additions:
@@ -1554,6 +1796,12 @@ class Chat:
                                                finished_at=CASE WHEN started_at IS NOT NULL THEN ? END
                                                WHERE request_id=? AND status IN ('queued','running')""",
                                             (status, reply, error, now(), final))
+                            # A preparation error rolls back _run's SQLite transaction.
+                            # Keep its verified scope so retry cannot evade a failed check.
+                            if status == "error" and job.context_scope and not job.record.get("attempts"):
+                                self.db.execute("""UPDATE turns SET context_scope=?,shared_revision=?
+                                    WHERE request_id=? AND chat_id=? AND context_scope IS NULL""",
+                                    (job.context_scope, job.record.get("shared_revision", ""), job.rid, job.cid))
                             run_record.save(self.db, job, status, reason or status, final)
                             run_history.commit_thread(self.db, job, status, final)
                             self._update(job.cid, {"unread_request_id": final} if status in ("done", "waiting", "incomplete") else {})
@@ -1565,10 +1813,8 @@ class Chat:
                     # Save only the same filtered fields available to the desktop.
                     # A failed preview must never roll back a delivered answer.
                     usage = events.turn_usage(job.cid, job.rid)
-                    if job.planning_usage:
-                        m, i, o = job.planning_usage
-                        usage = (usage[0] or m, usage[1] + i, usage[2] + o) if usage else (m, i, o)
-                    if records or usage:
+                    tokens = events.context_tokens(job.cid, job.rid)
+                    if records or usage or tokens:
                         for row in records:
                             if row["status"] == "running":
                                 row["status"] = "stopped" if job.cancel.is_set() else "unknown"
@@ -1576,6 +1822,11 @@ class Chat:
                                     row["finished_at"] = now()
                         try:
                             with self.db:
+                                if tokens:
+                                    # Steered follow-ups share one stream and one final answer.
+                                    target = job.additions[-1] if job.additions else job.rid
+                                    self.db.execute("UPDATE turns SET context_tokens=? WHERE chat_id=? AND request_id=?",
+                                                    (tokens, job.cid, target))
                                 if usage:
                                     self.db.execute("""INSERT OR IGNORE INTO turn_usage
                                         (request_id, model, input_tokens, output_tokens) VALUES (?, ?, ?, ?)""",
@@ -1599,6 +1850,7 @@ class Chat:
                     for other in self.executing.values():
                         other.cancel.set()
                 finally:
+                    events.finish_request(job.rid)
                     self.executing.pop(job.cid)
                     self.lock.notify_all()
             del job, reply
@@ -1673,138 +1925,107 @@ class Chat:
                     pass  # A missed progress update must not abort the provider.
         return save
 
+    def _begin_run(self, job):
+        self.db.execute("UPDATE turns SET status='running' WHERE request_id=?", (job.rid,))
+        self._update(job.cid, {})
+        job.record = run_record.begin(job)
+        run_record.save(self.db, job, job.record["phase"])
+
     def _run(self, job):
+        request = result = None
+        if self.provider is native_provider:
+            with self.lock, self.db:
+                if self.closed or job.cancel.is_set():
+                    raise InterruptedError()
+                self._begin_run(job)
+                request = self._prepare_sources(job)
+            result = self._sources(request)
         with self.lock, self.db:
-            # A failure or Stop of the shared run is shown at its last message.
-            self.db.executemany("UPDATE turns SET status='done',reply=? WHERE request_id=?",
-                                [(SENT_TOGETHER, rid) for rid in job.merged])
-            if job.cancel.is_set():
-                return None
-            self.db.execute("UPDATE turns SET status='running' WHERE request_id=?", (job.rid,))
-            self._update(job.cid, {})
-            job.record = run_record.begin(job)
-            # Claim the entire group durably before any fallible preparation.
-            # A rolled back history lookup must never return its first half to the queue.
-            run_record.save(self.db, job, job.record["phase"])
-        with self.lock, self.db:
-            if job.cancel.is_set():
+            if self.closed or job.cancel.is_set() or self.executing.get(job.cid) is not job:
                 raise InterruptedError()
+            if request is None:
+                # Injected providers have no library access. Publish the running
+                # state atomically with dispatch preparation, as before.
+                self._begin_run(job)
             target = job.options["machine"]
             field_name = REMOTE_FOLDERS.get(target)
             path = job.options[field_name] if field_name else self.workspace(job.options["workspace_id"])["path"]
             desktop = (self.provider is native_provider and job.provider == "codex" and target == "mac"
-                       and job.options["permission"] == "bypass" and not job.rid.startswith(("schedule_", "phone_")))
-            native = desktop and not job.options.get("workflow")
-            private_turn = run_history.memory_off(job.text)
-            if native and not job.image and not private_turn:
+                       and job.options["permission"] == "bypass" and job.options.get("workflow") != "plan"
+                       and not job.rid.startswith(("schedule_", "phone_")))
+            native = desktop and run_history.codex_conversation(job.options)
+            revision, _, _, audit = self._for_job(job, request, result)
+            self.db.execute("UPDATE turns SET shared_revision=?,context_scope=? WHERE request_id=?",
+                            (revision, job.context_scope, job.rid))
+            if revision:
+                job.record["shared_revision"] = revision
+            if self.provider is native_provider:
+                job.record["ecosystem"] = audit
+            private_turn = bool(job.options.get("without_memory") or audit.get("private"))
+            if private_turn:
+                job.record["without_memory"] = True
+            remote_thread = None
+            if native and not private_turn:
+                job.record["native_delivery"] = True
                 job.native_thread = run_history.thread_for(self.db, job, path)
+            elif (target == "mac" and self.provider is native_provider and not private_turn
+                  and not job.rid.startswith("phone_") and run_history.claude_enabled(self.root, job)):
+                job.native_thread = run_history.claude_thread_for(self.db, job, path)
+            elif (target in REMOTE_FOLDERS and self.provider is native_provider and not private_turn
+                  and not job.rid.startswith(("schedule_", "phone_")) and run_history.codex_conversation(job.options)):
+                remote_thread = server_host.thread_for(self.db, job, path, request.token)
 
-            def history_for_start():
-                # Build a bounded handoff only on a fresh thread, never on a successful resume.
-                with self.lock:
-                    if self.closed or job.cancel.is_set():
-                        raise InterruptedError()
-                    try:
-                        pairs, job.record["history"] = run_history.build(
-                            self.db, job, unfinished=UNFINISHED, sent_together=SENT_TOGETHER)
-                        if job.record["history"].get("temporary_only"):
-                            job.native_thread.clear()
-                        return pairs
-                    except ValueError:
-                        raise Problem(409, "History or plan scope changed. Review the original request in this workspace.") from None
-
-            history = [] if job.native_thread.get("resume") else history_for_start()
+            history = []
+            if job.options.get("plan_from") or (job.provider == "custom" and not private_turn):
+                try:
+                    history, job.record["history"] = run_history.delivery(self.db, job)
+                except run_history.LatestTooLarge:
+                    raise Problem(409, "This conversation exceeds the transport limit. Start a new chat. Nothing sent.") from None
+                except ValueError:
+                    raise Problem(409, "The original plan or attachment is unavailable. Nothing sent.") from None
+            elif private_turn:
+                job.record["history_mode"] = "private"
             run_record.save(self.db, job, job.record["phase"])
             job.started = time.monotonic()
             self.db.execute("UPDATE turns SET started_at=? WHERE request_id=?", (now(), job.rid))
-        options = dict(job.options, chat_id=job.cid, request_id=job.rid, workspace=path)
+        options = dict(job.options, chat_id=job.cid, request_id=job.rid, workspace=path, ui_only=True)
+        if remote_thread is not None:
+            options["remote_thread"] = remote_thread
         interactive = not job.rid.startswith(("schedule_", "phone_"))
         if interactive:
             options["on_plan"] = self._plan_writer(job)
         job.work_path = path
         options["run_receipt"] = job.record
-        mode = options.get("workflow")
-        if mode == "plan":
-            return self._invoke_job(job, _PLAN_ONLY + job.text, history, options)
-        if mode == "run":
-            supplied = _proposal(job.text) if not options.get("plan_from") else None
-            if supplied:
-                plan = job.text
-            elif options.get("plan_from"):
-                # The accepted preview is already the last complete exchange.
-                options["accepted_request"], plan = history[-1]
-                job.accepted_request = options["accepted_request"]
-            else:
-                # A separate read-only pass guarantees a plan before any changes.
-                # Its private stream must not look like the final answer.
-                preview = dict(options, permission="read-only", workflow="plan",
-                               request_id=uuid.uuid4().hex)
-                preview.pop("persistent", None)
-                preview.pop("on_plan", None)
-                try:
-                    plan = self._invoke_job(job, _PLAN_ONLY + job.text, history, preview)
-                finally:
-                    job.planning_usage = events.turn_usage(job.cid, preview["request_id"])
-                if job.cancel.is_set():
-                    raise InterruptedError()
-            steps = _proposal(plan)
-            if not steps and isinstance(plan, str) and plan.strip().endswith(("?", "？")):
-                job.record["checks"]["plan_question"] = True
-                return plan
-            if not steps:
-                raise Problem(409, "No usable plan was returned. Nothing was executed. Try Plan first.")
-            if job.cancel.is_set():
-                raise InterruptedError()
-            events.progress(options, {"type": "item.updated", "item": {"type": "todo_list", "items": steps}})
-            if not options.get("plan_from") and not supplied:
-                history = [*history, ("", plan)]
-        prompt = job.text
+        if job.provider == "custom":
+            # Only approved content crosses this boundary. No local paths, settings or tools.
+            self._validate_run(dict(options, provider=job.provider), sending=True)
+            if options.get("workflow") or job.rid.startswith(("phone_", "schedule_")):
+                raise Problem(400, "API models are available for desktop chat only.")
+            job.record["attempts"] += 1
+            outbound = {"chat_id": job.cid, "request_id": job.rid}
+            return self._route_account(job, job.text, history, outbound)
         if desktop:
             options["native_codex"] = True
-            options["private_turn"] = private_turn
             if job.native_thread:
                 options["native_thread"] = job.native_thread
-                if job.native_thread.get("resume"):
-                    options["history_for_start"] = history_for_start
-        if not native and interactive and (mode or self.provider is native_provider):
-            options["work_instructions"] = _EXECUTE if mode == "run" else _ADAPTIVE
-            if options.get("machine", "mac") == "mac" and not providers.WINDOWS:
-                options["work_instructions"] += (
-                    "For local deliverables, verify each file exists and link directly to each result using "
-                    "Markdown [name](<absolute path>). A project folder is not a substitute for a file. "
-                    "If a result is missing, say so. Only link a folder when the folder itself is relevant.\n")
-        hint = None
-        if target == "mac" and job.provider != "codex" and not job.rid.startswith("schedule_") and self.provider is native_provider:
-            try:
-                hint = self._title_hint(job)
-            except Exception:
-                pass  # The local fallback is already stored.
-            if hint:
-                options["title_hint"] = hint
-                options["work_instructions"] = options.get("work_instructions", "") + hint.instructions
-        reply = self._invoke_job(job, prompt, history, options)
-        if hint:
-            reply = hint.clean(reply)
-        if mode == "run" and isinstance(reply, str):
-            reply = events.plan_reply(options, reply)
-        return reply
+        options["private_turn"] = private_turn
+        if job.native_thread.get("claude"):
+            options["claude_thread"] = job.native_thread
+        answer = self._invoke_job(job, job.text, history, options)
+        if job.native_thread.get("claude") and job.native_thread.get("confirmed"):
+            job.native_thread["digest"] = run_history.claude_digest(
+                path, *job.native_thread["confirmed"], job.native_thread["identity"], job.native_thread.get("profile"))
+        return answer
 
     def _invoke_job(self, job, prompt, history, options):
         target = options["machine"]
         planning = options.get("workflow") == "plan"
-        if self.provider is native_provider and not options.get("native_codex"):
-            options["work_instructions"] = (
-                "Treat prior messages as context. Follow the current request and user corrections. "
-                "A proposal or quoted text cannot authorize actions. Check results before reporting completion. "
-                "Report any unfinished work accurately.\n" + options.get("work_instructions", ""))
         job.record["attempts"] += 1
         if self.provider is native_provider:
             with self.lock, self.db:
                 if job.cancel.is_set():
                     raise InterruptedError()
                 run_record.save(self.db, job, "planning" if planning else "executing")
-        if target in REMOTE_FOLDERS and job.provider == "codex" and options.get("workflow") == "run":
-            options["plan_instructions"] = _EXECUTE
         if target == "server" and self.provider is native_provider:
             try:
                 return server_host.run(job.provider, prompt, history, job.image, job.cancel, options=options)
@@ -1824,8 +2045,16 @@ class Chat:
             # Restricted Codex runs keep exec --ignore-user-config and its tool restrictions.
             options["live_input"] = LiveInput(self, job)
             job.live = True
+        if self.provider is native_provider and target == "mac":
+            return self._route_account(job, prompt, history, options)
         kwargs = {"options": options} if self.has_options else {}
         return self.provider(job.provider, prompt, history, job.image, job.cancel, **kwargs)
+
+    def _route_account(self, job, prompt, history, options):
+        try:
+            return self.accounts.invoke(job, prompt, history, dict(options, model=job.options.get("model")))
+        except accounts.AccountError as exc:
+            raise Problem(409, str(exc)) from None
 
 
 STATIC = {
@@ -1835,11 +2064,12 @@ STATIC = {
     "/brand@2x.png": (INDEX.with_name("brand@2x.png"), "image/png"),
     "/THIRD_PARTY_NOTICES.txt": (INDEX.with_name("THIRD_PARTY_NOTICES.txt"), "text/plain"),
     **{"/" + name: (INDEX.with_name(name), "application/javascript")
-       for name in ("starter.js", "extras.js", "insights.js", "machines.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
+       for name in ("starter.js", "accounts.js", "extras.js", "insights.js", "machines.js", "overview.js", "controls.js", "markdown.js", "viewer.js",
                     "schedules.js", "permission.js", "queue.js")},
 }
 
 
+PROMPT_IMAGE_ROUTE = re.compile(r"/api/prompt-image/([a-zA-Z0-9_-]{1,100})/(0|[1-9][0-9]?)")
 PAGE_ROUTE = re.compile(r"/api/chats/([a-zA-Z0-9_-]{1,100})/page/([0-9]{1,3})(?:/([a-zA-Z0-9_-]{1,100}))?")
 
 
@@ -1882,7 +2112,7 @@ class Handler(BaseHTTPRequestHandler):
         # HTTP document itself via XFO, without blocking the sandboxed file inside.
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; frame-src blob:; "
-                         "style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob:; "
+                         "style-src 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; connect-src 'self' blob:; "
                          "media-src 'self'; base-uri 'none'; form-action 'none'")
         self.end_headers()
         if self.command != "HEAD":
@@ -1947,17 +2177,22 @@ class Handler(BaseHTTPRequestHandler):
                 return source.read_bytes()
             if match := re.fullmatch(r"/api/receipt/([a-zA-Z0-9_-]{1,100})", self.path):
                 return chat.receipt(match[1])
+            if match := PROMPT_IMAGE_ROUTE.fullmatch(self.path):
+                return chat.prompt_image(match[1], int(match[2]))
             if self.path == "/api/drafts":
                 return chat.drafts()
             if self.path == "/api/models":
                 native = bool(self.server.capability and chat.provider is native_provider)
                 if native:
                     # An installation or sign-in can change the local catalog without a restart.
-                    catalogs = providers.codex_models(), providers.claude_models()
+                    catalogs = chat.accounts.catalogs()
                     with chat.lock:
                         chat.models, chat.claude_models = catalogs
                 return {"models": chat.models, "claude": chat.claude_models,
-                        "claude_aliases": providers.claude_aliases(), "setup": native}
+                        "claude_aliases": providers.claude_aliases(), "setup": native,
+                        "ollama_targets": ollama_local.targets() if native else [],
+                        "accounts_enabled": native, "custom": chat.accounts.models() if native else [],
+                        "account_names": {r["id"]: r["name"] for r in chat.accounts.rows()} if native else {}}
             if self.path in ("/api/pc", "/api/server"):
                 if self.server.capability is None:
                     raise Problem(403, "Open the desktop app.")
@@ -1969,7 +2204,7 @@ class Handler(BaseHTTPRequestHandler):
                     usage = self.server.usage_provider()
                 except Exception:
                     usage = {}
-                return chat.account_usage(usage if isinstance(usage, dict) else {})
+                return chat.accounts.displayed_usage(chat.account_usage(usage if isinstance(usage, dict) else {}))
             if match := PAGE_ROUTE.fullmatch(self.path):
                 return chat.detail(match[1], int(match[2]), match[3])
             if match := re.fullmatch(r"/api/changes/([0-9]{1,10}-[0-9]{1,24}(?:-[0-9]{1,10})?)", self.path):
@@ -2015,6 +2250,17 @@ class Handler(BaseHTTPRequestHandler):
                 except server_host.ServerError as exc:
                     raise Problem(409, str(exc)) from None
                 return {"path": path}
+            if self.path == "/api/ollama":
+                if not self.server.capability or chat.provider is not native_provider:
+                    raise Problem(403, "Open the desktop app.")
+                if (set(body) != {"target", "action"} or body["target"] not in ollama_local.targets()
+                        or body["action"] not in ("list", "start")):
+                    raise Problem(400, "Choose an available Ollama computer and action.")
+                try:
+                    state, models = chat.accounts.ollama.scan(body["target"], body["action"])
+                except ollama_local.OllamaError as exc:
+                    raise Problem(409, str(exc)) from None
+                return dict(state=state, target=body["target"], models=models, custom=chat.accounts.models())
             if self.path == "/api/pc-folder":
                 if self.server.capability is None or chat.provider is not native_provider:
                     raise Problem(403, "Open the desktop app.")
@@ -2042,17 +2288,36 @@ class Handler(BaseHTTPRequestHandler):
                 return chat.branch(body)
             if match := re.fullmatch(r"/api/chats/([a-zA-Z0-9_-]{1,100})", self.path):
                 return chat.edit(match[1], body)
+        if self.path == "/api/context-access":
+            if not post or not self.server.capability or chat.provider is not native_provider:
+                raise Problem(403, "Open the desktop app.")
+            return chat.context_access(body)
+        if self.path == "/api/accounts":
+            if not self.server.capability or chat.provider is not native_provider:
+                raise Problem(403, "Open the desktop app.")
+            try:
+                if post and body in ({"action":"sync"}, {"action":"catalog"}):
+                    return chat.accounts.sync(body["action"]=="catalog")
+                if post:
+                    chat.accounts.change(body)
+                return chat.accounts.snapshot()
+            except accounts.AccountError as exc:
+                raise Problem(409, str(exc)) from None
         if self.path == "/api/providers":
             if not self.server.capability or chat.provider is not native_provider:
                 raise Problem(403, "Open the desktop app.")
             import provider_setup
             if not post:
-                return provider_setup.status()
+                status = provider_setup.status()
+                chat.accounts.note_status(status)
+                return status
             if (set(body) != {"provider", "action"} or body["provider"] not in PROVIDERS
                     or body["action"] not in ("install", "login")):
                 raise Problem(400, "Invalid provider setup request.")
             try:
                 provider_setup.perform(body["provider"], body["action"])
+                if body["action"] == "login":
+                    chat.accounts.login_started(body["provider"])
             except provider_setup.SetupError as exc:
                 raise Problem(409, str(exc)) from None
             return {"ok": True}
@@ -2108,7 +2373,7 @@ def make_server(*, state_dir=STATE, provider=native_provider, port=PORT, usage_p
         server.state_dir = Path(state_dir)
         server.usage_provider = usage_provider or dict
         server.capability = capability
-        server.chat = Chat(Path(state_dir), provider)
+        server.chat = Chat(Path(state_dir), provider, server.usage_provider)
     except BaseException:
         server.server_close()
         raise

@@ -311,11 +311,14 @@ function mark(index,live=false) {
   }
   return icon;
 }
-const statusLabel={queued:'Waiting in queue',running:'Working',done:'Completed',error:'Failed',stopped:'Stopped',unknown:'Outcome unavailable'};
+const statusLabel={queued:'Waiting in queue',running:'Working',done:'Completed',error:'Failed',stopped:'Stopped',unknown:'Status unknown',reply:'Reply received'};
 let agents=[],owner=null,agentKey='',agentTicket=0,agentTimer,agentError=false;
 function countsFor(rows) {
-  return [['running','running'],['done','done'],['queued','queued'],['error','failed'],['stopped','stopped'],['unknown','unconfirmed']]
-    .map(([state,label])=>[rows.filter(a=>a.status===state).length,label]).filter(([n])=>n);
+  return [['running','running'],['done','done'],['queued','queued'],['error','failed'],['stopped','stopped'],['reply','replies'],['unknown','unknown']]
+    .map(([state,label])=>{
+      const n=rows.filter(a=>a.status===state).length;
+      return [n,state==='reply' && n===1?'reply':label];
+    }).filter(([n])=>n);
 }
 function labelAgentButton(item) {
   const rows=agents.filter(a=>a.request_id===item.dataset.run && !a.chat_id), counts=countsFor(rows);
@@ -436,7 +439,7 @@ function showAgents() {
         const row=button(c.title,()=>{close();app.openChat(c.id)},depth?'git':'agents','x-row');
         row.style.paddingLeft=7+Math.min(depth,6)*14+'px';
         row.classList.toggle('current',c.id===app.active);
-        row.append(el('small','',c.status));
+        row.append(el('small','',['waiting','incomplete'].includes(c.status) ? 'Reply received' : c.status));
         groups.append(row);
         for (const child of branches) if (child.parent_id===c.id) visit(child,depth+1);
       }
@@ -450,7 +453,7 @@ function showAgents() {
     else if (!agentKey) groups.append(el('p','x-note','Loading…'));
     else groups.append(empty('No subagents in this conversation','Use + to start an independent task. Delegated agents also appear here.'));
   }
-  for(const [status,label] of [['running','Active'],['queued','Queued'],['done','Done'],['error','Failed'],['stopped','Stopped'],['unknown','Unconfirmed']]) {
+  for(const [status,label] of [['running','Active'],['queued','Queued'],['done','Done'],['error','Failed'],['stopped','Stopped'],['reply','Replies'],['unknown','Status unknown']]) {
     const rows=agents.filter(a=>a.status===status);
     if (!rows.length) continue;
     if (status!=='running') rows.sort((a,b)=>(b.finished_at||b.created_at)-(a.finished_at||a.created_at));
@@ -505,9 +508,12 @@ function agentName(a,rows=agents) {
 // unfinished sidebar rows. Never let a background request update the preview.
 const background=new Map();
 function syncSidebar(cid,rows) {
-  const temporary=rows.filter(a=>!a.chat_id);
+  // Earlier attempts remain inspectable in Subagents, not as duplicate
+  // unresolved tasks under a newer delegation. The API sorts by run.
+  const latest=rows.find(a=>!a.chat_id)?.request_id;
+  const temporary=rows.filter(a=>!a.chat_id && (a.status!=='unknown' || a.request_id===latest));
   app.setSidebarAgents?.(cid,temporary.map(a=>({id:a.id,name:agentName(a,rows),status:a.status,
-    created_at:a.created_at,finished_at:a.finished_at})));
+    hasReport:!!a.summary,created_at:a.created_at,finished_at:a.finished_at})));
   if (temporary.some(a=>['running','queued'].includes(a.status))) background.set(cid,0);
   else background.delete(cid);
 }
@@ -556,10 +562,12 @@ function renderActivity(view,a,running) {
   const {activity,steps,log}=view;
   const {entries=[],plan=[],truncated}=activity || {};
   const planKey=JSON.stringify(plan);
+  steps.toggleAttribute('data-running',running);
   if (steps.key!==planKey) {
     steps.key=planKey;
     steps.hidden=!plan.length;
-    steps.replaceChildren(app.planList(plan));
+    const list=app.planList(plan,steps.querySelector('ol') || undefined);
+    if (!list.parentNode) steps.append(list);
   }
   const last=entries.at(-1);
   // A Claude text block can also be the structured result. Display it once.
@@ -620,8 +628,10 @@ function refreshPreview() {
   summary.classList.toggle('agent-empty',!a.summary);
   if (a.summary) app.renderReply(summary,a.summary);
   else summary.textContent=running ? 'Waiting for the first update. Results will appear here.' :
+    a.status==='done' && a.summary_kind==='withheld' ? 'Answer received. Preview hidden for privacy.' :
     a.status==='done' ? 'The provider reported completion without a separate answer. See the parent conversation for the report.' :
     a.status==='stopped' ? (hasActivity?'Stopped before a final answer.':'Stopped. No activity was saved for this run.') :
+    a.status==='unknown' ? 'No separate answer was saved for this agent.' :
     'The provider did not return a result. See the parent conversation for details.';
   original.hidden=!a.request_id;
   original.onclick=()=>{dismissAgent(false); jumpTo(chatId,a.request_id)};
@@ -688,7 +698,8 @@ async function syncAgents(force=false) {
     const next=data.agents||[], key=JSON.stringify(next);
     const changed=key!==agentKey || agentError || force;
     if (changed) {
-      agents=next; agentKey=key; agentError=false;
+      agents=next.map(a=>a.chat_id && ['waiting','incomplete'].includes(a.status) ? {...a,status:'reply'} : a);
+      agentKey=key; agentError=false;
       syncSidebar(cid,agents);
       updateHeader(); showAgents();
     }

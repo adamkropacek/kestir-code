@@ -69,6 +69,39 @@ exit {1 if name == "codex" else 0}
             self.assertEqual(setup.status(), {"codex": {"state": "signed_out", "can_install": False},
                                               "claude": {"state": "ready", "can_install": False}})
 
+    def test_claude_identity_requires_a_user_and_binds_the_organization(self):
+        data = dict(loggedIn=True, authMethod="claude.ai", subscriptionType="pro", orgId="org")
+        with patch.object(providers, "cli_command", return_value=["fake"]), \
+                patch.object(providers, "cli_environment", return_value={}), \
+                patch.object(subprocess, "run") as call:
+            def probe(**fields):
+                call.return_value = subprocess.CompletedProcess([], 0, json.dumps(data | fields).encode())
+                return setup.account_probe("claude", {})
+            for email in (None, 42, "", "  "):
+                self.assertIsNone(probe(email=email)["identity"])
+            user = "test@example.test"
+            result = probe(email=user)
+            self.assertNotIn(user, repr(result))
+            self.assertEqual(result["identity"], hashlib.sha256(str([user, "org"]).encode()).hexdigest())
+            self.assertNotEqual(result["identity"], probe(email=user, orgId="other")["identity"])
+
+    def test_codex_local_identity_uses_no_refresh_or_usage_request(self):
+        with patch.object(providers, "cli_command", return_value=["fake"]), \
+                patch.object(providers, "cli_environment", return_value={}), \
+                patch.object(subprocess, "Popen") as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.stdin = io.BytesIO()
+            user = "test@example.test"
+            account = dict(type="chatgpt", email=user)
+            proc.stdout = io.BytesIO(b'{"id":0,"result":{}}\n' +
+                                     json.dumps(dict(id=1, result=dict(account=account))).encode() + b"\n")
+            result = setup.account_probe("codex", {}, identity_only=True)
+            self.assertEqual(result, dict(state="local", identity=hashlib.sha256(user.encode()).hexdigest()))
+            sent = [json.loads(line) for line in proc.stdin.getvalue().splitlines()]
+            self.assertEqual([msg["method"] for msg in sent], ["initialize", "account/read"])
+            self.assertEqual(sent[1]["params"], {"refreshToken": False})
+            self.assertNotIn(user, repr(sent))
+
     def test_failure_is_not_a_sign_out(self):
         with patch.object(providers, "cli_command", return_value=["/fake"]), \
                 patch.object(providers, "cli_environment", return_value={}), \

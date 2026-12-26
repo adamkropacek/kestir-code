@@ -60,6 +60,7 @@ class RemoteUI(unittest.TestCase):
             q = mac.locator
             with patch.object(mobile, "identity", side_effect=[mobile.TailscaleIssue(state)
                               for state in ("missing", "login", "approval", "offline")]):
+                if q('#session-actions').is_hidden(): q('#session-options').click()
                 q("#header-phone").click()
                 expect(q("#phone a")).to_have_attribute("data-open", "https://tailscale.com/download/mac")
                 q("#extra-panel").screenshot(path=QA / "install.png")
@@ -84,6 +85,7 @@ class RemoteUI(unittest.TestCase):
             mac.evaluate("window.kestir.openPhone()")
             expect(q("#phone")).to_contain_text("public")
             mac.evaluate("document.documentElement.dataset.theme='light'")
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             expect(q("#chat-phone span")).to_be_visible()
             self.assertTrue(q(".meta").evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
             mac.screenshot(path=QA / "guide.png")
@@ -141,6 +143,7 @@ class RemoteUI(unittest.TestCase):
             cid = ack["chat_id"]
             mac.evaluate("id=>window.kestir.openChat(id)", cid)
             expect(q("#title")).to_have_text("Review the project plan")
+            if q('#session-actions').is_hidden(): q('#session-options').click()
             q("#header-phone").click()
             start = mac.get_by_role("button", name="Start Remote Sessions")
             expect(start).to_be_visible()
@@ -191,11 +194,13 @@ class RemoteUI(unittest.TestCase):
                 mac.screenshot(path=QA / "mac-paired.png")
                 toggle = q("#chat-phone")
                 expect(toggle).to_have_attribute("aria-pressed", "true")
+                if q('#session-actions').is_hidden(): q('#session-options').click()
                 toggle.click()
                 expect(toggle).to_have_attribute("aria-pressed", "false")
                 expect(p(".reply")).to_have_count(0)
                 expect(p("[data-chat-id='"+cid+"']")).to_have_count(0)
                 self.assertIsNone(phone.evaluate("window.kestir.active"))
+                if q('#session-actions').is_hidden(): q('#session-options').click()
                 toggle.click()
                 expect(toggle).to_have_attribute("aria-pressed", "true")
                 phone.wait_for_function("id=>window.kestir.chats.some(c=>c.id===id)", arg=cid)
@@ -233,11 +238,13 @@ class RemoteUI(unittest.TestCase):
                 toggle = q("#chat-phone")
                 mac.evaluate("document.documentElement.dataset.theme='dark'")
                 expect(toggle).to_have_attribute("aria-pressed", "true")
-                expect(q("#machine-trigger + #chat-phone")).to_be_visible()
-                q("#dock").screenshot(path=QA / (engine.name+"-on.png"))
+                if q('#session-actions').is_hidden(): q('#session-options').click()
+                expect(q("#session-actions #chat-phone")).to_be_visible()
+                q("#session-actions").screenshot(path=QA / (engine.name+"-on.png"))
+                if q('#session-actions').is_hidden(): q('#session-options').click()
                 toggle.click()
                 expect(toggle).to_have_attribute("aria-pressed", "false")
-                q("#dock").screenshot(path=QA / (engine.name+"-off.png"))
+                q("#session-actions").screenshot(path=QA / (engine.name+"-off.png"))
                 q("#message").fill("Keep this private")
                 mac.evaluate("window.kestir.flushDrafts()")
                 mac.reload()
@@ -291,6 +298,8 @@ class RemoteUI(unittest.TestCase):
     def test_mobile_send_to_saved_pc_and_server(self):
         from test_session_settings import ONLINE, FOLDER
         import time
+        import test_phone_launch
+        self.enterContext(patch("machines.configured", return_value=test_phone_launch.TARGETS))
         with isolated(), self.site(self.playwright.chromium, 1180, 800) as (mac, server):
             mac.on("dialog", lambda d: d.accept())
             mac.locator("#show-more").click()
@@ -310,12 +319,14 @@ class RemoteUI(unittest.TestCase):
                         effort="medium", **{target+"_workspace":folder}))["chat_id"]
                     phone.evaluate("id=>window.kestir.openChat(id)",cid)
                     expect(phone.locator("#header-machine")).to_contain_text("Bypass")
-                    expect(phone.locator("#model")).to_be_hidden()
+                    expect(phone.locator("#model")).to_be_visible()
+                    phone.locator("#model").select_option(ONLINE["models"][1]["id"])
                     phone.locator("#message").fill("Continue on "+target)
                     phone.locator("#send").click()
                     expect(phone.locator(".reply")).to_have_count(2)
                     expect(phone.locator("#sent-preview")).to_be_hidden()
                     self.assertEqual(self.calls[-1][4]["machine"],target)
                     self.assertEqual(self.calls[-1][4]["workspace"],folder)
+                    self.assertEqual(self.calls[-1][4]["model"], ONLINE["models"][1]["id"])
             finally:
                 phone.context.close()

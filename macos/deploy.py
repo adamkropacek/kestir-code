@@ -2,6 +2,9 @@
 import argparse
 import ctypes
 import fcntl
+import shutil
+import sqlite3
+import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -87,6 +90,96 @@ def check_idle():
     require(result.returncode == 1, "KESTIR CODE is open. Finish the queue and quit before updating.")
 
 
+def version(info):
+    text = info["CFBundleShortVersionString"]
+    require(isinstance(text, str) and re.fullmatch(r"[0-9]+(?:[.][0-9]+){0,2}", text), "Invalid version")
+    parts = tuple(map(int, text.split(".")))
+    return parts + (0,) * (3 - len(parts))
+
+
+def guard_version(candidate, current):
+    require(version(candidate) >= version(bundle_info(current)), "Source is older than the installed version")
+
+
+STATE = Path.home() / "Library/Application Support/KESTIR Core"
+
+
+def schema():
+    path = STATE / "chat.sqlite3"
+    if not path.exists():
+        return None
+    with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=4)) as db:
+        db.execute("PRAGMA query_only=ON")
+        require(db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "Database check failed")
+        tables = {name: tuple(db.execute("SELECT name,type,[notnull],dflt_value,pk FROM pragma_table_info(?)", (name,)))
+                  for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        return db.execute("PRAGMA user_version").fetchone()[0], tables
+
+
+def compatible(before, after):
+    if before is None or after is None:
+        return before == after
+    if before[0] != after[0]:
+        return False
+    for name, old in before[1].items():
+        cols = after[1].get(name)
+        if cols is None or cols[:len(old)] != old:
+            return False
+        if any(pk or (required and default is None) for _, _, required, default, pk in cols[len(old):]):
+            return False
+    return True
+
+
+def service_ready(marker, fingerprint, since):
+    try:
+        if marker.is_symlink() or marker.stat().st_mtime_ns < since:
+            return False
+        info = json.loads(marker.read_text())
+        pid, parent = info["pid"], info["parent"]
+        if (info["hash"] != fingerprint or type(pid) is not int or type(parent) is not int
+                or min(pid, parent) < 2):
+            return False
+        child = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "ppid="], capture_output=True, timeout=2)
+        hosts = subprocess.run(["/usr/bin/pgrep", "-ax", "(KESTIR CODE|KestirLocal)"],
+                               capture_output=True, timeout=2)
+        return (child.returncode == hosts.returncode == 0 and int(child.stdout) == parent
+                and str(parent).encode() in hosts.stdout.split())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return False
+
+
+def open_verified(app, fingerprint, timeout=45):
+    since = time.time_ns()
+    subprocess.run(["/usr/bin/open", "-g", app], check=True, timeout=15)
+    end = time.monotonic() + timeout
+    marker = STATE / "service-ready.json"
+    while time.monotonic() < end:
+        if service_ready(marker, fingerprint, since):
+            time.sleep(.5)
+            if service_ready(marker, fingerprint, since):
+                schema()
+                return
+        time.sleep(.25)
+    raise ValueError("The new local service did not confirm startup")
+
+
+def start_or_restore(app, new, backup, old, fingerprint, before):
+    try:
+        open_verified(app, fingerprint)
+    except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error) as failure:
+        # Never kill a potentially busy session or roll a changed database back.
+        try:
+            check_idle()
+            require(compatible(before, schema()), "Database changed incompatibly")
+            install(backup, restore=True, expected=(app, new, old))
+        except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error) as blocked:
+            raise ValueError(f"Startup unconfirmed. Saved build at {backup}. Restore blocked: {blocked}") from failure
+        previous = installed_app()
+        require(inspect(previous) == old, "Restore verification failed")
+        subprocess.run(["/usr/bin/open", "-g", previous], check=True, timeout=15)
+        raise ValueError("Startup failed. Previous application restored.") from failure
+
+
 def install(source, *, restore=False, expected=None):
     """Exchange on one volume. Keep the displaced bundle intact without the .app extension."""
     require(BACKUPS.resolve() == BACKUPS, "Unexpected backup path")
@@ -105,11 +198,14 @@ def install(source, *, restore=False, expected=None):
         if new == old and current == target:
             return "Already installed"
         if old and new != old and not restore:
+            guard_version(bundle_info(source), current)
             require(new[0] > old[0], "Increase CFBundleVersion before installing changed code")
         check_idle()
         require(BACKUPS.stat().st_dev == APP.parent.stat().st_dev, "Update needs a single volume")
         # No temp cleanup can discard a real backup, even if power is lost after the swap.
-        displaced = BACKUPS / f"build-{old[0] if old else 0}-{uuid.uuid4().hex}.saved"
+        key = uuid.uuid4().hex
+        displaced = BACKUPS / f"exchange-{key}.pending"
+        saved = BACKUPS / f"build-{old[0] if old else 0}-{key}.saved"
         subprocess.run(["/usr/bin/ditto", source, displaced], check=True)
         require(inspect(displaced) == new, "Staging verification failed")
         check_idle()
@@ -124,6 +220,9 @@ def install(source, *, restore=False, expected=None):
                 active = target
             require(inspect(target) == new, "Installed verification failed")
             subprocess.run([REGISTER, "-f", target], check=True)
+            if old:
+                require(inspect(displaced) == old, "Backup verification failed")
+                rename(displaced, saved, 4)
         except BaseException:
             if old:
                 rename(displaced, active, 2)
@@ -133,7 +232,31 @@ def install(source, *, restore=False, expected=None):
             else:
                 rename(active, displaced, 4)
             raise
-        return f"Updated {target}. Backup {displaced}" if old else f"Installed {target}"
+        return f"Updated {target}. Backup {saved}" if old else f"Installed {target}"
+
+
+def save_source(root, digest, directory):
+    """Keep only build inputs, never a checkout, profile, logs or credentials."""
+    from update import fingerprint, source_files
+    require(directory.resolve() == directory, "Unexpected source archive path")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = directory / digest
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            stage = Path(tmp) / 'source'
+            for path in source_files(root):
+                require(path.resolve(strict=True) == path, "Unexpected build input link")
+                out = stage / path.relative_to(root)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, out)
+            require(fingerprint(stage) == digest, "Source archive mismatch")
+            try:
+                rename(stage, target, 4)
+            except FileExistsError:
+                pass
+    require(target.resolve(strict=True) == target and fingerprint(target) == digest,
+            "Saved build inputs do not match")
+    return target
 
 
 def main():
@@ -161,6 +284,8 @@ def main():
         sys.path.insert(0, str(CORE / 'macos'))
         from update import fingerprint
         before = fingerprint(CORE)
+        if args.prepare:
+            require(os.getenv('KESTIR_EXPECTED_SOURCE', before) == before, "Update changed before build")
         env = dict(os.environ, KESTIR_PYTHON=sys.executable)
         env.pop('KESTIR_LOCAL_SOURCE', None)
         env.pop('KESTIR_BUILD_NUMBER', None)
@@ -177,17 +302,20 @@ def main():
                     print("Already installed")
                     return
                 info = plistlib.loads((CORE / 'macos/Info.plist').read_bytes())
+                guard_version(info, current)
                 env['KESTIR_BUILD_NUMBER'] = str(max(old[0]+1, int(info['CFBundleVersion'])))
         options = ["--standalone"] if args.standalone else []
         subprocess.run(["/bin/bash", CORE / "macos/assemble.sh", source, *options], check=True,
                        stdout=sys.stderr, env=env)
         require(fingerprint(CORE) == before, "Sources changed while building. Retry.")
         new = inspect(source)
+        if args.prepare or args.install:
+            save_source(CORE, before, BACKUPS.parent / '.sources.noindex')
         if args.prepare:
             print('prepared', flush=True)
             if sys.stdin.readline() != 'install\n':
                 return
-            reopen, verified = current, old
+            installed = False
             try:
                 for _ in range(120):
                     try:
@@ -196,11 +324,16 @@ def main():
                     except ValueError:
                         time.sleep(.25)
                 require(fingerprint(CORE) == before, "Update changed")
-                install(source, expected=(current, old, new))
-                reopen, verified = APP, new
+                before_db = schema()
+                result = install(source, expected=(current, old, new))
+                installed = True
             finally:
-                if reopen.exists() and inspect(reopen) == verified:
-                    subprocess.run(['/usr/bin/open', '-g', reopen], check=True)
+                if not installed and current.exists() and inspect(current) == old:
+                    subprocess.run(['/usr/bin/open', '-g', current], check=True)
+            if result == "Already installed":
+                open_verified(APP, before)
+            else:
+                start_or_restore(APP, new, Path(result.split('. Backup ', 1)[1]), old, before, before_db)
         elif args.install:
             print(install(source, expected=(current, old, new)))
         else:
@@ -210,5 +343,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as err:
+    except (ValueError, OSError, subprocess.SubprocessError, sqlite3.Error) as err:
         raise SystemExit(str(err))

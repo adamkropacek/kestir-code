@@ -2,6 +2,7 @@ import os
 import socket
 import stat
 import threading
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -62,6 +63,19 @@ class LocalChecks(unittest.TestCase):
                 checks.check(text.replace("PORT", "8080"), roots=[])
             new.assert_not_called()
 
+    def test_domain_cannot_hide_a_local_result(self):
+        local = "[PDF](</project/report.pdf>)"
+        remote = "[Source](https://example.invalid/report.pdf)"
+        with patch("socket.socket") as network:
+            for line in (local+" "+remote, remote+" "+local):
+                self.assertEqual(list(checks._links(line)), ["/project/report.pdf"])
+                self.assertFalse(list(checks._links("Example: "+line)))
+                self.assertFalse(list(checks._links("> "+line)))
+                self.assertFalse(list(checks._links("[Example](</project/report.pdf>)")))
+                self.assertFalse(list(checks._links("~~~/text\n"+line+"\n~~~")))
+                self.assertFalse(list(checks._links("[Demo](http://localhost:9000/example)")))
+            network.assert_not_called()
+
     def test_cancellation_and_caps(self):
         reply = "\n".join(f"[Demo](http://localhost:{i}/)" for i in range(9000, 9020))
         cancel = threading.Event()
@@ -73,7 +87,8 @@ class LocalChecks(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
     def test_actual_file_and_missing_file(self):
-        path = Path(__file__).resolve()
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "sample.txt"
+        path.write_text("test")
         result = checks.check(f"[Test](<{path}>) [Folder](<{path.parent}>)", roots=[path.parent])
         self.assertEqual(result, dict(checked_files=1, missing_file=False, checked_servers=0, check_errors=0))
         result = checks.check(f"[Test](<{path}>) [Report](<{path.parent}/missing report.pdf>)", roots=[path.parent])
@@ -92,7 +107,8 @@ class LocalChecks(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "POSIX directory descriptors")
     def test_never_follow_links(self):
-        path = Path(__file__).resolve()
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "sample.txt"
+        path.write_text("test")
         with patch.object(os, "stat") as metadata:
             metadata.return_value.st_mode = stat.S_IFLNK
             result = checks.check(f"[Test](<{path}>)", roots=[path.parent])
