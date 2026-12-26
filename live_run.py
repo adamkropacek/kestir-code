@@ -72,6 +72,7 @@ def _input_question(params):
 class Codex:
     def __init__(self, send, payload, options):
         self.send, self.options, self.payload = send, options, payload
+        self.cancel = None
         self.inbox = options["live_input"]
         self.status = providers.TurnStatus(options)
         self.thread = self.turn = self.steer_id = self.end = None
@@ -182,6 +183,30 @@ class Codex:
                 checks["late_tool_failed"] = True
         events.progress(self.options, {"type": "item.completed", "item": tool})
 
+    def interrupt(self, incoming):
+        """Stop the exact turn. Only a terminal event authorizes a later resume."""
+        if not (self.thread and self.turn and not self.end and self.state.get("persist")
+                and self.start_id is not None and not self.steer_id):
+            return
+        self.rpc("turn/interrupt", {"threadId": self.thread, "turnId": self.turn})
+        until = time.monotonic() + 1.5
+        while (remaining := until - time.monotonic()) > 0:
+            try:
+                msg = incoming.get(timeout=remaining)
+            except queue.Empty:
+                return
+            if not isinstance(msg, dict):
+                return
+            params = msg.get("params")
+            if (msg.get("method") != "turn/completed" or not isinstance(params, dict)
+                    or params.get("threadId") != self.thread):
+                continue
+            turn = params.get("turn")
+            if isinstance(turn, dict) and turn.get("id") == self.turn:
+                if turn.get("status") == "interrupted":
+                    self.state["interrupted"] = self.thread, self.turn
+                return
+
     def open_thread(self, resume=False):
         self.resuming = resume
         params = dict(self.params)
@@ -253,7 +278,7 @@ class Codex:
             rows = value.get("data") if isinstance(value, dict) else None
             if (not msg.get("error") and isinstance(rows, list) and len(rows) == 1
                     and isinstance(rows[0], dict) and rows[0].get("id") == self.state["previous"]
-                    and rows[0].get("status") == "completed"):
+                    and rows[0].get("status") == self.state.get("previous_status", "completed")):
                 if self.resuming:
                     self.send_context()
                 else:
@@ -342,6 +367,8 @@ class Codex:
             self.start_turn()
 
     def start_turn(self):
+        if self.cancel is not None and self.cancel.is_set():
+            raise InterruptedError()
         opts = self.options
         params = {"threadId": self.thread, "input": _input(*self.payload),
                   "clientUserMessageId": opts["request_id"]}
@@ -823,6 +850,8 @@ def run(process, provider, payload, options, cancel):
             receive(providers.ProviderError("failed"))
 
     session = (Codex if provider == "codex" else Claude)(outgoing.put, payload, options)
+    if provider == "codex":
+        session.cancel = cancel
     threading.Thread(target=read, daemon=True).start()
     threading.Thread(target=write, daemon=True).start()
     last, ended = time.monotonic(), None
@@ -843,6 +872,8 @@ def run(process, provider, payload, options, cancel):
                 msg = incoming.get(timeout=.07)
             except queue.Empty:
                 msg = {}
+            if cancel.is_set():
+                break
             if deferred is not None and (isinstance(msg, providers.ProviderError) or msg is malformed):
                 # The CLI already acknowledged this turn. A damaged report
                 # during the bounded drain is separate from pending tool IDs.
@@ -912,6 +943,8 @@ def run(process, provider, payload, options, cancel):
                     ended = None
             if not cancel.is_set():
                 session.offer()
+        if provider == "codex":
+            session.interrupt(incoming)
         raise InterruptedError()
     finally:
         done.set()

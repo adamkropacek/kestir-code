@@ -89,7 +89,7 @@ window.phoneLaunch = (() => {
   const help={'bypass':'Can run commands and change files outside this folder without asking.',
     'workspace-write':'Can make changes in this folder.','read-only':'Can inspect files without changing them.'};
   const catalogs=new Map();
-  let selected, draft, ticket=0, choice, folder, engine;
+  let selected, draft, ticket=0, choice, folder, engine, committing=false;
   dialog.querySelector('h2 button').onclick=()=>dialog.close();
   dialog.onclick=e=>{
     if(e.target!==dialog) return;
@@ -102,18 +102,17 @@ window.phoneLaunch = (() => {
   function permissionFor(item,engine,want) {
     const allowed=item?.permissions[engine] || [];
     if(allowed.includes(want)) return want;
-    if(want==='bypass' && allowed.includes('workspace-write')) return 'workspace-write';
     return 'read-only';
   }
   function showPermission(){
     const options=folder.permissions[engine];
-    const value=permissionFor(folder,engine,choice);
-    setOptions(access,options.map(k=>[k,modes[k]]),value);
+    choice=permissionFor(folder,engine,choice);
+    setOptions(access,options.map(k=>[k,modes[k]]),choice);
     access.disabled=options.length<2;
-    el('phone-permission-help').textContent=choice==='bypass' && selected.machine==='server' && engine==='claude'
-      && !options.includes('bypass') ? 'Claude on this server does not support Bypass. '+help[value] : help[value];
+    el('phone-permission-help').textContent=help[choice];
   }
   function pick(item){
+    if(folder && folder.id!==item.id) choice='read-only';
     folder=item;
     for(const row of folders.children) row.setAttribute('aria-pressed',String(row.dataset.id===item.id));
     showPermission();
@@ -121,6 +120,10 @@ window.phoneLaunch = (() => {
   access.onchange=()=>{choice=access.value;showPermission()};
   async function inspect(target) {
     const epoch=++ticket;
+    // A permission picked in this dialog cannot travel to another machine
+    // or back to the draft's original folder when refreshing the catalog.
+    if(target!==(selected?.machine || draft.destination?.machine) ||
+       (folder && folder.id!==draft.destination?.id)) choice='read-only';
     for(const button of computers.children) button.setAttribute('aria-pressed',String(button.dataset.machine===target));
     selected=null;
     el('phone-selection').hidden=true;
@@ -148,7 +151,8 @@ window.phoneLaunch = (() => {
     engine=data.providers.includes(settings.provider) ? settings.provider : data.providers[0];
     const switched=engine!==settings.provider;
     if(switched) apply.textContent+=' with '+modelName(engine);
-    choice=switched ? 'read-only' : draft.destination?.permission || data.default_permission;
+    if(switched || !matching(data,draft)) choice='read-only';
+    folder=null;
     folders.replaceChildren();
     for(const item of data.environments){
       const row=node('button');
@@ -179,9 +183,12 @@ window.phoneLaunch = (() => {
     remember(selected);
     const same=old.provider===engine &&
       ((!old.model && old.machine===selected.machine) || catalog(selected.machine,engine).some(m=>m.id===old.model));
-    draft.destination={machine:selected.machine,id:folder.id,name:folder.name,permission:access.value};
-    changeSettings({machine:selected.machine,permission:access.value,provider:engine,
-      ...(!same && {model:'',speed:'standard',effort:'default'})});
+    draft.destination={machine:selected.machine,id:folder.id,name:folder.name,permission:choice,provider:engine};
+    committing=true;
+    try {
+      changeSettings({machine:selected.machine,permission:choice,provider:engine,
+        ...(!same && {model:'',speed:'standard',effort:'default'})});
+    } finally {committing=false}
     dialog.close();
   }
   async function loadPicker(){
@@ -202,6 +209,8 @@ window.phoneLaunch = (() => {
   bar.onclick=()=>{
     if(active || dialog.open) return;
     draft=draftFor(null);
+    selected=folder=null;
+    choice=draft.destination?.permission || 'read-only';
     dialog.showModal();
     if(!catalogs.has('mac')) return loadPicker();
     inspect(draft.destination?.machine || 'mac');
@@ -223,7 +232,14 @@ window.phoneLaunch = (() => {
       settings.machine=dest?.machine || 'mac';
       const data=catalogs.get(settings.machine);
       const item=dest?matching(data,d):data?.environments[0];
-      settings.permission=permissionFor(item,settings.provider,dest?.permission || data?.default_permission);
+      // An elevated choice belongs only to the selected provider and folder.
+      // Reverting a provider switch must not revive the previous access.
+      if(dest && !committing && (dest.provider || d.provider)!==settings.provider) {
+        dest.permission='read-only';
+        dest.provider=settings.provider;
+      }
+      settings.permission=permissionFor(item,settings.provider,dest?.permission);
+      if(dest && item && !committing) dest.permission=settings.permission;
     },
     sync(d,known,settings){
       bar.hidden=!!active;

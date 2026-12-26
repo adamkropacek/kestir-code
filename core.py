@@ -1809,6 +1809,8 @@ class Chat:
                         with self.db:
                             row = self.db.execute("SELECT status FROM turns WHERE request_id=?", (job.rid,)).fetchone()
                             if row:
+                                if row[0] == "stopped" and job.record:
+                                    run_history.commit_thread(self.db, job, "stopped", job.rid)
                                 run_record.save(self.db, job, row[0], row[0])
                     # Save only the same filtered fields available to the desktop.
                     # A failed preview must never roll back a delivered answer.

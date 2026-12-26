@@ -3934,6 +3934,9 @@ function turnNode(provider, m) {
     byline.append(node('span','turn-model',switched?'Switched to '+account:account));
   }
   const actual=m.model || m.run_info?.actual_model;
+  if (m.run_info?.native_interrupted) {
+    turn.append(node('div','run-info','Codex confirmed Stop · This session can continue.'));
+  }
   if (actual) byline.append(node('span','turn-model',turnLabel({...m,model:actual})));
   byline.append(node('time','',turnTime.format(m.created_at)));
   if (m.started_at && m.finished_at>=m.started_at) {
@@ -4827,8 +4830,16 @@ window.kestirDictation=event=>{
 function changeSettings(patch) {
   const id=active, d=draftFor(id);
   if (settingsLocked(d) || (id && !chat)) return false;
+  const previous=currentSettings();
+  if (desktop && !('permission' in patch)) {
+    const next={...previous,...patch};
+    if (previous.machine!==next.machine || previous.provider!==next.provider ||
+        (previous.permission==='bypass' && Object.values(workspaceFields).some(k=>next[k]!==previous[k]))) {
+      patch={...patch,permission:'read-only'};
+    }
+  }
   d.savedAt=null;
-  d.settings={...currentSettings(),...patch};
+  d.settings={...previous,...patch};
   d.settings=currentSettings();
   if (d.settings.provider==='custom') d.parallel=false;
   // Keep a lower permission when switching back from a more restricted provider.

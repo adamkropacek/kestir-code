@@ -29,6 +29,22 @@ class NativeProtocol(unittest.TestCase):
     def reply(self, value):
         self.client.event(dict(id=self.sent[-1]["id"], result=value))
 
+    def test_interrupt_needs_exact_terminal_receipt(self):
+        import queue
+        self.client.thread = "original"
+        self.client.turn = "current"
+        self.client.start_id = 4
+        for thread, turn, status in (("other","current","interrupted"), ("original","other","interrupted"),
+                                      ("original","current","completed"), ("original","current","interrupted")):
+            incoming = queue.Queue()
+            incoming.put(dict(method="turn/completed", params=dict(threadId=thread, turn=dict(id=turn,status=status))))
+            incoming.put(None)
+            self.client.interrupt(incoming)
+            self.assertEqual(self.sent[-1]["method"], "turn/interrupt")
+            self.assertEqual(self.sent[-1]["params"], dict(threadId="original", turnId="current"))
+            self.assertEqual("interrupted" in self.state, thread=="original" and turn=="current" and status=="interrupted")
+        self.assertNotIn("confirmed", self.state)
+
     def test_wrong_profile_never_opens_saved_thread(self):
         import hashlib
         sent = []
@@ -139,6 +155,16 @@ class NativeStorage(unittest.TestCase):
         self.assertEqual(self.chat.detail(cid)["messages"][-1]["status"], "error" if rid=="failure" else "done")
         return cid
 
+    def test_queue_stop_and_explicit_model_keep_the_same_thread(self):
+        cid = self.send("one",model="first")
+        with self.chat.lock:
+            self.chat.submit(dict(chat_id=cid,request_id="aborted",provider="codex",text="do not send"))
+            self.chat.stop(dict(request_id="aborted",only_if_queued=True))
+        self.send("second",cid,model="second")
+        self.assertEqual(self.calls, [(None, True, False), ("thread-one", True, False)])
+        self.send("default",cid,model="")
+        self.assertEqual(self.calls[-1], (None, True, False))
+
     def test_resume_after_reopen_and_never_on_a_branch(self):
         cid = self.send("one")
         self.chat.close()
@@ -183,7 +209,7 @@ class NativeStorage(unittest.TestCase):
     def test_plan_and_run_checks_account_model_permissions_and_sources(self):
         cid = self.send("one", model="gpt-first")
         self.send("model", cid, workflow="run", model="gpt-second")
-        self.assertEqual(self.calls[-1], (None, True, False))
+        self.assertEqual(self.calls[-1], ("thread-one", True, False))
         self.send("access", cid, workflow="run", permission="read-only")
         self.assertEqual(self.calls[-1], (None, False, False))
         self.chat.accounts.login_started("codex")

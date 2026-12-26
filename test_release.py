@@ -72,3 +72,32 @@ class Release(unittest.TestCase):
              self.assertRaises(ValueError):
             release.publish(self.version, "v1.2.9")
         run.assert_not_called()
+
+    def test_create_uses_response_id_and_tolerates_delayed_visibility(self):
+        self.archives()
+        files = release.prepare(self.root, self.version)
+        sha = "a"*40
+        previous = dict(tag_name="v1.2.9", id=11)
+        draft = dict(id=12, tag_name="v1.2.10", target_commitish=sha, draft=True, assets=[])
+        assets = [dict(name=p.name, state="uploaded", digest="sha256:"+release.checksum(p)) for p in files]
+        public = dict(draft, draft=False, assets=assets, html_url="verified")
+        observed = []
+        def run(*cmd):
+            if "POST" in cmd:
+                return json.dumps(draft)
+            if "upload" in cmd:
+                observed.append(cmd[4])
+                if len(observed) == 1:
+                    raise release.subprocess.CalledProcessError(1, cmd)
+            if "PATCH" in cmd:
+                self.assertEqual(len(observed), 3)
+                self.assertIn("repos/" + release.REPO + "/releases/12", cmd)
+            return ""
+        states = [previous, [], dict(draft, assets=assets[:1]), draft, dict(draft, assets=assets),
+                  previous, previous, public]
+        with patch.object(release, "head", return_value=sha), patch.object(release, "run", side_effect=run), \
+             patch.object(release, "prepare", return_value=files), patch.object(release.time, "sleep"), \
+             patch.object(release, "api", side_effect=states) as api:
+            release.publish(self.version, previous["tag_name"])
+        self.assertEqual(observed, [str(p) for p in files])
+        self.assertEqual(sum(call.args == ("releases?per_page=100",) for call in api.call_args_list), 1)

@@ -7,6 +7,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import time
 import zipfile
 
 REPO = "adamkropacek/kestir-code"
@@ -144,24 +145,48 @@ def publish(version, previous):
     drafts = api("releases?per_page=100")
     draft = next((r for r in drafts if r["tag_name"] == tag), None)
     if draft is None:
-        run("gh", "release", "create", tag, "--repo", REPO, "--draft", "--target", sha,
-            "--title", "KESTIR CODE " + version, "--notes", notes)
-        drafts = api("releases?per_page=100")
-        draft = next(r for r in drafts if r["tag_name"] == tag)
-    require(draft["draft"] and draft["target_commitish"] == sha, "Release belongs to another commit")
+        # The list can lag behind creation. Use the ID in the POST response.
+        draft = json.loads(run("gh", "api", "--method", "POST", f"repos/{REPO}/releases",
+                               "-f", "tag_name=" + tag, "-f", "target_commitish=" + sha,
+                               "-f", "name=KESTIR CODE " + version, "-f", "body=" + notes,
+                               "-F", "draft=true"))
+    require(draft["draft"] and draft["target_commitish"] == sha and draft["tag_name"] == tag,
+            "Release belongs to another commit")
     endpoint = "releases/" + str(draft["id"])
     current = {a["name"]: a["digest"] for a in draft["assets"]}
     for path in files:
         if path.name in current:
             require(current[path.name] == "sha256:" + checksum(path), "Review existing draft before retrying")
         else:
-            run("gh", "release", "upload", tag, str(path), "--repo", REPO)
-    draft = api(endpoint)
-    verify_assets(draft, files)
-    require(draft["draft"] and draft["target_commitish"] == sha and latest() == previous,
-            "Release changed before publication")
-    run("gh", "release", "edit", tag, "--repo", REPO, "--draft=false", "--latest")
-    release = api("releases/latest")
+            for attempt in range(4):
+                try:
+                    run("gh", "release", "upload", tag, str(path), "--repo", REPO)
+                    break
+                except subprocess.CalledProcessError:
+                    # A lost response can mean a successful upload. Never overwrite.
+                    time.sleep(2**attempt)
+                    saved = api(endpoint)
+                    require(saved["draft"] and saved["target_commitish"] == sha, "Draft changed")
+                    if any(a["name"] == path.name and a["digest"] == "sha256:" + checksum(path)
+                           for a in saved["assets"]):
+                        break
+                    if attempt == 3:
+                        raise
+    for delay in (0, 1, 2, 4, 8, 16):
+        time.sleep(delay)
+        saved = api(endpoint)
+        if len(saved["assets"]) >= len(files) and all(a.get("digest") for a in saved["assets"]):
+            break
+    verify_assets(saved, files)
+    require(saved["draft"] and saved["target_commitish"] == sha and saved["tag_name"] == tag
+            and latest() == previous, "Release changed before publication")
+    run("gh", "api", "--method", "PATCH", f"repos/{REPO}/{endpoint}",
+        "-F", "draft=false", "-f", "make_latest=true")
+    for delay in (0, 1, 2, 4, 8, 16):
+        time.sleep(delay)
+        release = api("releases/latest")
+        if release["tag_name"] == tag and release["id"] == draft["id"]:
+            break
     require(release["tag_name"] == tag and release["id"] == draft["id"], "Latest did not advance")
     verify_assets(release, files)
     print(release["html_url"])

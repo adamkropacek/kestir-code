@@ -30,16 +30,19 @@ class StatelessChat(unittest.TestCase):
         self.api = self.add("First", "first")
         self.cid = None
 
-    def add(self, name, model):
-        self.manager.change(dict(action="add", provider="custom", protocol="chat", name=name,
+    def add(self, name, model, protocol="chat"):
+        self.manager.change(dict(action="add", provider="custom", protocol=protocol, name=name,
                                  model=model, key="", url="http://127.0.0.1:8080"))
         return next(r for r in self.manager.rows() if r["name"] == name)
 
-    def send(self, rid, text, *, model=None, status="done", **fields):
+    def submit(self, rid, text, *, model=None, **fields):
         ack = self.chat.submit(dict(chat_id=self.cid, request_id=rid, provider="custom",
                                     model=model or self.api["model_id"], machine="mac", permission="read-only",
                                     speed="standard", effort="auto", text=text, **fields))
         self.cid = ack["chat_id"]
+
+    def send(self, rid, text, *, status="done", **fields):
+        self.submit(rid, text, **fields)
         with self.chat.lock:
             self.assertTrue(self.chat.lock.wait_for(lambda: not self.chat.busy(), timeout=3))
         turn = self.chat.detail(self.cid)["messages"][-1]
@@ -47,6 +50,49 @@ class StatelessChat(unittest.TestCase):
 
     def messages(self):
         return json.loads(self.post.call_args.args[3])["messages"]
+
+    def cancel_queued(self, rid, text, **fields):
+        with self.chat.lock:
+            self.submit(rid, text, **fields)
+            self.assertEqual(self.chat.stop(dict(request_id=rid, only_if_queued=True))["status"], "stopped")
+
+    def test_api_keeps_exact_reply_across_queued_cancellation_and_rejects_blanks(self):
+        def result(protocol, text):
+            payload = {
+                "chat": dict(choices=[dict(message=dict(content=text))]),
+                "messages": dict(content=[dict(type="text", text=text)]),
+                "responses": dict(output=[dict(type="message", content=[dict(type="output_text", text=text)])]),
+            }
+            return 200, {}, json.dumps(payload[protocol]).encode()
+
+        answer = "\n    first line\n\tsecond line  \n"
+        for protocol in ("chat", "messages", "responses"):
+            with self.subTest(protocol=protocol):
+                self.cid = None
+                api = self.api if protocol == "chat" else self.add(protocol, protocol, protocol)
+                model = api["model_id"]
+                self.post.return_value = result(protocol, answer)
+                self.send(protocol + "_start", "First", model=model)
+                self.cancel_queued(protocol + "_stop", "Never sent", model=model, image=PNG, save_previews=True)
+                self.send(protocol + "_more", "Next", model=model)
+                body = json.loads(self.post.call_args.args[3])
+                self.assertEqual(body["input" if protocol == "responses" else "messages"], [
+                    dict(role="user", content="First"), dict(role="assistant", content=answer),
+                    dict(role="user", content="Next")])
+                self.post.return_value = result(protocol, "\n \t")
+                self.send(protocol + "_blank", "Blank", model=model, status="error")
+
+    def test_cancelled_turn_cannot_bridge_private_or_account_boundary(self):
+        self.send("first", "First")
+        self.cancel_queued("private", "/private Never sent")
+        self.send("new", "New")
+        self.assertEqual(self.messages(), [dict(role="user", content="New")])
+        other = self.add("Other", "first")
+        self.manager.change(dict(action="select", id=other["id"]))
+        self.cancel_queued("other", "Other account")
+        self.manager.change(dict(action="select", id=self.api["id"]))
+        self.send("back", "Back")
+        self.assertEqual(self.messages(), [dict(role="user", content="Back")])
 
     def test_sent_image_replayed_only_in_its_chat_account_and_model(self):
         self.send("picture", "", image=PNG, save_previews=True)
@@ -99,27 +145,58 @@ class StatelessChat(unittest.TestCase):
         self.assertNotIn(URIS[1], transcript)
 
     def test_interrupted_upload_is_not_resent_on_next_turn(self):
+        self.send("start", "Earlier")
         self.post.side_effect = InterruptedError()
         self.send("cancelled", "Unsent", image=PNG, save_previews=True, status="interrupted")
         self.post.side_effect = None
         self.send("next", "Next")
         self.assertEqual(self.messages(), [dict(role="user", content="Next")])
 
+    def test_only_a_stop_before_dispatch_can_preserve_the_previous_exchange(self):
+        self.send("start", "First")
+
+        def stop_before_dispatch(request):
+            self.chat.stop(dict(request_id="preparing"))
+            return core.Chat._sources(request)
+
+        with patch.object(self.chat, "_sources", side_effect=stop_before_dispatch):
+            self.send("preparing", "Preparing", status="stopped")
+        self.assertEqual(self.post.call_count, 1)
+        self.send("second", "Second")
+        self.assertEqual(self.messages(), [dict(role="user", content="First"),
+                                           dict(role="assistant", content="Answer"),
+                                           dict(role="user", content="Second")])
+
+        def stop_during_dispatch(*args):
+            self.chat.stop(dict(request_id="sending"))
+            raise InterruptedError()
+
+        self.post.side_effect = stop_during_dispatch
+        self.send("sending", "Sending", status="stopped")
+        self.post.side_effect = None
+        self.send("after", "After")
+        self.assertEqual(self.messages(), [dict(role="user", content="After")])
+
     def test_ollama_rechecks_local_model_and_never_relays_images_to_a_replacement(self):
         item = dict(name="fixture", digest="a" * 64, size=1)
+        answer = "    Answer  \n"
 
         def request(target, path, body=None, cancel=None):
             self.assertEqual(target, "mac")
             return {"/api/tags": dict(models=[item]), "/api/show": dict(details=dict(format="gguf")),
-                    "/api/chat": dict(done=True, message=dict(role="assistant", content="Answer"))}[path]
+                    "/api/chat": dict(done=True, message=dict(role="assistant", content=answer))}[path]
 
         with patch.object(ollama_local, "_request", side_effect=request) as transport:
             model = self.manager.ollama.scan("mac", "list")[1][0]["id"]
             self.send("local", "First", model=model, image=PNG, save_previews=True)
+            self.cancel_queued("skip", "Cancelled", model=model)
             self.send("more", "More", model=model)
             self.assertEqual(transport.call_args.args[2]["messages"], [
                 dict(role="user", content="First", images=[PNG.split(",")[1]]),
-                dict(role="assistant", content="Answer"), dict(role="user", content="More")])
+                dict(role="assistant", content=answer), dict(role="user", content="More")])
+            answer = "\n \t"
+            self.send("blank", "Blank", model=model, status="error")
+            answer = "Recovered"
             transport.reset_mock()
             item["digest"] = "b" * 64
             self.send("changed", "Changed", model=model, status="error")

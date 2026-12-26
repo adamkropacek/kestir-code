@@ -58,11 +58,11 @@ def delivery(db, job):
                        or job.context_scope == "private" or job.options.get("without_memory")):
         return [], stats
     rows = db.execute("""SELECT request_id,text,reply,status,options,coalesce(image_count,has_image),
-                       run_record,context_scope,turn_provider FROM turns WHERE chat_id=? AND seq <
+                       run_record,context_scope,turn_provider,started_at,steered_to FROM turns WHERE chat_id=? AND seq <
                        (SELECT seq FROM turns WHERE request_id=? AND chat_id=?) ORDER BY seq DESC""",
                       (job.cid, job.rid, job.cid))
     pairs, total = [], 0
-    for rid, user, reply, status, raw, images, receipt, client, provider in rows:
+    for rid, user, reply, status, raw, images, receipt, client, provider, started, steered in rows:
         old, record = settings(raw) or {}, settings(receipt) or {}
         same = (provider == job.provider and scope(old) == scope(job.options)
                 and old.get("model") == job.options.get("model")
@@ -74,9 +74,16 @@ def delivery(db, job):
                 raise ValueError("Invalid plan")
             stats.update(included=1, plans=1, characters=len(user)+len(reply))
             return [(user, reply)], stats
+        same = (same and not old.get("without_memory") and not record.get("without_memory")
+                and old.get("permission") == job.options.get("permission") and not old.get("workflow"))
+        # A queued cancellation has no receipt or scope. A stop during preparation
+        # may already have a receipt, but must show no provider activity.
+        if (same and status == "stopped" and started is None and steered is None
+                and client is None and reply is None and (receipt is None or (
+                    record.get("ui_only") is True and record.get("attempts") == 0 and record.get("events") == 0))):
+            continue
         if (not same or client != job.context_scope or record.get("ui_only") is not True
-                or old.get("without_memory") or record.get("without_memory")
-                or old.get("permission") != job.options.get("permission") or old.get("workflow")):
+                or status in ("stopped", "interrupted")):
             if not pairs:
                 job.record["continuity"] = "legacy" if not record.get("ui_only") else "boundary"
             break
@@ -236,12 +243,15 @@ def thread_for(db, job, workspace):
     if observed and observed[0]:
         state["expected_account"] = observed[0]
     rows = db.execute("""SELECT t.options,t.status,t.turn_provider,c.workspace,c.thread_id,c.turn_id,
-                     c.input_count,c.output_count,t.run_record,t.context_scope FROM turns t
+                     c.input_count,c.output_count,t.run_record,t.context_scope,t.started_at,t.steered_to FROM turns t
                      LEFT JOIN codex_threads c ON c.chat_id=t.chat_id AND c.request_id=t.request_id
                      WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
                      ORDER BY t.seq DESC""", (job.cid, job.rid))
-    for raw, status, provider, folder, thread, turn, inputs, outputs, receipt, client in rows:
+    for raw, status, provider, folder, thread, turn, inputs, outputs, receipt, client, started, steered in rows:
         record, old = settings(receipt) or {}, settings(raw)
+        if (status == "stopped" and started is None and not steered and not thread
+                and not record.get("attempts") and not record.get("events")):
+            continue
         if record.get("ui_only") is not True:
             job.record["continuity"] = "legacy"
             break
@@ -249,19 +259,25 @@ def thread_for(db, job, workspace):
                 or record.get("without_memory") or not record.get("native_delivery")
                 or scope(old) != scope(job.options) or old.get("permission") != job.options["permission"]
                 or (old.get("account_id") or "codex") != account or record.get("account_generation") != row[0]
-                or not codex_conversation(old) or old.get("model") != job.options.get("model")):
+                or not codex_conversation(old) or (old.get("model") and not job.options.get("model"))):
             job.record["continuity"] = "boundary"
             break
         if status == "error" and record.get("reason") == "history":
             continue
-        if status not in ("done", "waiting", "incomplete"):
+        if (status == "stopped" and not thread and not steered and not record.get("attempts")
+                and not record.get("history_mode") and not record.get("events")):
+            continue
+        interrupted = status == "stopped" and record.get("native_interrupted") is True
+        if status not in ("done", "waiting", "incomplete") and not interrupted:
             job.record["continuity"] = "boundary"
             break
         if (folder != workspace or not valid_ids(thread, turn)
                 or not all(type(n) is int and 0 <= n <= 10**12 for n in (inputs, outputs))):
             raise providers.ProviderError("history")
         state.update(resume=thread, previous=turn, base=(inputs, outputs))
-        if record.get("actual_model"):
+        if interrupted:
+            state["previous_status"] = "interrupted"
+        if record.get("actual_model") and not job.options.get("model"):
             state["previous_model"] = record["actual_model"]
         break
     return state
@@ -321,10 +337,19 @@ def codex_context(thread, turn, inputs, outputs):
 def commit_thread(db, job, status, final):
     # This transaction also commits the reply. A branch copies turns, never this binding.
     state = job.native_thread
-    if (status not in ("done", "waiting", "incomplete") or not state.get("confirmed")
-            or job.record["checks"].get("pending_changes") or job.cancel.is_set()):
+    if job.record["checks"].get("pending_changes"):
         return
-    thread, turn = state["confirmed"]
+    if (status == "stopped" and job.cancel.is_set() and job.provider == "codex"
+            and state.get("persist") and state.get("interrupted") and not job.additions):
+        thread, turn = state["interrupted"]
+        if not valid_ids(thread, turn):
+            return
+        job.record["native_interrupted"] = True
+    elif (status in ("done", "waiting", "incomplete") and state.get("confirmed")
+          and not job.cancel.is_set()):
+        thread, turn = state["confirmed"]
+    else:
+        return
     if not valid_ids(thread, turn):
         return
     if job.provider == "claude":
@@ -438,13 +463,19 @@ def claude_thread_for(db, job, workspace):
         raise providers.ProviderError("auth")
     job.record["account_generation"] = generation[0]
     rows = db.execute("""SELECT t.options,t.status,t.turn_provider,c.workspace,c.session_id,
-                     c.assistant_id,c.digest,t.context_scope,t.run_record FROM turns t LEFT JOIN claude_threads c
+                     c.assistant_id,c.digest,t.context_scope,t.run_record,t.started_at,t.steered_to
+                     FROM turns t LEFT JOIN claude_threads c
                      ON c.chat_id=t.chat_id AND c.request_id=t.request_id
                      WHERE t.chat_id=? AND t.seq < (SELECT seq FROM turns WHERE request_id=?)
                      ORDER BY t.seq DESC""", (job.cid, job.rid))
-    for raw, status, provider, folder, sid, assistant, digest, client, receipt in rows:
+    for raw, status, provider, folder, sid, assistant, digest, client, receipt, started, steered in rows:
         record = settings(receipt) or {}
         old = settings(raw)
+        # Stop in the queue or during preparation creates no Claude message.
+        # In particular the queued row has neither a receipt nor a client key.
+        if (status == "stopped" and started is None and not steered and not sid
+                and not record.get("attempts") and not record.get("events")):
+            continue
         if record.get("ui_only") is not True:
             job.record["continuity"] = "legacy"
             return fresh
@@ -456,11 +487,27 @@ def claude_thread_for(db, job, workspace):
         if (provider != "claude" or not client or client == "private" or client != job.context_scope
                 or not old or scope(old) != scope(job.options) or old.get("permission") != job.options["permission"]
                 or (old.get("account_id") or "claude") != account or not _claude_conversation(old, record)
-                or old.get("model") != job.options.get("model")
                 or record.get("account_generation") != generation[0] or (folder and folder != workspace)):
             job.record["continuity"] = "boundary"
             return fresh
+        # Login and the identity check run after started_at is set. A stopped
+        # attempt may already have selected --resume, even before spawning.
+        # Revalidate the last confirmed file and fail if it changed at all.
+        checks = record.get("checks", {})
+        preflight_error = (status == "error" and (
+            record.get("reason") in ("missing", "launch", "workspace")
+            or (record.get("reason") == "invalid_run" and "history_mode" not in record)))
+        if ((status == "stopped" or preflight_error) and not steered and not sid
+                and not record.get("events") and record.get("history_mode") in (None, "resumed")
+                and isinstance(checks, dict) and not checks.get("pending_changes")):
+            continue
+        # --model explicitly overrides the saved model on resume. Omitting
+        # it would silently keep a prior override when returning to Default.
+        if old.get("model") and not job.options.get("model"):
+            job.record["continuity"] = "boundary"
+            return fresh
         if status not in ("done", "waiting", "incomplete"):
+            job.record["continuity"] = "boundary"
             return fresh
         if not folder or not sid or not assistant or not digest:
             raise providers.ProviderError("history")
