@@ -39,6 +39,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Build the usage meter with the runner's Rust toolchain
+        run: |
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          if ! command -v cargo >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install rust
+          fi
+          cargo --version
+          /bin/zsh build-meter.sh
+          test -x .build/usage-meter
       - name: Test conversation boundaries and build the standalone app
         run: |
           test "$(uname -m)" = arm64

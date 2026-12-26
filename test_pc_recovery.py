@@ -213,7 +213,7 @@ class RecoveryUI(unittest.TestCase):
             expect(q(".reply")).to_have_count(1)
             self.assertEqual(len(self.calls), 1)
             self.assertEqual(self.calls[0][4]["machine"], "pc")
-            self.assertEqual(self.calls[0][2], [("Where is this running?", core.UNFINISHED)])
+            self.assertEqual(self.calls[0][2], [])  # Recovery only sends the explicitly restored prompt.
 
     def test_windows_sign_in_blocks_only_claude_and_keeps_input(self):
         with self.site(self.playwright.chromium, 1150, 770) as (p, server):

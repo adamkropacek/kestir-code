@@ -139,6 +139,7 @@ class SwitchUI(unittest.TestCase):
     def test_switch_existing_chat_and_restore(self):
         with self.site(self.playwright.webkit,1380,860) as (p,server):
             q=p.locator
+            q("#model").select_option("gpt-example")
             expect(q("#speed-face")).to_have_text("Standard")
             q("#speed").click()
             expect(q("#speed-menu button")).to_have_count(2)
@@ -154,7 +155,7 @@ class SwitchUI(unittest.TestCase):
             q("#provider").click()
             expect(q("#provider-menu")).to_contain_text("ChatGPT")
             q("#provider-menu [aria-label=Claude]").click()
-            expect(q("#model-face")).to_have_text("Opus 5.5")
+            expect(q("#model-face")).to_have_text("Agent default")
             expect(q("#speed-trigger")).to_be_hidden()
             q("#model").click()
             q("#model-menu [aria-label='Sonnet 5.5']").click()
@@ -166,7 +167,7 @@ class SwitchUI(unittest.TestCase):
             self.assertEqual(p.evaluate("kestir.active"),cid)
             self.assertEqual(len(server.chat.list_chats()["chats"]),1)
             self.assertEqual(self.calls[1][0],"claude")
-            self.assertEqual(self.calls[1][2],[("First",browser.REPLY)])
+            self.assertEqual(self.calls[1][2], [])  # Native sessions do not replay another provider.
             self.assertEqual(self.calls[1][3],browser.PNG)
             self.assertEqual(self.calls[1][4]["model"],"claude-sonnet-5-5")
             q("#provider").select_option("codex")
@@ -183,7 +184,7 @@ class SwitchUI(unittest.TestCase):
             expect(q(".turn").first).to_have_attribute("data-provider","codex")
             expect(q(".turn").last).to_have_attribute("data-provider","claude")
             q("#model").select_option("gpt-base")
-            expect(q("#effort-face")).to_have_text("Medium")
+            expect(q("#effort-face")).to_have_text("Agent default")
             expect(q("#speed")).to_be_disabled()
             expect(q("#speed-face")).to_have_text("Standard")
             q("#provider").select_option("claude")
@@ -192,12 +193,13 @@ class SwitchUI(unittest.TestCase):
             q("#message").fill("Last")
             q("#send").click()
             expect(q(".reply")).to_have_count(3)
-            self.assertEqual(self.calls[-1][4]["effort"],"auto")
+            self.assertEqual(self.calls[-1][4]["effort"],"default")
             self.guard_view(p)
 
     def test_running_and_queued_keep_original_model(self):
         with self.site(self.playwright.chromium,1250,830) as (p,server):
             q=p.locator
+            q("#model").select_option("gpt-example")
             q("#speed").select_option("fast")
             q("#message").fill(browser.PROMPT)
             q("#send").click()
@@ -217,7 +219,7 @@ class SwitchUI(unittest.TestCase):
             self.assertEqual([c[0] for c in self.calls],["codex","claude"])
             self.assertEqual(self.calls[-1][4]["model"],"claude-sonnet-5-5")
             self.assertEqual(self.calls[-1][4]["speed"],"standard")
-            self.assertEqual(self.calls[-1][2],[(browser.PROMPT,"")])
+            self.assertEqual(self.calls[-1][2], [])  # Interrupted prompts stay on the original thread.
             self.assertEqual(server.chat.list_chats()["chats"][0]["speed"],"ultrafast")
 
     def test_draft_and_narrow_composer(self):
@@ -236,6 +238,10 @@ class SwitchUI(unittest.TestCase):
                 self.guard_view(p)
                 for name in ("provider","speed","model","effort"):
                     label=q("#"+name+"-face span")
+                    if name in ("provider", "speed") and label.is_hidden():
+                        expect(q("#"+name+"-face svg:not(.choice-arrow)")).to_be_visible()
+                        expect(q("#"+name+"-trigger")).to_be_visible()
+                        continue
                     self.assertTrue(label.evaluate("el=>el.clientWidth>0 && el.scrollWidth<=el.clientWidth+1"),
                                     (name,width))
             self.assertFalse(self.calls)
