@@ -71,6 +71,28 @@ class Catalog(unittest.TestCase):
         active.write_text("invalid")
         self.assertEqual(providers.claude_models(), providers.claude_aliases())
 
+    def test_catalog_aliases_become_latest_rows(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        folder = home / ".claude/cache/model-catalog"
+        folder.mkdir(parents=True)
+        org = "00000000-0000-0000-0000-000000000001"
+        (home/".claude.json").write_text(json.dumps({"oauthAccount":{"organizationUuid":org}}))
+        new = dict(id="claude-opus-9", name="Opus 9", short_name="Opus", section="main",
+                   runtime=dict(effort_levels=["high"], context_window=1000000, capabilities=["mm_pdf"]))
+        old = dict(new, id="claude-opus-8", name="Opus 8", section="overflow")
+        targets = dict(opus=dict(default="claude-opus-9"), fable=dict(default="claude-missing"), other=dict(default="claude-opus-8"))
+        (folder/(org+"-test-cc.json")).write_text(json.dumps(dict(catalog=dict(surface="cc",
+            config=dict(models=[new, old], provider_alias_targets=targets)))))
+        latest = dict(id="opus", name="Opus · latest", efforts=["high"], context=1000000, features=["mm_pdf"])
+        self.assertEqual([m["id"] for m in providers.claude_models()], ["opus","claude-opus-9","claude-opus-8"])
+        self.assertEqual(providers.claude_models()[0], latest)
+        self.assertEqual(providers.claude_aliases(), [latest])
+        args, _ = providers.provider_request("claude","Hi",[],None,dict(model="fable"))
+        self.assertEqual(args[args.index("--model")+1], "fable")
+        with self.assertRaises(ValueError):
+            providers.provider_request("codex","Hi",[],None,dict(model="fable"))
+
     def test_pre_switch_history_keeps_its_identity_and_counts(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         chat = core.Chat(root, lambda *args: "test")

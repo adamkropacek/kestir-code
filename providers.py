@@ -532,10 +532,32 @@ def codex_models():
         return []
 
 
+# Claude Code resolves these aliases to the newest version on the host that runs the turn.
+CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
+
+
+def _static_aliases():
+    return [dict(id=alias, name=alias.capitalize() + " · latest", efforts=list(EFFORT_LEVELS))
+            for alias in CLAUDE_ALIASES]
+
+
+def _latest_entries(catalog, models):
+    """One "latest" row per alias that the catalog points at a listed model, in catalog order."""
+    targets = catalog["config"].get("provider_alias_targets")
+    targets = targets if isinstance(targets, dict) else {}
+    aliases = {}
+    for alias in CLAUDE_ALIASES:
+        target = targets.get(alias)
+        if isinstance(target, dict) and isinstance(target.get("default"), str):
+            aliases.setdefault(target["default"], alias)
+    return [dict(row, id=aliases.pop(row["id"]), name=short + " · latest")
+            for row, short in models if row["id"] in aliases]
+
+
 def claude_aliases():
-    # Stable CLI aliases if the selected host has no account-specific catalog.
-    return [dict(id=alias, name=alias.capitalize(), efforts=list(EFFORT_LEVELS))
-            for alias in ("opus", "sonnet", "haiku")]
+    # Remote hosts get the aliases, with context from this Mac's catalog when it is readable.
+    rows = [m for m in claude_models() if m["id"] in CLAUDE_ALIASES]
+    return rows or _static_aliases()
 
 
 def claude_models():
@@ -545,17 +567,17 @@ def claude_models():
     folder = home / ".claude/cache/model-catalog"
     try:
         if profile.is_symlink() or profile.stat().st_size > 8_000_000 or folder.is_symlink():
-            return claude_aliases()
+            return _static_aliases()
         org = json.loads(profile.read_bytes())["oauthAccount"]["organizationUuid"]
         if not isinstance(org, str) or not re.fullmatch(r"[a-fA-F0-9-]{36}", org):
-            return claude_aliases()
+            return _static_aliases()
         paths = (p for p in folder.glob(org + "-*-cc.json") if not p.is_symlink() and p.is_file())
         path = max(paths, key=lambda p: p.stat().st_mtime)
         if path.stat().st_size > 2_000_000:
-            return claude_aliases()
+            return _static_aliases()
         catalog = json.loads(path.read_bytes())["catalog"]
         if catalog["surface"] != "cc":
-            return claude_aliases()
+            return _static_aliases()
         result = []
         for item in catalog["config"]["models"][:100]:
             slug = item.get("id")
@@ -563,10 +585,12 @@ def claude_models():
                 continue
             levels = item.get("runtime", {}).get("effort_levels") or []
             efforts = [level for level in CLAUDE_EFFORTS if level in levels]
-            result.append(dict(id=slug, name=str(item.get("name") or slug)[:80], efforts=efforts, **model_details(item.get("runtime",{}))))
-        return result or claude_aliases()
+            row = dict(id=slug, name=str(item.get("name") or slug)[:80], efforts=efforts, **model_details(item.get("runtime",{})))
+            short = item.get("short_name")
+            result.append((row, str(short)[:40] if isinstance(short, str) and short else row["name"]))
+        return _latest_entries(catalog, result) + [row for row, _ in result] or _static_aliases()
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return claude_aliases()
+        return _static_aliases()
 
 
 def image_parts(image):
@@ -599,7 +623,7 @@ def provider_request(name, text, history, image, options):
         raise ValueError("Invalid speed")
     if model and not valid_model_id(model):
         raise ValueError("Invalid model")
-    if model and name == "codex" and (model.startswith("claude-") or model in ("opus", "sonnet", "haiku")):
+    if model and name == "codex" and (model.startswith("claude-") or model in CLAUDE_ALIASES):
         raise ValueError("Invalid Codex model")
     images = image_parts(image)
     # Only an explicit Run plan action can carry an earlier exchange.
@@ -652,7 +676,7 @@ def provider_request(name, text, history, image, options):
     if options.get("request_id"):
         args.append("--include-partial-messages")
     if model:
-        if not model.startswith("claude-") and model not in ("opus", "sonnet", "haiku"):
+        if not model.startswith("claude-") and model not in CLAUDE_ALIASES:
             raise ValueError("Invalid Claude model")
         args.extend(["--model", model])
     if effort not in ("auto", "default"):

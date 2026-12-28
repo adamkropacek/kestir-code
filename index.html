@@ -1349,9 +1349,8 @@ function syncSettings(d,known,running) {
   // Keep API endpoints out of the local model list, including when a model disappears.
   const ollama=custom && isOllama(settings.model);
   const items=custom ? models.filter(m=>!!m.ollama===ollama).map(m=>[m.id,chatModelLabel(m)]) :
-    models.map(item=>[item.id,item.name,[item.context && item.context.toLocaleString()+' tokens',
-      ...(item.features || []),...(item.efforts || [])].filter(Boolean).join(' · ')]);
-  if (!custom) items.unshift(['','Agent default','Use the model configured in the selected agent']);
+    models.map(item=>[item.id,item.name,item.context ? item.context.toLocaleString()+' tokens' : '']);
+  if (!custom) items.unshift(['','Agent default']);
   if (custom && !chosen) items.unshift([settings.model,'Unavailable '+modelName('custom',settings.model)+' model']);
   else if (settings.model && !chosen) items.unshift([settings.model,settings.model+' (unavailable)']);
   model.hidden=!items.length;
