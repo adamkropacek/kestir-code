@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import core
 import extensions
 import provider_setup
 import providers
@@ -101,6 +102,8 @@ class DesktopLogin(unittest.TestCase):
         cls.addClassCleanup(cls.browser.close)
 
     def setUp(self):
+        # These checks count the calls that answer a message, not the request that names the chat.
+        self.enterContext(patch.object(core.Chat, "_name_later"))
         from playwright.sync_api import expect
         self.expect = expect
         self.access = "signed_out"

@@ -12,6 +12,8 @@ import provider_setup
 
 class AccountSelection(unittest.TestCase):
     def setUp(self):
+        # These checks count the calls that answer a message, not the request that names the chat.
+        self.enterContext(patch.object(core.Chat, "_name_later"))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(providers, "WORKSPACE", self.root / "workspace"))
         self.enterContext(patch.object(providers, "codex_models", return_value=[]))

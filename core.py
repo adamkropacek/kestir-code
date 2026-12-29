@@ -17,6 +17,7 @@ import signal
 import socket
 import sqlite3
 import struct
+import tempfile
 import threading
 import time
 import unicodedata
@@ -568,6 +569,14 @@ class Chat:
         # A desktop change invalidates a phone grant even if the old settings are restored.
         self.scope_versions = {}
         self.closed = False
+        # One short request to the chat's own subscription names it. The name does
+        # not depend on what the working model was told.
+        self.namer = self._model_name if provider is native_provider else None
+        self.name_api_chats = False  # API models are billed per request. Keep local titles there.
+        self.naming = {}
+        self.naming_requests = {}
+        self.naming_tries = {}
+        self.naming_slots = threading.BoundedSemaphore(2)
         self._restore()
         self.threads = [threading.Thread(target=self._work, daemon=True)
                         for _ in range(WORKERS_PER_HOST * (1 + len(REMOTE_FOLDERS)))]
@@ -737,6 +746,8 @@ class Chat:
             self.pending.clear()
             for job in self.executing.values():
                 job.cancel.set()
+            for _, cancel in self.naming.values():
+                cancel.set()
             self.lock.notify_all()
             self._interrupt(now())
 
@@ -745,6 +756,10 @@ class Chat:
             self.interrupt()
         for thread in self.threads:
             thread.join()
+        with self.lock:
+            naming = [thread for thread, _ in self.naming.values()]
+        for thread in naming:
+            thread.join(10)
         self.accounts.ollama.close()
         self.db.close()
         self.guard.close()
@@ -1327,12 +1342,18 @@ class Chat:
 
     def edit(self, cid, body, limit=None):
         if body.keys() == {"auto_title"} and body["auto_title"] is True:
+            with self.lock:
+                chat = self._chat(cid)
+                request = self._naming_request(chat, recent=True)
+            # The request runs outside the lock. A local name remains the fallback.
+            title = self._ask_name(chat, request, threading.Event(), 20) if request else None
             with self.lock, self.db:
                 chat = self._chat(cid)
-                title = self._suggest_title(chat, recent=True)
+                source = "model" if title else None
+                title = title or self._suggest_title(chat, recent=True)
                 if not title:
                     raise Problem(409, "Send a message with a topic first.")
-                self._update(cid, {"title": title, "generated_title": None, "title_source": None})
+                self._update(cid, {"title": title, "generated_title": None, "title_source": source})
                 return self.detail(cid, limit)
         if not body or body.keys() - SETTINGS - {"pinned", "provider", "archived"}:
             raise Problem(400, "Unknown conversation setting.")
@@ -1421,6 +1442,135 @@ class Chat:
 
     def _new_title(self, text, settings, parent=None):
         return initial_title(text, self._title_project(settings, parent))
+
+    def _naming_request(self, chat, *, recent=False):
+        """Text for one naming request. Call with the lock held."""
+        if not self.namer or chat.get("machine", "mac") != "mac":
+            return None
+        from sources import naming_request
+        # Always stop at the most recent privacy or client boundary.
+        if chat["provider"] not in PROVIDERS and not self.name_api_chats:
+            return None
+        rows = self.db.execute("""SELECT substr(text,1,1200),context_scope,options FROM turns
+            WHERE chat_id=? ORDER BY seq DESC LIMIT 7""", (chat["id"],)).fetchall()
+        if not rows:
+            return None
+        scope = rows[0][1] or "local"
+        prompts = []
+        for text, key, raw in rows:
+            if prompts and (key != scope or scope == "private"):
+                break
+            if run_history.memory_off(text) or (run_history.settings(raw) or {}).get("without_memory"):
+                return None
+            prompts.append(text)
+        if not recent and len(prompts) < len(rows):
+            from sources import has_topic
+            # The topic came earlier. A follow-up alone would name the wrong thing.
+            if has_topic([row[0] for row in reversed(rows[len(prompts):])]):
+                return None
+        prompts.reverse()
+        # Local conversations can share style within the same folder.
+        # Never pass another chat's title to an external API or across a client boundary.
+        examples = []
+        if chat["provider"] in PROVIDERS and scope == "local":
+            examples = [r[0] for r in self.db.execute("""SELECT title FROM chats AS c WHERE
+                title_source='user' AND id!=? AND machine='mac' AND workspace_id=? AND
+                NOT EXISTS (SELECT 1 FROM turns t WHERE t.chat_id=c.id AND
+                    (coalesce(t.context_scope,'local')!='local' OR json_extract(t.options,'$.without_memory')=1))
+                ORDER BY updated_at DESC LIMIT 24""", (chat["id"], chat["workspace_id"]))]
+        project = self._title_project(chat) if chat["provider"] in PROVIDERS else None
+        return naming_request(prompts, examples=examples, project=project)
+
+    def _model_name(self, provider, model, request, cancel):
+        if provider not in PROVIDERS:
+            # Other models have no CLI. They are reached through their own account.
+            if not self.name_api_chats:
+                return None
+            # Explicit opt-in only. No local reference files, examples or history.
+            if provider != "custom":
+                return None
+            job = Job("", "", provider, request, None, {"model": model}, cancel=cancel,
+                      record={"attempts": 1, "checks": {}})
+            return self.accounts.invoke(job, request, [], {"model": model})
+        env = {}
+        if self.provider is native_provider:
+            import provider_setup
+            # Use the profile selected in Accounts, the same one that answers the chat.
+            aid = self.accounts.selection(provider, model)
+            row = next((r for r in self.accounts.rows() if r["id"] == aid and r["provider"] == provider), None)
+            if not row or not row["enabled"]:
+                raise providers.ProviderError("auth")
+            env = self.accounts.environment(row)
+            if not provider_setup.subscription_login(provider, env):
+                raise providers.ProviderError("auth")
+        providers.WORKSPACE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        known = self.claude_models if provider == "claude" else self.models
+        # A short name does not need the working model. The smallest Claude model
+        # copies names from the examples into unrelated titles.
+        light = ("sonnet",) if provider == "claude" else ("gpt-6-luna", "gpt-5.6-luna")
+        model = next((name for name in light if any(m.get("id") == name for m in known)), model)
+        efforts = next((m.get("efforts") for m in known if m.get("id") == model), None)
+        effort = "auto" if provider == "claude" and efforts == [] else "low"
+        # An empty folder keeps project instructions and files out of the request.
+        # Its path is visible to the model, so prefer one that names no product.
+        with tempfile.TemporaryDirectory(dir=providers.WORKSPACE if providers.WINDOWS else None) as folder:
+            return self.provider(provider, request, [], None, cancel, options={
+                "permission": "read-only", "effort": effort, "model": model, "machine": "mac",
+                "workspace": folder, "private_turn": True,
+                **({"account_env": env} if env else {})})
+
+    def _ask_name(self, chat, request, cancel, seconds):
+        """A validated name or None. Never call with the lock held."""
+        from sources import naming_reply
+        timer = threading.Timer(seconds, cancel.set)
+        timer.daemon = True
+        timer.start()
+        try:
+            return naming_reply(self.namer(chat["provider"], chat["model"], request, cancel))
+        except Exception:
+            # A naming failure must never affect the conversation.
+            return None
+        finally:
+            timer.cancel()
+
+    def _name_later(self, chat):
+        """Name a chat whose title is still automatic. Call with the lock held."""
+        cid = chat["id"]
+        if self.closed or cid in self.naming or self.naming_tries.get(cid, 0) >= 3:
+            return
+        try:
+            request = self._naming_request(chat)
+        except Exception:
+            request = None
+        # A failed first attempt is repeated with the message that had the topic.
+        request = request or self.naming_requests.get(cid)
+        if not request:
+            return
+        self.naming_requests[cid] = request
+        cancel = threading.Event()
+        thread = threading.Thread(target=self._name, args=(dict(chat), request, cancel), daemon=True)
+        self.naming[cid] = thread, cancel
+        self.naming_tries[cid] = self.naming_tries.get(cid, 0) + 1
+        thread.start()
+
+    def _name(self, chat, request, cancel):
+        cid, title = chat["id"], None
+        try:
+            with self.naming_slots:
+                if not cancel.is_set():
+                    title = self._ask_name(chat, request, cancel, 60)
+        finally:
+            with self.lock:
+                self.naming.pop(cid, None)
+                if title or self.naming_tries.get(cid, 0) >= 3:
+                    self.naming_requests.pop(cid, None)
+                if title and not self.closed:
+                    # A name the person set in the meantime always wins.
+                    with self.db:
+                        self.db.execute("""UPDATE chats SET title=?,generated_title=NULL,title_source='model',
+                                           updated_at=max(updated_at+1,?) WHERE id=? AND title=generated_title""",
+                                        (title, now(), cid))
+                self.lock.notify_all()
 
     def _suggest_title(self, chat, *, recent=False, latest=None):
         # Use only user prompts in this conversation. Avoid persisting prompts,
@@ -1631,6 +1781,7 @@ class Chat:
                 if save_previews and images:
                     self.db.executemany("INSERT INTO prompt_images(request_id,ordinal,content) VALUES (?,?,?)",
                                         ((rid, i, data) for i, data in enumerate(images)))
+                naming = False
                 if "title" in body:
                     self.db.execute("UPDATE chats SET generated_title=NULL,title_source='user' WHERE id=?", (cid,))
                 else:
@@ -1641,6 +1792,7 @@ class Chat:
                     if automatic:
                         title = self._suggest_title(chat, latest=text) or chat["title"]
                         self.db.execute("UPDATE chats SET title=?,generated_title=? WHERE id=?", (title, title, cid))
+                        naming = not rid.startswith("schedule_")
                 # Promote a follow-up atomically. Phone sends never consume Mac drafts.
                 if not rid.startswith(("phone_", "schedule_")):
                     if body.get("chat_id") is None:
@@ -1648,6 +1800,8 @@ class Chat:
                         outputs.promote(self.db, did, cid)
                     self._promote_followup(did, rid, text, model)
             self.pending[rid] = Job(rid, cid, model, text, image, options, separate=separate)
+            if naming:
+                self._name_later(dict(chat, provider=model))
             self.lock.notify_all()
             return {"chat_id": cid, "request_id": rid, "status": "queued", "image_count": len(images)}
 
