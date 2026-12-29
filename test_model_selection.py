@@ -283,6 +283,37 @@ class SwitchUI(unittest.TestCase):
             self.assertEqual(self.calls[-1][4]["effort"],"default")
             self.guard_view(p)
 
+    def test_existing_mac_chat_keeps_permission_between_agents(self):
+        with self.site(self.playwright.chromium, 1250, 830) as (p, server):
+            q = p.locator
+            expect(q("#permission")).to_have_value("read-only")
+            q("#permission").select_option("bypass")
+            q("#message").fill("Start")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(1)
+            cid = p.evaluate("kestir.active")
+            for number, (agent, mode) in enumerate((
+                    ("claude", "bypass"), ("codex", "bypass"), ("claude", "bypass"),
+                    ("codex", "read-only"), ("claude", "workspace-write")), 2):
+                if mode != "bypass":
+                    q("#permission").select_option(mode)
+                q("#provider").select_option(agent)
+                expect(q("#permission")).to_have_value(mode)
+                q("#message").fill(f"Switch {number}")
+                q("#send").click()
+                expect(q(".reply")).to_have_count(number)
+                self.assertEqual((self.calls[-1][0], self.calls[-1][4]["permission"]), (agent, mode))
+                self.assertEqual(p.evaluate("kestir.active"), cid)
+                self.assertEqual(server.chat.detail(cid)["permission"], mode)
+            p.reload()
+            p.evaluate("id=>kestir.openChat(id)", cid)
+            expect(q("#permission")).to_have_value("workspace-write")
+            # A new chat keeps the Read-only default when the agent changes.
+            q("#new-chat").click()
+            q("#permission").select_option("bypass")
+            q("#provider").select_option("claude")
+            expect(q("#permission")).to_have_value("read-only")
+
     def test_running_and_queued_keep_original_model(self):
         with self.site(self.playwright.chromium,1250,830) as (p,server):
             q=p.locator

@@ -168,7 +168,6 @@ style.textContent = `
 #extra-panel .x-loop {border-bottom:1px solid var(--line); padding:8px 0}
 #extra-panel .x-loop:last-child {border:0}
 #extra-panel .x-loop strong {flex:1}
-#extra-panel .x-loop input {accent-color:var(--accent)}
 #extra-panel .x-loop label {display:flex; align-items:center; gap:5px; color:var(--dim); font-size:12px}
 #extra-panel .x-loop input:focus-visible {outline-offset:2px}
 #extra-panel .x-loop .x-link,#extra-panel .x-action {background:var(--hover)}
@@ -373,7 +372,7 @@ body.panel-resizing,body.panel-resizing * {cursor:col-resize!important; -webkit-
 #extra-panel .tree-section>summary {cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;min-height:28px;padding:3px 12px;font-size:13px;font-weight:600}
 .tree-section>summary::-webkit-details-marker {display:none}
 .tree-section>summary:hover {background:var(--hover)}
-.tree-section>summary:focus-visible {outline:2px solid var(--focus);outline-offset:-2px}
+.tree-section>summary:focus-visible {outline:2px solid var(--dim);outline-offset:-2px}
 .tree-section>summary svg {width:13px;height:13px;color:var(--dim);stroke-width:2}
 .tree-section[open]>summary svg {transform:rotate(90deg)}
 .tree-section>summary small {margin-left:auto;font-size:11px;font-weight:450;color:var(--dim)}

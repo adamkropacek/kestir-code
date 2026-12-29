@@ -52,7 +52,7 @@
 }
 .reply .md-picture > a:hover {color:var(--ink)}
 .reply .md-zoom img {display:block; max-width:100%; max-height:480px; width:auto; height:auto; border-radius:10px; outline:1px solid var(--line); outline-offset:-1px; margin-bottom:6px}
-.reply .md-zoom img:focus-visible {outline:2px solid var(--focus)}
+.reply .md-zoom img:focus-visible {outline:2px solid var(--dim)}
 .reply .md-picture .md-unavailable {margin-left:8px; font-size:12px}
 .reply .md-jump {color:var(--accent); display:inline; font:inherit; text-align:left; text-decoration:underline; text-underline-offset:3px; overflow-wrap:anywhere}
 .reply ul,.reply ol {padding-inline-start:21px}

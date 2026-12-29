@@ -44,6 +44,7 @@ class ProviderError(RuntimeError):
         "empty": "The provider finished without a final reply. Check for file changes before retrying.",
         "failed": "The provider failed before completing the run. Check for file changes before retrying.",
         "auth": "The provider rejected the sign-in. Sign in again on the selected computer.",
+        "access": "The provider denied access. Check your subscription, billing or organization permissions, or choose another account in Accounts.",
         "limit": "The provider reached a usage limit. Check the account on the selected computer before retrying.",
         "context": "The message and its history exceed the model's context window. Shorten the message or start a new chat.",
         "unavailable": "The provider is temporarily unavailable. Check for file changes before retrying.",
@@ -66,7 +67,8 @@ _ERROR_CODES = {
     "rate_limit_exceeded": "limit", "usage_limit_reached": "limit", "insufficient_quota": "limit",
     "usageLimitExceeded": "limit", "rateLimitExceeded": "limit",
     "contextWindowExceeded": "context", "serverOverloaded": "unavailable", "overloaded": "unavailable",
-    "oauth_org_not_allowed": "auth", "cloud_credential_error": "auth",
+    "oauth_org_not_allowed": "access", "oauth_not_allowed_for_organization": "access",
+    "cloud_credential_error": "auth",
     "context_length_exceeded": "context", "context_window_exceeded": "context",
     "overloaded_error": "unavailable", "server_error": "unavailable",
 }
@@ -83,8 +85,11 @@ def _failure_reason(record):
     reason = _ERROR_CODES.get(error) if isinstance(error, str) else None
     if record.get("type") == "result":
         status = record.get("api_error_status")
-        if status in (401, 403):
+        # A local login can still be valid when the subscription or organization refuses access.
+        if status == 401:
             return "auth"
+        if status == 403 or record.get("api_error_code") == "oauth_not_allowed_for_organization":
+            return "access"
         if status in (500, 502, 503, 529):
             return "unavailable"
         if status == 429 and not error:
@@ -379,6 +384,24 @@ def _terminate(process, *, stop_group=True):
         except ProcessLookupError:
             process.poll()
             return
+        except PermissionError:
+            # macOS can report EPERM for an already exited, unreaped leader.
+            # Only ignore it after reaping and confirming the group is gone.
+            if process.poll() is None:
+                raise
+            # Reaping the last descendant can lag behind the leader. EPERM
+            # alone never confirms that every process in the group has exited.
+            for attempt in range(21):
+                try:
+                    os.killpg(pgid, 0)
+                except ProcessLookupError:
+                    return
+                except PermissionError:
+                    if attempt == 20:
+                        raise
+                    time.sleep(.025)
+                else:
+                    raise
 
 
 def cli_command(name):

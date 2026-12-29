@@ -93,6 +93,30 @@ class ProjectTitles(unittest.TestCase):
                 self.assertEqual(title_for(prompt, project="Other"), expected)
                 self.assertEqual(conversation_title(["Hi", prompt]), expected)
 
+    def test_spoken_topic_after_an_introductory_clause(self):
+        for prompt, expected in (
+            ("Připadalo mi, že se pokazilo pojmenování sessions, oprav to.", "Názvy chatů"),
+            ("mam pocit ze nefunguje automaticke pojmenovani relaci", "Automatické názvy chatů"),
+            ("Ahoj! Zdá se mi, že se mi pokazilo vyhledávání zpráv, oprav to.", "Vyhledávání zpráv"),
+            ("Přijde mi, že se v Kestir Code rozbilo ukládání obrázků.", "Kestir Code Ukládání obrázků"),
+            ("Mám dojem, že to nefunguje. Oprav vyhledávání v Kestir Code.", "Vyhledávání Kestir Code"),
+            ("I noticed that session names are broken.", "Chat titles"),
+            ("It looks like automatic thread naming stopped working.", "Automatic chat titles"),
+            ("Kde jsme skončili s tou opravou tiskárny, co ještě chybí?", "Opravou tiskárny"),
+            ("Do CV bych chtěl přidat pracovní zkušenosti.", "CV Pracovní zkušenosti"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(title_for(prompt), expected)
+                self.assertEqual(conversation_title(["Ahoj", unicodedata.normalize("NFD", prompt), "Other task"]), expected)
+
+    def test_intro_does_not_override_real_subject_heading_or_privacy(self):
+        self.assertEqual(title_for("Přišlo mi vyúčtování."), "Přišlo mi vyúčtování.")
+        self.assertEqual(title_for("Přišlo mi - Vlastní název"), "Přišlo mi - Vlastní název")
+        self.assertEqual(title_for("Chybí název souboru v chatu"), "Chybí název souboru v chatu")
+        self.assertEqual(title_for("Show file names in chat"), "Show file names in chat")
+        self.assertEqual(title_for("Přišlo mi, že se rozbilo to pojmenování Sessions heslo: sample"), "Názvy chatů")
+        self.assertEqual(conversation_title(["Něco se rozbilo.", "Oprav filtry."], project="Orion"), "Orion Filtry")
+
     def test_title_limit(self):
         title = title_for("Orion - " + "check exports " * 4000, limit=32)
         self.assertTrue(title.startswith("Orion - "))

@@ -22,10 +22,13 @@
 body {margin:0; display:flex; background:var(--bg); color:var(--ink); font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; height:100vh; height:100dvh; overflow:hidden; -webkit-font-smoothing:antialiased}
 button,input,textarea,select {font:inherit; color:inherit; border:0; background:none; padding:0; margin:0; min-width:0}
 button,select {cursor:pointer}
+input[type=checkbox],input[type=radio] {accent-color:var(--ink)}
 button {border-radius:8px; display:flex; align-items:center; justify-content:center; gap:9px; flex:none}
 button:disabled,select:disabled {cursor:default}
 button:enabled:hover,.picker:has(select:enabled):hover {background:var(--hover)}
-:focus-visible {outline:2px solid var(--focus); outline-offset:-2px}
+:focus-visible {outline:2px solid var(--dim); outline-offset:-2px}
+/* Scripted focus restoration can inherit the editor's visible ring, even on a click. */
+:root[data-pointer] :is(button,select,summary,a,[role=button],input[type=checkbox],input[type=radio]):focus-visible {outline:none}
 svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round; flex:none}
 .icon {width:34px; height:34px; color:var(--dim)}
 .truncate {overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0}
@@ -190,7 +193,7 @@ dialog .primary:disabled {opacity:.55}
 #swatches {--size:clamp(26px,8vw,30px); display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; margin:11px 4px 20px}
 #swatches > * {width:var(--size); height:var(--size); border-radius:50%; padding:0; margin:0; flex:none}
 #swatches [aria-pressed=true],#custom-color.selected {box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ink)}
-#swatches button:focus-visible,#custom-color:has(:focus-visible) {outline:2px dashed var(--focus); outline-offset:5px}
+#swatches button:focus-visible,#custom-color:has(:focus-visible) {outline:2px dashed var(--dim); outline-offset:5px}
 #clear-color {border:1.5px solid var(--dim); color:var(--dim)}
 #clear-color svg {width:100%; height:100%; stroke-width:1.5}
 #custom-color {position:relative; background:conic-gradient(#db6471,#ecb467,#67b997,#608ddd,#a780d1,#db6471)}
@@ -363,7 +366,7 @@ main,.brand,.foot,.meta,header,.section,.group,.tree-row,.tools,#usage {-webkit-
 #dock[data-api] :is(#extra-meta,#machine-trigger,#permission,#permission-trigger) {display:none}
 #account-body .remaining {white-space:nowrap}
 #edit-form .pin-option {display:flex; align-items:center; gap:8px; color:var(--ink); cursor:pointer}
-#edit-pin {width:15px; height:15px; margin:0; padding:0; accent-color:var(--accent); cursor:pointer}
+#edit-pin {width:15px; height:15px; margin:0; padding:0; cursor:pointer}
 .foot {gap:4px; padding-left:1px; border-top:1px solid var(--rail-line); padding-top:6px}
 .foot svg {width:18px; height:18px}
 #footer-machine {position:relative}
@@ -380,7 +383,7 @@ header {background:var(--bg); height:63px; min-height:63px; padding:0 max(12px,c
 #rename-title:disabled svg {display:none}
 #title-form {display:flex; align-items:center; gap:3px; max-width:520px; margin-left:-5px}
 #title-input {flex:1; padding:4px 5px; border-radius:6px; background:var(--side); box-shadow:inset 0 0 0 1px var(--line)}
-#title-input:focus {outline:1.5px solid var(--focus); outline-offset:-1.5px}
+#title-input:focus {outline:1.5px solid var(--dim); outline-offset:-1.5px}
 #title-input[aria-invalid] {outline:1.5px solid var(--error)}
 #title-form button {width:28px; height:28px; color:var(--dim); border-radius:6px}
 #title-form svg {width:17px; height:17px}
@@ -408,6 +411,15 @@ header #branch svg {width:17px; height:17px}
 #relatives button {height:28px; background:var(--soft); border:1px solid var(--rail-line); border-radius:14px; padding:0 11px}
 #relatives button:hover,#relatives button[aria-current=true] {background:var(--selection); border-color:var(--line); color:var(--ink)}
 #messages {scrollbar-color:var(--line) transparent}
+#jump-slot {position:relative; height:0; flex:none}
+#jump-latest {
+  position:absolute; bottom:12px; left:50%; transform:translateX(-50%);
+  width:36px; height:36px; border-radius:50%; border:1px solid var(--divider);
+  background:var(--bg); color:var(--ink); box-shadow:0 2px 6px #0002;
+}
+#jump-latest:hover {background:var(--hover)}
+#jump-latest svg {width:19px; height:19px; stroke-width:2}
+@media (pointer:coarse) {#jump-latest {width:44px; height:44px}}
 main:not(.home) #messages {
   -webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 10px),transparent);
   mask-image:linear-gradient(to bottom,#000 calc(100% - 10px),transparent);
@@ -723,7 +735,7 @@ main:not(.home) #messages {
 .tool-steps .tool-line:hover .tool-name,.tool-steps .tool-line:focus-visible .tool-name {color:var(--ink)}
 .tool-list>li {padding:1px 0}
 .tool-steps>summary {line-height:1.5; overflow-wrap:anywhere}
-.tool-list summary:focus-visible,.tool-steps>summary:focus-visible {outline:2px solid var(--focus); outline-offset:2px; border-radius:4px}
+.tool-list summary:focus-visible,.tool-steps>summary:focus-visible {outline:2px solid var(--dim); outline-offset:2px; border-radius:4px}
 .tool-list .tool-line {display:flex; align-items:center; gap:9px; padding:3px 0; line-height:1.5; width:100%; max-width:520px}
 .tool-list .tool-detail>summary.tool-line {width:100%}
 .tool-meta {display:inline-flex; align-items:center; justify-content:end; gap:12px; margin-left:auto; flex:none; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums}
@@ -1034,6 +1046,11 @@ main.home:has(#sent-preview:not([hidden])) #dock {margin:0 auto; padding:6px 0 1
     <div id="thread" class="wrap"></div>
     <div id="sent-preview" class="wrap" hidden></div>
   </div>
+  <div id="jump-slot">
+    <button id="jump-latest" type="button" aria-controls="messages" aria-label="Jump to latest message" title="Jump to latest message" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
+    </button>
+  </div>
   <section id="dock" aria-label="Message composer">
     <h1>What would you like to work on?</h1>
     <div id="notice" role="alert" class="error" hidden><span id="notice-text"></span>
@@ -1261,6 +1278,13 @@ if (desktop && !windowsLocal) {
   $('machine').add(option);
 }
 let customModels = [], accountsEnabled = false, accountNames = {}, ollamaTargets = [];
+let selectedAccounts = {};
+// Keep keyboard and assistive focus visible. A pointer click must not inherit a keyboard ring.
+document.addEventListener('pointerdown',()=>document.documentElement.setAttribute('data-pointer',''),true);
+document.addEventListener('keydown',event=>{
+  if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key!=='Shift')
+    document.documentElement.removeAttribute('data-pointer');
+},true);
 const ollamaModel = id => isOllama(id) && customModels.find(m=>m.id===id && m.ollama);
 const chatModelLabel = m => m.ollama ? m.model+' · '+ollamaHost(m.ollama) : m.name;
 let macModels = [], claudeModels = [], claudeAliases = [], modelsLoaded = false, macName = localName, selectedTarget;
@@ -1700,7 +1724,7 @@ function limitName(key) {
 function accountAccess(key, state) {
   const assistant=modelName(key), cli=key==='claude'?'Claude Code':'Codex';
   switch (state) {
-    case 'local': return {label:'Plan unverified', detail:cli+' reports a local sign-in. Access to paid models is unverified.'};
+    case 'local': return {label:'Signed in locally', detail:cli+' reports a local sign-in. Model access has not been verified.'};
     case 'unknown': return {label:'Check unavailable', detail:'Could not verify the '+assistant+' account. Choose Refresh in Manage accounts on the computer.'};
     case 'signed_out': return {label:'Signed out', detail:'Sign in to '+cli+' on the computer to use this account.'};
     case 'free': return {label:'CLI reports Free', detail:'This account cannot use subscription models here. Check your plan in '+cli+'.'};
@@ -1714,13 +1738,13 @@ let accountTimer;
 function renderAccount(key) {
   const now=Date.now(), body=$('account-body');
   let delay=60000;
-  $('account-caption').textContent=accountsEnabled ? (key?modelName(key)+' default account':'Default accounts') : key?modelName(key):'Accounts';
+  $('account-caption').textContent=accountsEnabled ? (key?selectedAccounts[key] || modelName(key):'Accounts') : key?modelName(key):'Accounts';
   body.replaceChildren();
   for (const id of key?[key]:accountKeys) {
     const data=usage?.[id], section=node('section');
     if (!key) {
       const title=node('h3');
-      title.append(icon(id),modelName(id));
+      title.append(icon(id),selectedAccounts[id] || modelName(id));
       section.append(title);
     }
     const stamps=new Map();
@@ -3717,7 +3741,6 @@ function streamReply(live,data) {
     if (!live.isConnected) return;
     {
       // Always use the full received prefix, independent of RAF and polling cadence.
-      const feed=$('messages'),follow=feed.scrollHeight-feed.clientHeight-feed.scrollTop<80;
       count=immediate ? delta.length : Math.min(delta.length,Math.max(count+3,Math.ceil(delta.length*(now-started)/80)));
       live.painted=prefix+delta.slice(0,count).join('');
       live.querySelector('.stream-cursor')?.remove();
@@ -3729,7 +3752,6 @@ function streamReply(live,data) {
         cursor.setAttribute('aria-hidden','true');
         place.append(cursor);
       }
-      if (follow) feed.scrollTop=feed.scrollHeight;
     }
     if (count<delta.length) live.frame=requestAnimationFrame(paint);
   }
@@ -3891,6 +3913,7 @@ function runChecks(data) {
   if (data.checks?.unconfirmed_commands) add('Commands without a final status · '+data.checks.unconfirmed_commands);
   if (data.checks?.checked_files) add('Local files checked · '+data.checks.checked_files);
   if (data.checks?.progress_reconciled) add('The last progress note was followed by passing tests and a checked result file.');
+  if (data.checks?.restored_answer) add('Recovered the final reply from the same session.');
   if (data.checks?.file_rechecks) add('File availability checked again after export.');
   if (data.checks?.checked_servers) add('Local ports checked · '+data.checks.checked_servers);
   if (data.changes) add('Additional instructions received · '+data.changes);
@@ -3935,7 +3958,7 @@ function turnNode(provider, m) {
     byline.append(node('span','turn-model',switched?'Switched to '+account:account));
   }
   const actual=m.model || m.run_info?.actual_model;
-  if (m.run_info?.native_interrupted) {
+  if (m.status==='stopped' && m.run_info?.native_interrupted) {
     turn.append(node('div','run-info','Codex confirmed Stop · This session can continue.'));
   }
   if (actual) byline.append(node('span','turn-model',turnLabel({...m,model:actual})));
@@ -4013,7 +4036,13 @@ function turnNode(provider, m) {
     const error=node('div','error turn-error');
     error.append(node('span','',historical ?
       'No final reply was saved. Some changes may already have been made. Check your files before resending.' : m.error));
-    if (desktop && m.run?.machine==='mac' && /selected CLI (was not found|could not start)|provider rejected the sign-in/.test(m.error)) {
+    if (desktop && accountsEnabled && m.run?.machine==='mac' &&
+        /provider rejected the sign-in|provider denied access|profile is signed out|in Accounts|Open Accounts|Check Accounts/.test(m.error)) {
+      const manage=node('button','recover-prompt','Manage accounts');
+      manage.type='button';
+      manage.onclick=()=>window.kestir.openAccounts({provider,failed:m.run_info?.account_id});
+      error.append(manage);
+    } else if (desktop && m.run?.machine==='mac' && /selected CLI (was not found|could not start)|provider rejected the sign-in/.test(m.error)) {
       const setup=node('button','recover-prompt','Set up assistant');
       setup.type='button';setup.onclick=()=>window.kestir.openGuide();
       error.append(setup);
@@ -4092,8 +4121,7 @@ async function coverHistory(data,version) {
   }
 }
 function renderThread(data) {
-  const scroller = $('messages'), thread = $('thread');
-  const atEnd = !chat || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 72;
+  const thread = $('thread');
   const additions = document.createDocumentFragment();
   // Ordinals are stable in the append-only history. Retain the prefix and all
   // unchanged DOM nodes, including expanded code blocks and live progress.
@@ -4134,7 +4162,7 @@ function renderThread(data) {
   }
   const preview=$('sent-preview');
   if (!preview.hidden && data.messages.some(m=>m.request_id===preview.dataset.requestId)) clearPreview();
-  if (changed && atEnd) scroller.scrollTop = scroller.scrollHeight;
+  if (!chat) messageScroll.toEnd();
   return changed;
 }
 $('load-earlier').onclick = async () => {
@@ -4158,6 +4186,7 @@ $('load-earlier').onclick = async () => {
     updateEarlier(chat.earlier_count);
     const delta = anchor.getBoundingClientRect().top-top;
     $('messages').scrollTop += delta;
+    messageScroll.record();
   } catch {
     if (nav!==navigation) return;
     loadingEarlier = false;
@@ -4165,27 +4194,38 @@ $('load-earlier').onclick = async () => {
     $('load-earlier').textContent = 'Could not load earlier messages. Retry';
   }
 };
-// Keep the end of the conversation visible when a resized panel wraps the
-// composer or reflows the reply. A reader higher in the thread keeps control.
-{
-  const feed=$('messages');
-  let follow=true, width=0, height=0;
-  const nearEnd=()=>feed.scrollHeight-feed.scrollTop-feed.clientHeight<5;
-  feed.addEventListener('scroll',()=>{
-    if (feed.clientWidth===width && feed.clientHeight===height) follow=nearEnd();
-  },{passive:true});
-  new ResizeObserver(()=>{
-    if (!feed.clientWidth || !feed.clientHeight) return;
-    // A rewrapped composer can shrink the feed a frame after a width change.
-    // The reader may already have scrolled before the next scroll event arrives.
-    const rewrapped=height>feed.clientHeight && feed.scrollHeight-feed.scrollTop-height<5;
-    if (width && (width!==feed.clientWidth || rewrapped) && follow && !loadingEarlier)
-      feed.scrollTop=feed.scrollHeight;
-    width=feed.clientWidth;
-    height=feed.clientHeight;
-    follow=nearEnd();
-  }).observe(feed);
-}
+// Keep one bottom position across streamed text, images and composer changes.
+// A reader can move up before the pending resize or scroll event is delivered.
+const messageScroll = (() => {
+  const feed=$('messages'), jump=$('jump-latest'), preview=$('sent-preview');
+  let pinnedTop=null;
+  function toEnd() {
+    feed.scrollTop=feed.scrollHeight;
+    pinnedTop=feed.scrollTop;
+    jump.hidden=true;
+  }
+  function record() {
+    const atEnd=feed.scrollHeight-feed.clientHeight-feed.scrollTop<=1;
+    pinnedTop=atEnd ? feed.scrollTop : null;
+    const finished=chat && chat.id===active && chat.messages.length &&
+      ['done','question','error'].includes(sessionDot(chat).state);
+    jump.hidden=atEnd || !finished || !preview.hidden || !feed.clientHeight;
+  }
+  function refresh() {
+    if (!feed.clientHeight) {jump.hidden=true; return}
+    if (!loadingEarlier && pinnedTop!==null && Math.abs(feed.scrollTop-pinnedTop)<=1 &&
+        feed.scrollHeight-feed.clientHeight-feed.scrollTop>1) toEnd();
+    else record();
+  }
+  jump.onclick=()=>{
+    toEnd();
+    feed.focus({preventScroll:true});
+  };
+  feed.addEventListener('scroll',refresh,{passive:true});
+  const resize=new ResizeObserver(refresh);
+  for (const element of [feed,$('thread'),preview]) resize.observe(element);
+  return {toEnd,record,refresh};
+})();
 function resizeInput() {
   // A temporary collapse of the editor can scroll the chat on every key in WebKit.
   if (!input.value) {input.style.height='';input.dataset.charCount='0';return}
@@ -4196,17 +4236,18 @@ function resizeInput() {
     input.dataset.charCount=String(input.value.length);
     return;
   }
-  const timeline=$('messages'),follow=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<5;
   input.style.height='auto';
   const height=input.scrollHeight+'px';
   input.style.height=height;
   input.dataset.charCount=String(input.value.length);
-  if (follow && previous!==height) timeline.scrollTop=timeline.scrollHeight;
 }
 function syncProvider(selection) {
   const custom=selection.provider==='custom', ollama=custom && isOllama(selection.model);
   if (desktop && (accountsEnabled || custom || provider.dataset.options)) {
     const choices=[['codex','Codex'],['claude','Claude']];
+    if (selection.machine==='mac') {
+      for (const pair of choices) if (selectedAccounts[pair[0]]) pair.push(selectedAccounts[pair[0]]);
+    }
     if (ollama) choices.push(['custom','Ollama']);
     if ((custom && !ollama) || customModels.some(m=>!m.ollama)) choices.push([ollama?'__api':'custom','API']);
     if (ollamaTargets.length) choices.push(['__ollama','Ollama…']);
@@ -4349,17 +4390,15 @@ function update() {
   $('queue-separate').hidden=!canJoin || !!d.parallel;
   $('queue-separate').disabled=$('send').disabled;
   const queued = chat?.messages.filter(m=>m.status==='queued') || [];
-  const feed=$('messages'), revealQueue=queued.length && $('queued').hidden;
-  const followQueue=revealQueue && feed.scrollHeight-feed.scrollTop-feed.clientHeight<72;
   $('queued').hidden = !queued.length;
   $('queue-count').textContent = queued.length+' queued';
   $('queue-preview').textContent = queued[0]?.text || (queued[0]?.image_count>1 ? queued[0].image_count+' PNGs' : 'PNG');
   $('cancel-next').disabled = d.stopping;
   window.kestirQueue?.(queued, cancelQueued, chat?.id, countdown, turnLabel);
-  if (followQueue) feed.scrollTop=feed.scrollHeight;
   $('stop').hidden = !running || viewOnly;
   $('stop').disabled = d.stopping;
   renderShots(d);
+  messageScroll.refresh();
 }
 function drawContext(info) {
   const meter=$('context-usage');
@@ -4413,8 +4452,6 @@ async function liveProgress(id,request) {
     if (!marker) return loadChat();
     let live=article.querySelector('.live');
     if (String(live?.dataset.offset || 0)!==String(offset)) return;
-    const timeline=$('messages'),follow=timeline.scrollHeight-timeline.clientHeight-timeline.scrollTop<80;
-    const before=timeline.scrollHeight;
     if (Number.isFinite(data.tokens)) drawContext(data);
     const pending=Number.isInteger(data.pending_commands) && data.pending_commands>0
       && !data.waiting_for_agents && !data.waiting_for_tools ? data.pending_commands : 0;
@@ -4470,8 +4507,6 @@ async function liveProgress(id,request) {
       if(!live) { live=node('div','live reply');(article.querySelector(':scope > .work-plan')||marker.parentElement).before(live); }
       streamReply(live,data);
     }
-
-    if(follow && timeline.scrollHeight!==before) timeline.scrollTop=timeline.scrollHeight;
   } catch { if(active===id && chat===detail)await loadChat() }
 }
 let remoteOpen = location.protocol==='https:';
@@ -4894,7 +4929,10 @@ function chooseProvider(next,localModel) {
   }
   const pick=localModel ? {machine:'mac',model:localModel} : d.picks[old.machine+'-'+next] ||
     {model:next==='custom'?customModels.find(m=>!m.ollama)?.id || '':'',effort:'default',speed:'standard'};
-  if (!changeSettings({provider:next,...pick})) return false;
+  // A local agent switch in an existing chat keeps its permission, including an explicit restriction.
+  // A new chat still returns to Read-only when the agent changes.
+  const sameMac=!!active && desktop && old.machine==='mac' && old.provider!=='custom' && next!=='custom';
+  if (!changeSettings({provider:next,...pick,...(sameMac && {permission:old.permission})})) return false;
   if (!active && next!=='custom') defaultProvider=next;
   return true;
 }
@@ -4940,7 +4978,7 @@ function previewSend(payload) {
   el.append(prompt,row);
   box.replaceChildren(el);
   box.hidden=false;
-  $('messages').scrollTop=$('messages').scrollHeight;
+  messageScroll.refresh();
 }
 function composeParallel(on=true) {
   if (on && currentSettings().provider==='custom') return;
@@ -5122,7 +5160,6 @@ function finishDelivery(id,d,nav,result) {
     resizeInput();
     if (nav===navigation) input.focus();
     if (id) {
-      $('messages').scrollTop=$('messages').scrollHeight;
       loadChat();
     }
   }

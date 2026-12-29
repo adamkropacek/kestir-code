@@ -320,12 +320,10 @@ img[data-preview] {cursor:zoom-in}
   }
   function keepPosition(holder,change) {
     const feed = holder.closest('#messages');
-    const follow = feed && feed.scrollHeight-feed.scrollTop-feed.clientHeight<5;
     const above = feed && holder.getBoundingClientRect().bottom<=feed.getBoundingClientRect().top;
     const before = feed?.scrollHeight, scroll = feed?.scrollTop;
     change();
-    if (follow) feed.scrollTop = feed.scrollHeight;
-    else if (above) feed.scrollTop = scroll + feed.scrollHeight - before;
+    if (above) feed.scrollTop = scroll + feed.scrollHeight - before;
   }
   async function load(holder,request_id) {
     const source = holder.markdownSource;

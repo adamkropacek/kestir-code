@@ -80,6 +80,9 @@ class QueuePanel(unittest.TestCase):
             q("#queue-toggle").tap()
             q("#queue-toggle").tap()
             feed = q("#messages")
+            # The bottom position is restored by a resize observer in the next frame.
+            p.wait_for_function("()=>{const el=document.querySelector('#messages');"
+                                "return el.scrollHeight-el.scrollTop-el.clientHeight<=1}", timeout=1000)
             self.assertLessEqual(feed.evaluate("el=>el.scrollHeight-el.scrollTop-el.clientHeight"), 1)
             feed.evaluate("el=>el.scrollTop=100")
             first = q("#queue-list .queue-read").first

@@ -128,6 +128,11 @@ class AccountUI(unittest.TestCase):
         if path == "accounts":
             if body and self.reject:
                 return {"error": "Choose a different account name."}
+            if body and body.get("action")=="select":
+                target = next(a for a in self.profiles if a["id"]==body["id"])
+                for a in self.profiles:
+                    if a["provider"]==target["provider"]:
+                        a["selected"] = a is target
             return dict(accounts=self.profiles, custom=self.models)
         if path == "messages":
             return {"error": "Synthetic delivery failure"}
@@ -214,12 +219,11 @@ class AccountUI(unittest.TestCase):
         self.q("#account-name").fill("Studio")
         self.profiles.append(dict(id="extra", name="Studio", provider="claude", default=False,
                                   ready=False, enabled=True, selected=False))
-        self.button("Add and sign in").click()
-        self.account_button("extra", "Sign in").click()
-        expect(self.account_button("extra", "Check")).to_be_enabled()
-        self.profiles[-1]["ready"] = True
-        self.account_button("extra", "Check").click()
-        expect(self.q("#accounts [data-account=extra]")).to_contain_text("Ready")
+        self.button("Sign in and use").click()
+        expect(self.q(".login-status")).to_contain_text("Waiting for sign-in")
+        self.profiles[-1].update(ready=True,access={"state":"local"})
+        self.button("Check now").click()
+        expect(self.q("#accounts [data-account=extra] .account-state")).to_have_text("Selected")
         self.account_button("extra", "Remove").click()
         expect(self.manager).to_contain_text("files stay on this computer")
         self.button("Cancel").click()
@@ -235,7 +239,7 @@ class AccountUI(unittest.TestCase):
                          [dict(action="enable", id="codex", enabled=False),
                           dict(action="enable", id="codex", enabled=True),
                           dict(action="add", provider="claude", name="Studio"),
-                          dict(action="login", id="extra"), dict(action="check", id="extra"),
+                          dict(action="verify", id="extra"), dict(action="select", id="extra"),
                           dict(action="remove", id="extra")])
         self.assertFalse(any(path == "messages" for path, _ in self.requests))
 
@@ -318,7 +322,7 @@ class AccountUI(unittest.TestCase):
         self.open()
         row=self.q('#usage [data-provider=claude]')
         for state, label in (("signed_out","Signed out"), ("free","CLI reports Free"),
-                             ("unknown","Check unavailable"), ("local","Plan unverified")):
+                             ("unknown","Check unavailable"), ("local","Signed in locally")):
             sample=dict(access=state)
             if state=="local":
                 sample.update(observedAtMs=int(time.time()*1000), weekly=self.window(60, 2))
@@ -341,7 +345,7 @@ class AccountUI(unittest.TestCase):
         self.via_picker()
         row=self.q('#accounts [data-account=claude]')
         expect(row).not_to_contain_text("max")
-        for text in ("Plan unverified","local sign-in","claude-fable-new","7% left","in 3h","Measured "):
+        for text in ("Signed in locally","Selected","claude-fable-new","7% left","in 3h","Measured "):
             expect(row).to_contain_text(text)
         self.assertTrue(self.manager.evaluate("d=>d.scrollWidth<=d.clientWidth+1"))
         self.assertFalse(any(path=="messages" for path,_ in self.requests))

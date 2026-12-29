@@ -19,7 +19,7 @@ styles.textContent=`
 #starter .g-row>svg {width:23px;height:23px}
 #starter .g-row>span {flex:1; min-width:0; font-size:14px; font-weight:550; line-height:20px}
 #starter small {display:block; font-size:13px; line-height:18px; font-weight:400; color:var(--dim); overflow-wrap:anywhere}
-#starter .g-ready small {color:var(--accent)}
+#starter .g-ready small {color:var(--dim)}
 #starter .g-row button:not(.primary),#starter .g-subtle {background:var(--hover); border-radius:9px}
 #starter .g-options {display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}
 #starter .g-note + details {margin-top:14px}
@@ -107,7 +107,7 @@ const rows=node('div');
 function renderProviders(message='',errorKey='') {
   const focus=guide.contains(document.activeElement) && document.activeElement.dataset?.assistant;
   const keys=Object.keys(names);
-  const activeKey=keys.find(k=>state[k]?.state==='ready') ||
+  const activeKey=(choice && state[choice]?.state==='ready' && choice) || keys.find(k=>state[k]?.state==='ready') ||
     keys.find(k=>['signed_out','unknown'].includes(state[k]?.state)) || keys.find(k=>state[k]?.can_install);
   const next=state[activeKey]?.state;
   const hint=next==='unknown'?'Account verification failed. Choose Retry to check the same account.' :
@@ -121,11 +121,16 @@ function renderProviders(message='',errorKey='') {
     const info=state[key], s=info?.state;
     const row=node('div','g-row'+(s==='ready'?' g-ready':''));
     const words=node('span','',label);
-    const status={ready:'Signed in',missing:info?.can_install?(key==='codex'?'ChatGPT account':'Claude account'):'Install separately',
+    const status={ready:selectedAccounts[key] || 'Signed in',disabled:'Choose an enabled account',api:'Subscription account required',inactive:'No active subscription',missing:info?.can_install?(key==='codex'?'ChatGPT account':'Claude account'):'Install separately',
       signed_out:key==='claude'?'Sign in with Claude':'Sign in with ChatGPT',unknown:'Sign-in not confirmed'};
     words.append(node('small','',info ? status[s] || 'Check your installation' : 'Checking…'));
     let action;
-    if (s==='missing' && !info.can_install) action=link('Install guide',help[key]);
+    if (['disabled','api','inactive'].includes(s)) {
+      action=button('Manage accounts',()=>{guide.close();app.openAccounts()});
+    } else if (follow===key && s!=='ready') {
+      action=button('Waiting…',()=>{});
+      action.disabled=true;
+    } else if (s==='missing' && !info.can_install) action=link('Install guide',help[key]);
     else {
       const verb=s==='ready'?'Use '+(key==='claude'?'Claude':'Codex'):s==='missing'?'Install':s==='signed_out'?'Sign in':s==='unknown'?'Retry':'Checking…';
       action=button(pending===key?'Working…':verb,()=>s==='ready'?useProvider(key):s==='unknown'?check():run(key,s==='missing'?'install':'login'),
@@ -173,11 +178,12 @@ async function check(poll=false) {
     state=result;
     if (follow && state[follow].state==='ready') {
       const key=follow;
+      choice=key;
       stopWatching();
       await app.loadModels();
-      if (guide.open && ticket===generation) renderProviders(names[key]+' is ready. Choose it to start your first chat.');
+      if (guide.open && ticket===generation) renderProviders('Signed in. Choose Use '+modelName(key)+' to continue.');
     } else {
-      renderProviders(follow ? 'Finish signing in with '+names[follow]+' in the window that opened. Then return here. We’ll check automatically.' : '');
+      renderProviders(follow ? 'Finish signing in with '+names[follow]+'. We’ll check automatically.' : '');
       if (follow) {
         if (Date.now()<until) watch=setTimeout(()=>check(true),3000);
         else {stopWatching();renderProviders('When you finish signing in, choose Check again.')}
@@ -222,6 +228,7 @@ function providersPage() {
   renderProviders(pending?'Setup is running. Keep the app open.':'');
   if (!pending) check();
 }
+window.addEventListener('focus',()=>{if (follow && !pending) check(true)});
 const example='Make a checklist for this week. Draft on Monday, review on Wednesday, publish on Friday. Reply in chat only.';
 const projectExample='Find the test command in this project. Show the file and command without running tests or changing files.';
 function selectedProject() {

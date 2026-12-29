@@ -84,6 +84,13 @@ class NativeClaudeUI(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in (self.home/"calls").read_text().splitlines()]
 
+    def test_empty_result_uses_only_verified_end_turn_text(self):
+        script = CLI.replace('"role":"assistant",','"role":"assistant","stop_reason":"end_turn",')
+        script = script.replace('result="reply"', 'result=""')
+        (self.home/"fake.py").write_text(script)
+        self.assertEqual(self.send("one")["reply"],"reply")
+        self.assertEqual(len(self.calls()),1)
+
     def test_image_restart_and_desktop_resume(self):
         self.send("start", image=PNG)
         self.chat.close()

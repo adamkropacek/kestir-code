@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 import core
@@ -169,3 +170,19 @@ class LocalRunTest(unittest.TestCase):
             self.kill.assert_any_call(self.proc.pid, signal.SIGTERM)
             self.kill.assert_any_call(self.proc.pid, signal.SIGKILL)
         self.spawn.assert_called_once()
+
+
+@unittest.skipIf(providers.WINDOWS, "POSIX process groups")
+class Cleanup(unittest.TestCase):
+    def test_only_confirmed_missing_group_counts_as_stopped(self):
+        child = SimpleNamespace(pid=900001, poll=lambda:0)
+        with patch.object(providers.os, "killpg", side_effect=[PermissionError(), PermissionError(), ProcessLookupError()]):
+            providers._terminate(child)
+        with patch.object(providers.os, "killpg", side_effect=PermissionError()), patch.object(providers.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                providers._terminate(child)
+        child.poll = lambda:None
+        with patch.object(providers.os, "killpg", side_effect=PermissionError()) as send:
+            with self.assertRaises(PermissionError):
+                providers._terminate(child)
+            send.assert_called_once()

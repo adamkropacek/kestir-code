@@ -22,7 +22,7 @@ style.textContent = `
 .choice-face svg,.choice-menu svg {width:16px; height:16px; color:inherit}
 .choice-face .choice-arrow {width:12px; height:12px; stroke-width:2.2; margin-left:auto; color:var(--dim)}
 .choice-trigger select:enabled:hover + .choice-face,.choice-trigger select[aria-expanded=true] + .choice-face {color:var(--ink); background:var(--hover)}
-.choice-trigger select:focus-visible[aria-expanded=false] + .choice-face {outline:2px solid var(--focus); outline-offset:-2px}
+:root:not([data-pointer]) .choice-trigger select:focus-visible[aria-expanded=false] + .choice-face {outline:2px solid var(--dim); outline-offset:-2px}
 .choice-trigger select:disabled + .choice-face .choice-arrow {display:none}
 .choice-trigger select:disabled + .choice-face {opacity:.72}
 .choices {gap:6px; min-width:0; max-width:100%; flex-wrap:nowrap; font-size:13px}
@@ -57,7 +57,7 @@ style.textContent = `
 :root[data-theme=dark] .choice-menu {background:var(--soft); border-color:#333; box-shadow:0 2px 5px #0003,0 10px 32px #0006}
 .choice-menu button {width:100%; min-height:34px; padding:8px 10px; align-items:flex-start; text-align:left; font-size:13px; font-weight:500; line-height:18px; gap:9px}
 .choice-menu button:enabled:hover,.choice-menu button:focus-visible {background:color-mix(in srgb,var(--ink) 7%,transparent)}
-.choice-menu button:focus-visible {outline:1px solid var(--focus); outline-offset:-1px}
+.choice-menu button:focus-visible {outline:1px solid var(--dim); outline-offset:-1px}
 .choice-menu button:disabled {opacity:.48}
 .choice-menu button>svg {margin-top:1px; color:var(--dim)}
 .choice-menu .choice-swatch {margin-top:2.5px}
@@ -73,7 +73,7 @@ style.textContent = `
 .machine-search,.machine-empty {display:flex;align-items:center;gap:8px;padding:6px 3px 9px;margin:0 8px 4px;color:var(--dim);font-size:13px}
 .machine-search {border-bottom:1px solid var(--divider)}
 .machine-search input {width:100%;height:20px;outline:none}
-.machine-search:focus-within {border-color:var(--focus)}
+.machine-search:focus-within {border-color:var(--dim)}
 .machine-search svg {width:14px;height:14px}
 .machine-search input::placeholder {color:var(--dim);opacity:1}
 #permission-menu {width:min(308px,100vw - 20px)}

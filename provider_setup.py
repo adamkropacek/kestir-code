@@ -105,11 +105,25 @@ def _state(name, *, account_env=None, details=None):
     return "unknown"
 
 
-def status():
+def status(profiles=None):
+    def probe(name):
+        if profiles is not None and name not in profiles:
+            return "disabled"
+        env = profiles.get(name) if profiles else None
+        details = {}
+        state = _state(name, account_env=env, details=details)
+        if profiles is not None and state == "ready" and details.get("subscription") is False:
+            try:
+                access = account_probe(name, env, identity_only=True).get("state")
+                return "ready" if access == "local" else access
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+                return "unknown"
+        return state
+
     # Keep a slow CLI from blocking the other check or accumulating parallel probes.
     with _STATUS_LOCK, ThreadPoolExecutor(max_workers=2) as pool:
         return {name: {"state": state, "can_install": state == "missing" and bool(_package(name))}
-                for name, state in zip(_STATUS, pool.map(_state, _STATUS))}
+                for name, state in zip(_STATUS, pool.map(probe, _STATUS))}
 
 
 def subscription_login(name, profile):

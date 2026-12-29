@@ -103,6 +103,38 @@ class BackgroundTasks(unittest.TestCase):
         self.event(start("fg", background=False))
         self.assertEqual(self.event(result("Final")), "Final")
 
+    def test_resume_notice_does_not_end_the_new_message(self):
+        # Order recorded from Claude Code 2.1.358 after a background command outlived its process.
+        old = dict(notice("old", "stopped"), reason="unfinished_at_resume")
+        for text in ("", "The old command stopped"):
+            for receipt in (dict(type="command_lifecycle", state="started"),
+                            dict(type="user", isReplay=True, message=dict(
+                                role="user", content=[dict(type="text", text="Question")]))):
+                sent = []
+                session = live_run.Claude(sent.append, b'{"type":"user"}', self.options)
+                key = "command_uuid" if receipt["type"] == "command_lifecycle" else "uuid"
+                queued = dict(type="command_lifecycle", state="queued", command_uuid=session.initial_id)
+                for _ in range(2):
+                    for msg in (old, queued, INIT, dict(result(text), origin=dict(kind="task-notification"))):
+                        self.assertIsNone(session.event(msg))
+                session.event(dict(receipt, **{key: session.initial_id}))
+                session.event(INIT)
+                self.assertEqual(session.event(result("Answer")), "Answer")
+                self.assertEqual(len(sent), 1)
+
+    def test_resume_notice_alone_is_not_an_answer(self):
+        with self.assertRaises(providers.ProviderError):
+            self.stream(INIT, dict(result("Old command stopped"), origin=dict(kind="task-notification")))
+        # An empty reply to our own message and a failed notice turn stay visible.
+        for msg in (result(""), dict(result("x"), origin=dict(kind="task-notification"), is_error=True)):
+            session = live_run.Claude(self.sent.append, b'{"type":"user"}', self.options)
+            session.event(INIT)
+            with self.assertRaises(providers.ProviderError):
+                session.event(msg)
+        session = live_run.Claude(self.sent.append, b'{"type":"user"}', self.options)
+        session.event(dict(type="command_lifecycle", state="started", command_uuid=session.initial_id))
+        self.assertEqual(session.event(dict(result("Late"), origin=dict(kind="task-notification"))), "Late")
+
     def test_actual_failure_and_no_output_are_not_success(self):
         with self.assertRaises(providers.ProviderError) as error:
             self.event(result(""))

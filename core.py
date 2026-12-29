@@ -1802,8 +1802,8 @@ class Chat:
                                 self.db.execute("""UPDATE turns SET context_scope=?,shared_revision=?
                                     WHERE request_id=? AND chat_id=? AND context_scope IS NULL""",
                                     (job.context_scope, job.record.get("shared_revision", ""), job.rid, job.cid))
-                            run_record.save(self.db, job, status, reason or status, final)
                             run_history.commit_thread(self.db, job, status, final)
+                            run_record.save(self.db, job, status, reason or status, final)
                             self._update(job.cid, {"unread_request_id": final} if status in ("done", "waiting", "incomplete") else {})
                     else:
                         with self.db:
@@ -2300,6 +2300,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if post and body in ({"action":"sync"}, {"action":"catalog"}):
                     return chat.accounts.sync(body["action"]=="catalog")
+                if post and set(body) == {"action", "id"} and body["action"] == "verify" and isinstance(body["id"], str):
+                    return chat.accounts.sync(only=body["id"])
                 if post:
                     chat.accounts.change(body)
                 return chat.accounts.snapshot()
@@ -2310,17 +2312,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem(403, "Open the desktop app.")
             import provider_setup
             if not post:
-                status = provider_setup.status()
-                chat.accounts.note_status(status)
-                return status
+                try:
+                    return chat.accounts.setup_status()
+                except accounts.AccountError as exc:
+                    raise Problem(409, str(exc)) from None
             if (set(body) != {"provider", "action"} or body["provider"] not in PROVIDERS
                     or body["action"] not in ("install", "login")):
                 raise Problem(400, "Invalid provider setup request.")
             try:
-                provider_setup.perform(body["provider"], body["action"])
                 if body["action"] == "login":
-                    chat.accounts.login_started(body["provider"])
-            except provider_setup.SetupError as exc:
+                    chat.accounts.start_login(body["provider"])
+                else:
+                    provider_setup.perform(body["provider"], body["action"])
+            except (provider_setup.SetupError, accounts.AccountError) as exc:
                 raise Problem(409, str(exc)) from None
             return {"ok": True}
         if self.path == "/api/schedules" and getattr(self.server, "schedules", None) is not None:

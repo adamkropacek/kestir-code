@@ -267,8 +267,12 @@ def thread_for(db, job, workspace):
         if (status == "stopped" and not thread and not steered and not record.get("attempts")
                 and not record.get("history_mode") and not record.get("events")):
             continue
-        interrupted = status == "stopped" and record.get("native_interrupted") is True
-        if status not in ("done", "waiting", "incomplete") and not interrupted:
+        interrupted = status in ("stopped", "waiting") and record.get("native_interrupted") is True
+        # A recorded start can outlive a lost response. Only the exact bound
+        # request is eligible, never an older exchange or a transcript copy.
+        manual = thread is not None and (status in ("error", "interrupted")
+                  or (status == "waiting" and (record.get("checks") or {}).get("input_question") is True))
+        if status not in ("done", "waiting", "incomplete") and not (interrupted or manual):
             job.record["continuity"] = "boundary"
             break
         if (folder != workspace or not valid_ids(thread, turn)
@@ -277,6 +281,8 @@ def thread_for(db, job, workspace):
         state.update(resume=thread, previous=turn, base=(inputs, outputs))
         if interrupted:
             state["previous_status"] = "interrupted"
+        elif manual:
+            state["manual_followup"] = True
         if record.get("actual_model") and not job.options.get("model"):
             state["previous_model"] = record["actual_model"]
         break
@@ -337,10 +343,11 @@ def codex_context(thread, turn, inputs, outputs):
 def commit_thread(db, job, status, final):
     # This transaction also commits the reply. A branch copies turns, never this binding.
     state = job.native_thread
-    if job.record["checks"].get("pending_changes"):
+    if not state or job.record["checks"].get("pending_changes"):
         return
-    if (status == "stopped" and job.cancel.is_set() and job.provider == "codex"
-            and state.get("persist") and state.get("interrupted") and not job.additions):
+    stopped = status == "stopped" and job.cancel.is_set() and not job.additions
+    question = status == "waiting" and not job.cancel.is_set() and job.record["checks"].get("input_question")
+    if ((stopped or question) and job.provider == "codex" and state.get("persist") and state.get("interrupted")):
         thread, turn = state["interrupted"]
         if not valid_ids(thread, turn):
             return
@@ -348,6 +355,11 @@ def commit_thread(db, job, status, final):
     elif (status in ("done", "waiting", "incomplete") and state.get("confirmed")
           and not job.cancel.is_set()):
         thread, turn = state["confirmed"]
+    elif (job.provider == "codex" and state.get("persist") and state.get("accepted")
+          and not job.cancel.is_set() and (status in ("error", "interrupted")
+          or (status == "waiting" and job.record["checks"].get("input_question") is True))):
+        # Store only a pointer. This never retries work or authorizes a tool.
+        thread, turn = state["accepted"]
     else:
         return
     if not valid_ids(thread, turn):

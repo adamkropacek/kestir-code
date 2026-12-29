@@ -90,14 +90,23 @@ class Accounts:
         self.live_models = None
         self.ollama = ollama_local.Ollama(chat)
 
-    def sync(self, catalog=False):
+    def sync(self, catalog=False, *, only=None):
         with self.manage:
-            for row in self.rows():
+            rows = self.rows()
+            if only is not None:
+                rows = [r for r in rows if r["id"] == only and r["enabled"] and r["provider"] in NATIVE]
+                if not rows:
+                    raise AccountError("Choose an enabled profile in Accounts.")
+            for row in rows:
                 aid, provider = row["id"], row["provider"]
                 if not row["enabled"] or provider not in NATIVE:
                     continue
                 try:
-                    data = provider_setup.account_probe(provider, self.environment(row), catalog and row["default"])
+                    if only is not None:
+                        # During sign-in, read only the requested identity. No quota or model requests.
+                        data = provider_setup.account_probe(provider, self.environment(row), identity_only=True)
+                    else:
+                        data = provider_setup.account_probe(provider, self.environment(row), catalog and row["default"])
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError, AccountError):
                     data = {"state":"unknown"}
                 stamp = now()
@@ -130,13 +139,38 @@ class Accounts:
                     self.report(aid, data.get("windows"), generation=generation)
             return self.snapshot()
 
+    def selected_native(self):
+        with self.lock:
+            selected = {name: self.selection(name, None) for name in NATIVE}
+            return {r["provider"]: r for r in self.rows() if selected.get(r["provider"]) == r["id"]}
+
+    def setup_status(self):
+        # The guide must check the same profile that the next local message will use.
+        with self.manage:
+            rows = self.selected_native()
+            profiles = {k:self.environment(r) for k,r in rows.items() if r["enabled"]}
+            result = provider_setup.status(profiles)
+            with self.lock, self.db:
+                for key, row in rows.items():
+                    self._note_login(row["id"], result.get(key, {}).get("state"))
+            return result
+
+    def start_login(self, provider):
+        with self.manage:
+            row = self.selected_native().get(provider)
+            if not row or not row["enabled"]:
+                raise AccountError("Choose an enabled profile in Accounts.")
+            provider_setup.perform(provider, "login", account_env=self.environment(row))
+            self.login_started(row["id"])
+
     def displayed_usage(self, sample):
-        result = dict(sample)
-        for row in self.rows():
-            if not row["default"]:
-                continue
-            aid = row["id"]
-            info = self.status.get(aid, {})
+        selected = self.selected_native()
+        result = {key: {'access':'disabled'} for key in NATIVE if key not in selected}
+        for aid, row in selected.items():
+            # The desktop meter has no identity for added profiles.
+            if row["default"] and aid in sample:
+                result[aid] = sample[aid]
+            info = self.status.get(row["id"], {})
             if not row["enabled"] or not row["ready"] or info.get("state") in ("missing","inactive","api","signed_out"):
                 # Keep the reason visible, without carrying over the previous login's usage.
                 access = info.get("state", "unknown") if row["enabled"] else "disabled"
@@ -146,8 +180,10 @@ class Accounts:
                     access = "unknown"
                 result[aid] = {"access": access}
                 continue
-            if not info:
+            if not info and row["default"]:
                 continue
+            if not info:
+                info = {"state":"unknown"}
             data = dict(result.get(aid) or {})
             if (data.get("observedAtMs") or 0) < row["changed"]:
                 data = {}
@@ -163,16 +199,17 @@ class Accounts:
         return result
 
     def catalogs(self):
+        chosen = self.selected_native()
         codex, claude = providers.codex_models(), providers.claude_models()
         with self.lock:
-            if self.live_models is not None:
+            if self.live_models is not None and chosen.get("codex", {}).get("default"):
                 cache = {m["id"]:m for m in codex}
                 codex = [dict(cache.get(m["id"],{}), **m) for m in self.live_models]
             result = []
             for name, models in (("codex",codex),("claude",claude)):
-                rows = [r for r in self.rows() if r["provider"]==name and r["enabled"]]
-                if not any(r["ready"] and self.status.get(r["id"],{}).get("state")
-                           not in ("inactive","api","signed_out","missing") for r in rows):
+                row = chosen.get(name)
+                if (not row or not row["enabled"] or not row["ready"]
+                        or self.status.get(row["id"],{}).get("state") in ("inactive","api","signed_out","missing")):
                     models = []
                 result.append(models)
             return result
@@ -367,10 +404,14 @@ class Accounts:
     def _note_login(self, aid, state):
         # A confirmed loss of access invalidates previous native bindings, even
         # if the same default profile is already signed back in at the next send.
+        previous = self.status.get(aid, {})
         if state == "ready":
             self.db.execute("UPDATE provider_accounts SET ready=1 WHERE id=?", (aid,))
-        elif state in ("missing", "signed_out"):
+            if previous.get("state") not in ("live", "local"):
+                self.status[aid] = dict(previous, state="local", plan=None, checked=now())
+        elif state in ("missing", "signed_out", "api", "inactive"):
             self.db.execute("UPDATE provider_accounts SET ready=0,changed=? WHERE id=? AND ready=1", (now(), aid))
+            self.status[aid] = dict(previous, state=state, plan=None, checked=now())
 
     def note_status(self, status):
         # A missing default CLI login must not shadow a verified additional profile.
@@ -380,8 +421,8 @@ class Accounts:
 
     def login_started(self, aid):
         with self.lock, self.db:
-            self.db.execute("UPDATE provider_accounts SET changed=?,ready=? WHERE id=?",
-                            (now(), int(aid in NATIVE), aid))
+            self.db.execute("UPDATE provider_accounts SET changed=?,ready=0 WHERE id=?", (now(), aid))
+            self.status[aid] = dict(self.status.get(aid, {}), state="unknown")
 
     def selection(self, provider, model):
         """Read the user's choice without consulting account limits."""

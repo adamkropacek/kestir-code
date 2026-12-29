@@ -76,17 +76,7 @@
     latest.hidden = open;
     toggle.setAttribute('aria-expanded', String(open));
   }
-  // A taller dock should only move a reader who was already following the reply.
-  const messages = byId('messages');
-  function following() {
-    return messages.scrollHeight - messages.clientHeight - messages.scrollTop < 72;
-  }
-  function resizePanel(change) {
-    const follow = following();
-    change();
-    if (follow) messages.scrollTop = messages.scrollHeight;
-  }
-  toggle.onclick = () => resizePanel(() => showList(list.hidden));
+  toggle.onclick = () => showList(list.hidden);
 
   // The host updates these two nodes on every keystroke, even when the queue
   // is empty. Keep them mounted and preserve the host's Cancel next handler.
@@ -98,7 +88,7 @@
     cancel.replaceChildren(icon('M6 6l12 12M6 18 18 6'));
     read.append(number, image, text);
     read.setAttribute('aria-expanded', 'false');
-    read.onclick = () => resizePanel(() => read.setAttribute('aria-expanded', String(read.getAttribute('aria-expanded') !== 'true')));
+    read.onclick = () => read.setAttribute('aria-expanded', String(read.getAttribute('aria-expanded') !== 'true'));
     const elapsed=make('time','queue-duration'), model=make('span','queue-model');
     item.append(read, model, elapsed, cancel);
     list.append(item);
@@ -109,7 +99,6 @@
   window.kestirQueue = (queued, stop, chatId, countdown, turnLabel) => {
     const changed = chat !== chatId || ids.length !== queued.length || queued.some((m,i) => ids[i] !== m.request_id);
     if (changed) {
-      const follow = queued.length && following();
       const fresh = chat !== chatId || !ids.length;
       const appended = !fresh && queued.length > ids.length && ids.every((id,i) => queued[i].request_id === id);
       const expanded = fresh ? [] : ids.filter((id,i) => rows[i].read.getAttribute('aria-expanded') === 'true');
@@ -139,7 +128,6 @@
       });
       if (fresh) list.scrollTop = 0;
       else if (appended && !expanded.length && !list.contains(document.activeElement)) list.scrollTop = list.scrollHeight;
-      if (follow) messages.scrollTop = messages.scrollHeight;
     }
     for (const r of rows) r.cancel.disabled = next.disabled;
   };

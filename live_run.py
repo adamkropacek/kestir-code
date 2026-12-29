@@ -276,6 +276,14 @@ class Codex:
         opts = self.options
         if key == self.probe_id:
             rows = value.get("data") if isinstance(value, dict) else None
+            if self.state.get("manual_followup") and not self.resuming:
+                # The CLI may have closed a turn after the transport was lost.
+                # Pin the terminal status for the second probe before sending.
+                last = rows[0] if isinstance(rows, list) and len(rows) == 1 else None
+                if (msg.get("error") or not isinstance(last, dict) or last.get("id") != self.state["previous"]
+                        or last.get("status") not in ("interrupted", "failed", "completed")):
+                    self.fresh("unavailable" if msg.get("error") else "diverged")
+                self.state["previous_status"] = last["status"]
             if (not msg.get("error") and isinstance(rows, list) and len(rows) == 1
                     and isinstance(rows[0], dict) and rows[0].get("id") == self.state["previous"]
                     and rows[0].get("status") == self.state.get("previous_status", "completed")):
@@ -317,6 +325,8 @@ class Codex:
         elif key == self.open_id:
             thread = value.get("thread") or {}
             self.thread = _require_id(thread.get("id"))
+            if self.state.get("manual_followup") and (thread.get("status") or {}).get("type") != "idle":
+                raise providers.ProviderError("history")
             if self.resuming and (self.thread != self.state["resume"]
                     or (self.state.get("previous_model") and value.get("model") != self.state["previous_model"])
                     or (thread.get("status") or {}).get("type") == "active"):
@@ -349,6 +359,9 @@ class Codex:
         elif key == self.start_id:
             self.turn = _require_id(value["turn"]["id"])
             self.started = True
+            if self.state.get("persist"):
+                # Acknowledged by turn/start, not inferred from a stream event.
+                self.state["accepted"] = self.thread, self.turn
 
     def send_context(self):
         opts = self.options
@@ -392,8 +405,8 @@ class Codex:
                             and receipt is not None and not self.steer_id and not self.status.reason):
                         question = _input_question(p)
                         if question:
-                            # End this CLI process without answering the RPC or confirming a
-                            # native resume cursor. Never replay a UI transcript.
+                            # End this CLI process without answering the RPC. Only a confirmed
+                            # interruption can bind the reply. Never replay a UI transcript.
                             receipt["checks"]["input_question"] = True
                             receipt["checks"]["pending_tools"] = len(self.open_tools)
                             return question
@@ -596,6 +609,10 @@ class Claude:
         self.notified = False
         self.candidate = None
         self.initial_id = str(uuid.uuid4())
+        # A resumed CLI first reports commands left over from its previous process.
+        self.delivered = False
+        self.final_text = None
+        self.resume_blocked = False
         self.send(dict(json.loads(payload), uuid=self.initial_id))
 
     def offer(self):
@@ -649,8 +666,16 @@ class Claude:
 
     def _finish(self, msg):
         events.progress(self.options, msg)
-        self.end = providers.claude_result(json.dumps(msg))
         state = self.options.get("claude_thread")
+        try:
+            self.end = providers.claude_result(json.dumps(msg))
+        except providers.ProviderError as exc:
+            if (exc.reason != "empty" or not state or not self.final_text or self.tools or self.waiting
+                    or self.background or self.resume_blocked or msg.get("session_id") != state.get("init")):
+                raise
+            # A matching end_turn text can survive an empty success envelope.
+            self.end = self.final_text
+            self.options["run_receipt"]["checks"]["restored_answer"] = True
         if state:
             if (state.get("init") != state["claude"] or msg.get("session_id") != state["claude"]
                     or not state.get("assistant") or state["assistant"] == state.get("last")):
@@ -660,6 +685,12 @@ class Claude:
             state["confirmed"] = state["claude"], state["assistant"]
         if not self.waiting:
             return self.result()
+
+    def _leftover_result(self, msg):
+        origin = msg.get("origin")
+        return (msg.get("type") == "result" and not self.delivered
+                and msg.get("subtype") == "success" and not msg.get("is_error")
+                and isinstance(origin, dict) and origin.get("kind") == "task-notification")
 
     @staticmethod
     def _user_replay(msg):
@@ -676,10 +707,24 @@ class Claude:
         kind = msg.get("type")
         replay = kind == "user" and self._user_replay(msg)
         if replay and msg.get("uuid") == self.initial_id:
+            self.delivered = True
+            return
+        if kind == "command_lifecycle":
+            if msg.get("command_uuid") == self.initial_id and msg.get("state") == "started":
+                self.delivered = True
+        elif self._leftover_result(msg):
+            # This turn answered an old task notice. Our message is still queued in the CLI.
+            self.writing, self.final_text = False, None
+            events.progress(self.options, dict(msg, type="claude_intermediate"))
+            receipt = self.options.get("run_receipt")
+            if receipt is not None:
+                receipt["checks"]["leftover_notices"] = receipt["checks"].get("leftover_notices", 0) + 1
             return
         if kind != "result":
             self.status.observe(msg)
         if kind == "control_request":
+            # A declined or unsupported request leaves the outcome of this turn uncertain.
+            self.resume_blocked = True
             request_id, request = msg.get("request_id"), msg.get("request")
             if not isinstance(request_id, str) or not request_id.strip():
                 return  # Cannot correlate a response. Activity still prevents a retry.
@@ -727,6 +772,13 @@ class Claude:
             if not isinstance(message, dict):
                 return
             content = message.get("content")
+            self.final_text = None
+            if (kind == "assistant" and state and state.get("init") and not msg.get("isReplay")
+                    and message.get("role") == "assistant" and message.get("stop_reason") == "end_turn"
+                    and isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict)
+                    and content[0].get("type") == "text" and isinstance(content[0].get("text"), str)
+                    and content[0]["text"].strip()):
+                self.final_text = content[0]["text"]
             if kind == "user":
                 self._launched(msg, content)
             for part in content if isinstance(content, list) else ():
@@ -736,6 +788,8 @@ class Claude:
                     self.tools.add(part.get("id"))
                     self.writing = False
                 elif kind == "user" and part.get("type") == "tool_result":
+                    if part.get("is_error") or part.get("tool_use_id") not in self.tools:
+                        self.resume_blocked = True
                     self.tools.discard(part.get("tool_use_id"))
                 elif kind == "assistant" and part.get("type") == "text" and not self.tools:
                     self.writing = True
@@ -926,6 +980,7 @@ def run(process, provider, payload, options, cancel):
                 if result is not None:
                     if provider == "codex" and options.get("run_receipt") is not None:
                         if options["run_receipt"]["checks"].get("input_question"):
+                            session.interrupt(incoming)
                             return result
                         children = awaiting_children()
                         if children:

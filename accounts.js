@@ -18,15 +18,42 @@ style.textContent=`
 #accounts .account-head .icon svg {width:18px;height:18px}
 #accounts p {margin:6px 0 14px; overflow-wrap:anywhere; line-height:1.45}
 #accounts .account-feedback:empty {display:none}
-#accounts .account-feedback {color:var(--accent); margin:10px 0}
+#accounts .account-feedback {color:var(--ink); margin:10px 0}
+#accounts .account-intro {max-width:54ch}
+#accounts .account-actions {justify-content:flex-end}
+#accounts .login-check,#accounts .account-actions button.use-account {background:var(--hover); color:var(--ink)}
+#accounts .login-check:hover,#accounts .account-actions button.use-account:hover {background:var(--selection)}
+#accounts .account-actions button:not(.primary,.use-account,.account-remove) {color:var(--dim)}
+#accounts .account-actions button:enabled:hover {color:var(--ink)}
+#accounts .account-actions .primary:enabled:hover {color:var(--bg)}
+#accounts .account-actions .account-remove {color:var(--dim)}
+#accounts .account-actions .account-remove:enabled:hover {color:var(--error)}
+#accounts .account-title {display:flex; align-items:baseline; gap:4px 10px; flex-wrap:wrap}
+#accounts .account-title .account-state {margin:0; color:var(--dim)}
+#accounts .account-title .selected {color:var(--ink)}
+#accounts .account-title .selected::before {content:"✓"; margin-right:4px}
+#accounts .login-profile {display:flex; gap:10px; align-items:center; font-size:15px; font-weight:550; margin:20px 0 12px; overflow-wrap:anywhere}
+#accounts .login-profile svg {width:22px; height:22px}
+#accounts .login-status {display:flex; align-items:center; gap:9px; color:var(--dim); min-height:20px; margin:16px 0}
+#accounts .login-status[data-wait]::before {content:""; width:12px; height:12px; flex:none; border:1.5px solid var(--line); border-top-color:var(--ink); border-radius:50%}
+@media (prefers-reduced-motion:no-preference) {
+  #accounts .login-status[data-wait]::before {animation:account-spin .85s linear infinite}
+}
+@keyframes account-spin {to {transform:rotate(1turn)}}
+#accounts .buttons {flex-wrap:wrap}
+#accounts .buttons button {min-height:34px}
+#accounts[data-form] .account-head {margin-bottom:20px}
+#accounts[data-form] label {margin-bottom:16px}
+#accounts input:focus-visible,#accounts select:focus-visible {outline:1px solid var(--dim);outline-offset:-1px}
+:root[data-pointer] #accounts :is(input,select):focus-visible {outline:none; border-color:var(--dim)}
 #accounts .account-feedback[role=alert],#accounts .account-remove {color:var(--error)}
-#accounts .account-row {display:grid; grid-template-columns:20px minmax(0,1fr) auto; gap:8px 10px; align-items:center;
+#accounts .account-row {display:grid; grid-template-columns:20px minmax(130px,1fr) fit-content(59%); gap:8px 10px; align-items:center;
   border-top:1px solid var(--line); padding:16px 0}
 #accounts .account-row:last-child {padding-bottom:0}
 #accounts .account-row>svg {align-self:start; margin-top:1px; width:19px; height:19px}
 #accounts .account-title {font-weight:600; font-size:14px; line-height:19px; overflow-wrap:anywhere}
 #accounts .account-state {font-size:12px; font-weight:500; color:var(--dim); margin-left:9px}
-#accounts .account-state.selected {color:var(--accent)}
+
 #accounts small {display:block; font-size:12px; line-height:17px; color:var(--dim); overflow-wrap:anywhere}
 #accounts .account-actions button {padding:6px 8px; font-size:12px; min-height:30px}
 #accounts button:disabled {opacity:.55}
@@ -67,7 +94,7 @@ style.textContent=`
   #accounts:not([data-form]) .account-head .primary {grid-column:2/4}
   #accounts .account-head button {padding:7px 8px}
   #accounts .account-row {grid-template-columns:18px minmax(0,1fr); gap:8px}
-  #accounts .account-actions {grid-area:3/2; margin-left:-8px}
+  #accounts .account-actions {grid-area:2/2; margin-left:-8px; justify-content:flex-start}
   #accounts .account-usage {grid-template-columns:1fr}
 }`;
 document.head.append(style);
@@ -77,7 +104,87 @@ panel.id='accounts';title.id='accounts-title';title.tabIndex=-1;
 panel.setAttribute('aria-labelledby',title.id);
 panel.append(head,body);
 document.body.append(panel);
-let pending=false, state;
+let pending=false, state, signingIn, revision=0, recovery;
+function rememberSelection(result) {
+  selectedAccounts=Object.fromEntries(result.accounts.filter(a=>a.selected && a.provider!=='custom')
+    .map(a=>[a.provider,a.name]));
+}
+function stopLogin() {
+  clearTimeout(signingIn?.timer);
+  signingIn=null;
+}
+function loginPage(account,activate,alreadySignedIn) {
+  const {name,provider,id}=account;
+  show('Sign in to '+modelName(provider));
+  const attempt=signingIn={until:Date.now()+180000};
+  const profile=node('div','login-profile');
+  profile.append(icon(provider),node('span','',name));
+  const info=node('p','',alreadySignedIn ?
+    'Finish signing in, then return here to check this account.' :
+    'Finish signing in through your browser. If it didn’t open, follow the link in the terminal window.');
+  const progress=node('p','login-status');
+  progress.setAttribute('role','status');
+  const controls=node('div','buttons');
+  const check=button(alreadySignedIn?'Check account':'Check now',()=>verify(true),alreadySignedIn?'primary':'login-check');
+  controls.append(button('Back to accounts',()=>{list();checkAccounts(true)}),check);
+  body.replaceChildren(profile,info,progress,feedback,controls);
+  const current=()=>panel.open && signingIn===attempt;
+  function wait(text) {
+    progress.textContent=text;
+    const auto=Date.now()<attempt.until;
+    progress.toggleAttribute('data-wait',auto);
+    if (auto) attempt.timer=setTimeout(()=>verify(false),2500);
+    else progress.textContent='Automatic checks paused. Choose Check now when you finish.';
+  }
+  async function verify(manual) {
+    if (!current() || check.disabled) return;
+    clearTimeout(attempt.timer);
+    check.disabled=true;
+    progress.toggleAttribute('data-wait',true);
+    progress.textContent='Checking this account…';
+    say();
+    try {
+      const result=await app.api('accounts',{action:'verify',id});
+      if (!current()) return;
+      const row=result.accounts.find(a=>a.id===id && a.provider===provider);
+      if (!row?.enabled) throw new Error();
+      state=result;
+      const access=row.access?.state;
+      if (row.ready && ['local','live'].includes(access)) {
+        stopLogin();
+        if (activate && !row.selected) {
+          list('',row);
+          return request({action:'select',id});
+        }
+        rememberSelection(result);
+        list(row.selected?name+' is selected for new '+modelName(provider)+' messages.':
+          'Signed in to '+name+'. Choose Use this account to switch.',row);
+        app.loadModels();
+        loadUsage(true);
+        return;
+      }
+      if (['inactive','missing','api'].includes(access)) {
+        progress.removeAttribute('data-wait');
+        progress.textContent=accountAccess(provider,access).detail;
+      } else if (access==='unknown') {
+        wait('Couldn’t verify this account yet. Retrying…');
+      } else {
+        wait(manual?'Still waiting for sign-in. We’ll check again automatically.':'Waiting for sign-in…');
+      }
+    } catch {
+      if (current()) {
+        progress.removeAttribute('data-wait');
+        progress.textContent='Couldn’t check this account. Try again or return to Accounts.';
+      }
+    } finally {check.disabled=false}
+  }
+  // An existing CLI login may still be visible until the new browser flow finishes.
+  if (!alreadySignedIn) {
+    attempt.check=()=>verify(false);
+    wait('Waiting for sign-in. We’ll check automatically.');
+  }
+}
+window.addEventListener('focus',()=>signingIn?.check?.());
 function button(label,fn,cls='') {
   const b=node('button',cls,label);
   b.type='button'; b.onclick=fn;
@@ -98,6 +205,7 @@ function say(message='',error=false) {
   feedback.textContent=message;
 }
 function show(caption,...buttons) {
+  stopLogin();
   title.textContent=caption;
   head.replaceChildren(title,...buttons,close);
   body.replaceChildren(feedback);
@@ -112,7 +220,7 @@ function clearKey() {
   if (key) key.value='';
 }
 panel.oncancel=event=>{if (pending) event.preventDefault()};
-panel.onclose=()=>{if (!panel.open) {clearKey();body.replaceChildren()}};
+panel.onclose=()=>{if (!panel.open) {stopLogin();clearKey();body.replaceChildren()}};
 window.addEventListener('pagehide',clearKey);
 let nextCheck=0, nextCatalog=0, checking=false, knownModels;
 const notice=button('',()=>{notice.hidden=true;app.openAccounts()});
@@ -140,13 +248,16 @@ function observe(result,catalog) {
   }
 }
 async function checkAccounts(force=false) {
-  if (!accountsEnabled || checking || pending || (!force && Date.now()<nextCheck)) return;
+  if (!accountsEnabled || checking || pending || signingIn || (!force && Date.now()<nextCheck)) return;
+  const ticket=revision;
   checking=true;
   const catalog=force || Date.now()>=nextCatalog;
   try {
     const result=await app.api('accounts',{action:catalog?'catalog':'sync'});
-    if (pending) return;
+    if (pending || ticket!==revision || signingIn) return;
+    rememberSelection(result);
     await app.loadModels();
+    if (pending || ticket!==revision || signingIn) return;
     observe(result,catalog);
     loadUsage(true);
     if (!pending && panel.open && title.textContent==='Accounts and models') {
@@ -154,7 +265,7 @@ async function checkAccounts(force=false) {
       for (const a of result.accounts) {
         const row=[...body.querySelectorAll('.account-row')].find(r=>r.dataset.account===a.id);
         if (row && (!row.contains(document.activeElement) || force))
-          row.replaceWith(accountRow(a,result.accounts.some(b=>b!==a && (b.model_id||b.provider)===(a.model_id||a.provider))));
+          row.replaceWith(accountRow(a));
       }
     }
   } catch {nextCheck=Date.now()+60000}
@@ -295,7 +406,7 @@ app.openOllama=(source='composer')=>{
   // An SSH check is only made after the user explicitly selects the PC.
   scan('mac');
 };
-function accountRow(account,grouped) {
+function accountRow(account) {
   const {name,id,enabled,ready,selected,provider:key}=account, api=key==='custom';
   const row=node('section','account-row'), identity=node('div'), label=node('div','account-title',name);
   row.dataset.account=id;
@@ -303,38 +414,39 @@ function accountRow(account,grouped) {
   const full=['session','weekly','other'].some(k=>account[k]?.usedPct===100);
   const access=account.access || {};
   const reason=accountAccess(key,access.state==='inactive' && access.plan==='free'?'free':access.state);
-  const state=!enabled?'Disabled':reason?.label || (!ready?(api?'Unavailable':'Sign-in needed'):full?(selected && grouped?'Selected · At limit':'At limit'):selected && grouped?'Selected':api?'Configured':'Ready');
-  label.append(node('span','account-state'+(grouped && selected && enabled && ready?' selected':''),state));
+  const status=!enabled?'Disabled':!ready?reason?.label || 'Sign-in needed':full?'At limit':
+    api?'Configured':reason?.label || 'Signed in';
+  if (selected && enabled && ready) label.append(node('span','account-state selected','Selected'));
   const subtitle=api ? account.model+' · '+formats[account.protocol]+' · '+account.url :
-    account.default?'Default account':modelName(key);
-  identity.append(label,node('small','',subtitle));
-  if (api) identity.append(node('small','','Separately billed API'));
-  else if (enabled && reason && (key==='claude' || !access.plan)) {
+    (key==='claude'?'Claude Code':'Codex')+' · '+status;
+  const detail=node('small','',subtitle);
+  if (reason) detail.title=reason.detail;
+  identity.append(label,detail);
+  if (api) identity.append(node('small','',enabled?'Separately billed API':'Disabled'));
+  else if (enabled && reason && !['local','signed_out'].includes(access.state)) {
     identity.append(node('small','',reason.detail));
-  } else if (enabled && access.plan) {
-    identity.append(node('small','',(access.state==='live'?'Plan · ':'Last known plan · ')+access.plan+
-      (access.checked?' · '+new Date(access.checked).toLocaleString():'')));
   }
   const actions=node('div','account-actions');
-  if (!api) {
-    if (!ready) actions.append(button('Sign in',()=>request({action:'login',id})));
-    actions.append(button('Check',()=>request({action:'check',id})));
-  } else {
+  if (enabled && ready && !selected)
+    actions.append(button('Use this account',()=>request({action:'select',id}),'use-account'));
+  if (!api && enabled) {
+    if (access.state==='missing') actions.append(button('Set up',()=>{panel.close();app.openGuide()}));
+    else actions.append(button(ready?'Sign in again':'Sign in',()=>request({action:'login',id}),ready?'':'primary'));
+    if (!ready || access.state==='unknown') actions.append(button('Check',()=>request({action:'verify',id})));
+  } else if (api) {
     if (selected && enabled && ready) actions.append(button('New chat',()=>newChat(account.model_id)));
     actions.append(button('Add key',()=>addForm(account)));
   }
-  if (enabled && ready && !selected)
-    actions.append(button('Use this account',()=>request({action:'select',id})));
   actions.append(button(enabled?'Disable':'Enable',()=>request({action:'enable',id,enabled:!enabled})));
   if (!account.default) actions.append(button('Remove',()=>confirmRemove(account),'account-remove'));
   const meters=node('div','account-usage');
   if (enabled && ready) {
     for (const [period,label] of [['session','Session'],['weekly','Weekly'],['other','Other limit']]) {
-      if (account[period] || (!api && period!=='other')) meters.append(showWindow(account,period,label));
+      if (account[period]) meters.append(showWindow(account,period,label));
     }
     for (const [k] of limits(account)) if (/^(model|limit):/.test(k))
       meters.append(showWindow(account,k,limitName(k)));
-    if (!meters.childElementCount) meters.append(node('small','','This API has not reported its limits.'));
+    if (api && !meters.childElementCount) meters.append(node('small','','This API has not reported its limits.'));
   }
   row.append(icon(key),identity,actions);
   if (meters.childElementCount) row.append(meters);
@@ -342,14 +454,14 @@ function accountRow(account,grouped) {
 }
 function list(message='',recent) {
   show('Accounts and models',button('Refresh',()=>checkAccounts(true)),button('Add account',()=>addForm(),'primary'));
-  body.prepend(node('p','','Choose the account for new messages. Reaching a limit never sends a message to another account.'));
-  if (ollamaTargets.length) {
-    const row=node('section','account-row'), identity=node('div'), actions=node('div','account-actions');
-    identity.append(node('div','account-title','Local models'),node('small','','Use an installed model without an API key.'));
-    actions.append(button('Ollama…',()=>app.openOllama('accounts')));
-    row.append(icon('ollama'),identity,actions);
-    body.append(row);
+  if (recovery && !message) {
+    const affected=state?.accounts.find(a=>a.id===(recovery.failed || recovery.provider));
+    if (affected) {
+      recent=affected;
+      message='Check '+affected.name+' or select another '+modelName(affected.provider)+' account for new messages.';
+    }
   }
+  if (!message) body.append(node('p','account-intro','Selected accounts are used for new messages. Queued messages keep their original account.'));
   const groups=new Map();
   for (const account of [recent,...(state?.accounts || []).filter(a=>a!==recent)]) {
     if (!account) continue;
@@ -358,7 +470,14 @@ function list(message='',recent) {
     groups.get(group).push(account);
   }
   for (const rows of groups.values()) {
-    for (const row of rows) body.append(accountRow(row,rows.length>1));
+    for (const row of rows) body.append(accountRow(row));
+  }
+  if (ollamaTargets.length) {
+    const row=node('section','account-row'), identity=node('div'), actions=node('div','account-actions');
+    identity.append(node('div','account-title','Local models'),node('small','','Use an installed model without an API key.'));
+    actions.append(button('Ollama…',()=>app.openOllama('accounts')));
+    row.append(icon('ollama'),identity,actions);
+    body.append(row);
   }
   say(message);
 }
@@ -370,7 +489,7 @@ function confirmRemove(account) {
     'This disconnects the API account. Other accounts for the same model stay connected.' :
     'This disconnects the CLI profile from the app. Its files stay on this computer.'),controls);
 }
-function addForm(existing) {
+function addForm(existing,initial=recovery?.provider || currentSettings().provider) {
   show(existing?'Add another API key':'Add account');
   const form=node('form'), options=node('div');
   form.autocomplete='off';
@@ -386,7 +505,8 @@ function addForm(existing) {
     wrap.append(control);parent.append(wrap);
     return control;
   }
-  const type=field(form,'type','Provider',{kimi:'Kimi (Moonshot AI)',custom:'Custom API',codex:'Codex',claude:'Claude Code'});
+  const type=field(form,'type','Provider',{codex:'Codex',claude:'Claude Code',kimi:'Kimi (Moonshot AI)',custom:'Custom API'});
+  type.value=['codex','claude','custom','kimi'].includes(initial)?initial:'codex';
   const name=field(form,'name','Account name');
   name.placeholder='For example, Personal or Work';
   name.maxLength=64;
@@ -417,10 +537,10 @@ function addForm(existing) {
     endpoint.value=existing?.url || (kimi?'https://api.moonshot.ai/v1':'');
     key.required=!localEndpoint();
     model.value=existing?.model || (kimi?'kimi-k3.1-pro':'');
-    submit.textContent=api?'Add account':'Add and sign in';
+    submit.textContent=api?'Add account':'Sign in and use';
     explanation.textContent=api ?
-      'Chat history and attachments go to this endpoint. Choose the key to use for this endpoint in Accounts.' :
-      'Sign in in the CLI window, then choose Check here. Select the account to use for new messages.';
+      'Chat history and attachments go to this endpoint. Choose a key in Accounts.' :
+      'After sign-in, new '+modelName(type.value)+' messages will use this account. Queued messages won’t change.';
     say();
   }
   if (existing) {type.value='custom';type.disabled=true}
@@ -443,28 +563,42 @@ function addForm(existing) {
 async function request(payload) {
   if (pending || !accountsEnabled) return;
   pending=true;
+  revision++;
   const fields=[...panel.querySelectorAll('input:enabled,select:enabled,button:enabled')];
   for (const field of fields) field.disabled=true;
   say(payload?'Updating account…':'Checking accounts…');
   const {action,provider,id}=payload || {};
+  const prior=state?.accounts.find(a=>a.id===id);
   clearKey();
   try {
     const result=await app.api('accounts',payload);
     if (!Array.isArray(result.accounts) || !Array.isArray(result.custom)) throw new Error();
     state=result;
+    rememberSelection(result);
     customModels=state.custom;
     accountNames=Object.fromEntries(state.accounts.map(a=>[a.id,a.name]));
     update();
     if (payload) {loadUsage(true);nextCatalog=nextCheck=0}
-    let status='';
-    if (action==='login' || (action==='add' && provider!=='custom')) {
-      status='Complete sign-in in the CLI window, then choose Check next to your account.';
-    } else if (action==='check') {
-      status=state.accounts.find(a=>a.id===id)?.ready?'Signed in.':'Sign-in not confirmed. Finish signing in and check again.';
-    } else if (action==='add') status='Account added. Choose New chat to use the model.';
+    if (!panel.open) return;
     const added=action==='add' && state.accounts.find(a=>a.provider===provider && a.name===payload.name);
-    const recent=added?.model_id ? state.accounts.find(a=>a.model_id===added.model_id && a.selected) || added : added;
-    if (panel.open) list(status,recent);
+    const target=added || state.accounts.find(a=>a.id===id);
+    if (action==='login' || (action==='add' && provider!=='custom')) {
+      if (!target) throw new Error();
+      loginPage(target,action==='add',!!prior?.ready);
+      return;
+    }
+    let status='';
+    if (action==='verify') {
+      status=target?.ready && ['local','live'].includes(target.access?.state)?
+        (target.selected?'Signed in.':'Signed in. Choose Use this account to switch.') :
+        'Sign-in not confirmed. Check this account again after signing in.';
+    } else if (action==='add') status='Account added. Choose New chat to use the model.';
+    else if (action==='select' && target?.selected) {
+      status=target.name+' is selected for new '+modelName(target.provider)+' messages.';
+      recovery=null;
+    }
+    const recent=added?.model_id ? state.accounts.find(a=>a.model_id===added.model_id && a.selected) || added : target;
+    list(status,recent);
   } catch (issue) {
     // Account errors are fixed messages from the local service. Never echo the submitted key.
     const message=issue.status && !(payload?.key && issue.message.includes(payload.key)) ? issue.message :
@@ -473,13 +607,14 @@ async function request(payload) {
   } finally {
     pending=false;
     for (const field of fields) field.disabled=false;
-    if (payload) checkAccounts(true);
+    if (payload && !signingIn) checkAccounts(true);
   }
 }
 app.openAccounts=view=>{
   if (!accountsEnabled || pending) return;
   state=null;
-  if (view==='add') addForm();
+  recovery=view?.provider?view:null;
+  if (view==='add') addForm(null,'kimi');
   else {list();request().then(()=>checkAccounts())}
 };
 })();
