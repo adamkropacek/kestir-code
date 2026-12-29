@@ -534,6 +534,9 @@ def codex_models():
 
 # Claude Code resolves these aliases to the newest version on the host that runs the turn.
 CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
+_ALIAS_TTL = 10 * 60
+_alias_cache = {}
+_alias_lock = threading.Lock()
 
 
 def _static_aliases():
@@ -541,23 +544,100 @@ def _static_aliases():
             for alias in CLAUDE_ALIASES]
 
 
+def _version_name(model):
+    """claude-opus-5-6 -> Opus 5.6, the public name of a pinned model id."""
+    match = re.fullmatch(r"claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?", model)
+    return match and match[1].capitalize() + " " + match[2] + ("." + match[3] if match[3] else "")
+
+
+def _read_cli_aliases(command):
+    """Ask the installed CLI where its aliases point. Starts no turn and sends no prompt."""
+    env = cli_environment("claude", command)
+    env.update(DISABLE_AUTOUPDATER="1")
+    request = dict(type="control_request", request_id="kestir-models", request=dict(subtype="initialize"))
+    with tempfile.TemporaryDirectory() as cwd:
+        out = subprocess.run(command + ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                                        "--verbose"], input=(json.dumps(request) + "\n").encode(), env=env, cwd=cwd,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
+                             creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0).stdout
+    for line in out.splitlines()[:500]:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        response = msg.get("response") if isinstance(msg, dict) and msg.get("type") == "control_response" else None
+        if isinstance(response, dict) and response.get("request_id") == "kestir-models":
+            models = (response.get("response") or {}).get("models")
+            break
+    else:
+        return {}
+    result = {}
+    for item in models if isinstance(models, list) else []:
+        alias, model = item.get("value"), item.get("resolvedModel")
+        if alias not in CLAUDE_ALIASES or not valid_model_id(model) or not model.startswith("claude-"):
+            continue
+        described = str(item.get("description") or "").split(" · ")[0].strip()
+        name = _version_name(model) or (described if re.fullmatch(r"[A-Z][a-z]+ \d{1,2}(\.\d{1,2})?", described) else None)
+        levels = item.get("supportedEffortLevels")
+        result[alias] = dict(model=model, name=name or alias.capitalize(),
+                             efforts=[l for l in CLAUDE_EFFORTS if isinstance(levels, list) and l in levels])
+    return result
+
+
+def cli_aliases():
+    """Alias -> resolved model, real name and efforts, as the local Claude Code reports them."""
+    command = cli_command("claude")
+    if not command:
+        return {}
+    try:
+        stat = Path(command[0]).resolve().stat()
+        key = (command[0], stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return {}
+    with _alias_lock:
+        cached = _alias_cache.get("value")
+        # A CLI update can move an alias to a new version, so it invalidates the reading.
+        if cached is not None and _alias_cache.get("key") == key and time.monotonic() - _alias_cache["at"] < _ALIAS_TTL:
+            return cached
+        try:
+            value = _read_cli_aliases(command)
+        except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+            value = {}
+        _alias_cache.update(key=key, at=time.monotonic(), value=value)
+        return value
+
+
 def _latest_entries(catalog, models):
-    """One "latest" row per alias that the catalog points at a listed model, in catalog order."""
+    """One row per alias, named by the version that the alias runs, in catalog order.
+
+    The local CLI is the authority. The cached catalog can be days older than the CLI.
+    """
     targets = catalog["config"].get("provider_alias_targets")
     targets = targets if isinstance(targets, dict) else {}
-    aliases = {}
+    rows = {row["id"]: row for row, _ in models}
+    live = cli_aliases()
+    entries = []
     for alias in CLAUDE_ALIASES:
         target = targets.get(alias)
-        if isinstance(target, dict) and isinstance(target.get("default"), str):
-            aliases.setdefault(target["default"], alias)
-    return [dict(row, id=aliases.pop(row["id"]), name=short + " · latest")
-            for row, short in models if row["id"] in aliases]
+        target = target.get("default") if isinstance(target, dict) else None
+        reading = live.get(alias)
+        if reading:
+            # A new version keeps the context of its predecessor until the catalog lists it.
+            base = rows.get(reading["model"]) or rows.get(target) or {}
+            entries.append(dict(base, id=alias, name=reading["name"], resolved=reading["model"],
+                                efforts=reading["efforts"] or base.get("efforts") or list(EFFORT_LEVELS)))
+        elif target in rows:
+            entries.append(dict(rows[target], id=alias, resolved=target))
+    order = {row["id"]: n for n, (row, _) in enumerate(models)}
+    entries.sort(key=lambda e: order.get(e["resolved"], order.get((targets.get(e["id"]) or {}).get("default"), len(order))))
+    return entries
 
 
 def claude_aliases():
-    # Remote hosts get the aliases, with context from this Mac's catalog when it is readable.
-    rows = [m for m in claude_models() if m["id"] in CLAUDE_ALIASES]
-    return rows or _static_aliases()
+    # Remote hosts resolve aliases with their own CLI, so they keep the version-free label.
+    return [{**{k: v for k, v in row.items() if k != "resolved"}, "name": row["id"].capitalize() + " · latest"}
+            for row in claude_models()
+            if row["id"] in CLAUDE_ALIASES] or _static_aliases()
 
 
 def claude_models():
@@ -588,7 +668,11 @@ def claude_models():
             row = dict(id=slug, name=str(item.get("name") or slug)[:80], efforts=efforts, **model_details(item.get("runtime",{})))
             short = item.get("short_name")
             result.append((row, str(short)[:40] if isinstance(short, str) and short else row["name"]))
-        return _latest_entries(catalog, result) + [row for row, _ in result] or _static_aliases()
+        latest = _latest_entries(catalog, result)
+        resolved = {row["resolved"] for row in latest}
+        # A pinned row that an alias already runs would repeat the same name in the picker.
+        pinned = [dict(row, shadowed=True) if row["id"] in resolved else row for row, _ in result]
+        return latest + pinned or _static_aliases()
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return _static_aliases()
 

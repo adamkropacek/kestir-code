@@ -54,6 +54,7 @@ class Catalog(unittest.TestCase):
         self.assertNotIn("--effort", args)
 
     def test_active_catalog_is_scoped_and_filtered(self):
+        self.enterContext(patch.object(providers, "cli_aliases", return_value={}))
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(Path, "home", return_value=home))
         folder = home / ".claude/cache/model-catalog"
@@ -71,27 +72,72 @@ class Catalog(unittest.TestCase):
         active.write_text("invalid")
         self.assertEqual(providers.claude_models(), providers.claude_aliases())
 
-    def test_catalog_aliases_become_latest_rows(self):
+    def write_catalog(self, models, targets):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(Path, "home", return_value=home))
         folder = home / ".claude/cache/model-catalog"
         folder.mkdir(parents=True)
         org = "00000000-0000-0000-0000-000000000001"
         (home/".claude.json").write_text(json.dumps({"oauthAccount":{"organizationUuid":org}}))
+        (folder/(org+"-test-cc.json")).write_text(json.dumps(dict(catalog=dict(surface="cc",
+            config=dict(models=models, provider_alias_targets=targets)))))
+
+    def test_catalog_aliases_become_named_rows(self):
         new = dict(id="claude-opus-9", name="Opus 9", short_name="Opus", section="main",
                    runtime=dict(effort_levels=["high"], context_window=1000000, capabilities=["mm_pdf"]))
         old = dict(new, id="claude-opus-8", name="Opus 8", section="overflow")
         targets = dict(opus=dict(default="claude-opus-9"), fable=dict(default="claude-missing"), other=dict(default="claude-opus-8"))
-        (folder/(org+"-test-cc.json")).write_text(json.dumps(dict(catalog=dict(surface="cc",
-            config=dict(models=[new, old], provider_alias_targets=targets)))))
-        latest = dict(id="opus", name="Opus · latest", efforts=["high"], context=1000000, features=["mm_pdf"])
-        self.assertEqual([m["id"] for m in providers.claude_models()], ["opus","claude-opus-9","claude-opus-8"])
-        self.assertEqual(providers.claude_models()[0], latest)
-        self.assertEqual(providers.claude_aliases(), [latest])
+        self.write_catalog([new, old], targets)
+        self.enterContext(patch.object(providers, "cli_aliases", return_value={}))
+        latest = dict(id="opus", name="Opus 9", efforts=["high"], context=1000000, features=["mm_pdf"], resolved="claude-opus-9")
+        rows = providers.claude_models()
+        self.assertEqual([m["id"] for m in rows], ["opus","claude-opus-9","claude-opus-8"])
+        self.assertEqual(rows[0], latest)
+        self.assertTrue(rows[1]["shadowed"])
+        self.assertNotIn("shadowed", rows[2])
+        remote = {k: v for k, v in latest.items() if k != "resolved"} | dict(name="Opus · latest")
+        self.assertEqual(providers.claude_aliases(), [remote])
         args, _ = providers.provider_request("claude","Hi",[],None,dict(model="fable"))
         self.assertEqual(args[args.index("--model")+1], "fable")
         with self.assertRaises(ValueError):
             providers.provider_request("codex","Hi",[],None,dict(model="fable"))
+
+    def test_local_cli_names_a_version_missing_from_the_catalog(self):
+        old = dict(id="claude-opus-9", name="Opus 9", short_name="Opus", section="main",
+                   runtime=dict(effort_levels=["high"], context_window=1000000))
+        self.write_catalog([old], dict(opus=dict(default="claude-opus-9")))
+        reading = dict(opus=dict(model="claude-opus-9-1", name="Opus 9.1", efforts=["low","high","max"]))
+        self.enterContext(patch.object(providers, "cli_aliases", return_value=reading))
+        rows = providers.claude_models()
+        self.assertEqual([(m["id"], m["name"], m.get("shadowed")) for m in rows],
+                         [("opus","Opus 9.1",None), ("claude-opus-9","Opus 9",None)])
+        self.assertEqual((rows[0]["context"], rows[0]["efforts"], rows[0]["resolved"]),
+                         (1000000, ["low","high","max"], "claude-opus-9-1"))
+
+    def test_cli_reading_parses_initialize_and_is_cached(self):
+        models = [dict(value="default", resolvedModel="claude-opus-9-1", description="Opus 9.1 · Default"),
+                  dict(value="opus", resolvedModel="claude-opus-9-1", description="Opus 9.1 · For work",
+                       supportedEffortLevels=["low","high","ultra"]),
+                  dict(value="haiku", resolvedModel="claude-haiku-9-20990101", description="Haiku 9 · Fast"),
+                  dict(value="sonnet", resolvedModel="--bad", description="Sonnet 9 · No")]
+        lines = [b"not json", json.dumps(dict(type="system")).encode(),
+                 json.dumps(dict(type="control_response", response=dict(request_id="kestir-models",
+                     subtype="success", response=dict(models=models)))).encode()]
+        done = unittest.mock.Mock(stdout=b"\n".join(lines))
+        cli = Path(self.enterContext(tempfile.TemporaryDirectory())) / "claude"
+        cli.write_text("")
+        self.enterContext(patch.object(providers, "cli_command", return_value=[str(cli)]))
+        self.enterContext(patch.dict(providers._alias_cache, clear=True))
+        with patch.object(providers.subprocess, "run", return_value=done) as run:
+            first = providers.cli_aliases()
+            self.assertIs(providers.cli_aliases(), first)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(json.loads(run.call_args.kwargs["input"])["request"], {"subtype":"initialize"})
+        self.assertEqual(first, dict(opus=dict(model="claude-opus-9-1", name="Opus 9.1", efforts=["low","high"]),
+                                     haiku=dict(model="claude-haiku-9-20990101", name="Haiku 9", efforts=[])))
+        cli.write_text("updated CLI")
+        with patch.object(providers.subprocess, "run", side_effect=providers.subprocess.TimeoutExpired("claude", 15)):
+            self.assertEqual(providers.cli_aliases(), {})
 
     def test_pre_switch_history_keeps_its_identity_and_counts(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -125,6 +171,25 @@ class SwitchUI(unittest.TestCase):
         browser.BrowserTest.setUp(self)
         self.enterContext(patch.object(providers, "codex_models", return_value=GPT))
         self.enterContext(patch.object(providers, "claude_models", return_value=CLAUDE))
+
+    def test_alias_rows_use_real_names_and_hide_their_pinned_twin(self):
+        rows = [dict(id="opus", name="Opus 9.1", efforts=["high"], context=1000000, resolved="claude-opus-9-1"),
+                dict(id="fable", name="Fable 9", efforts=["high"], resolved="claude-fable-9"),
+                dict(id="claude-opus-9", name="Opus 9", efforts=["high"]),
+                dict(id="claude-fable-9", name="Fable 9", efforts=["high"], shadowed=True)]
+        self.enterContext(patch.object(providers, "claude_models", return_value=rows))
+        with self.site(self.playwright.chromium,1250,830) as (p,server):
+            q=p.locator
+            q("#provider").select_option("claude")
+            self.assertEqual(q("#model option").all_text_contents(), ["Agent default","Opus 9.1","Fable 9","Opus 9"])
+            p.evaluate("""() => { const s=document.querySelector('#model'); s.add(new Option('x','claude-fable-9')); }""")
+            q("#model").select_option("claude-fable-9")
+            q("#message").fill("Pinned twin")
+            q("#send").click()
+            expect(q(".reply")).to_have_count(1)
+            self.assertEqual(self.calls[-1][4]["model"], "claude-fable-9")
+            expect(q("#model")).to_have_value("claude-fable-9")
+            self.assertEqual(q("#model option").all_text_contents().count("Fable 9"), 2)
 
     def test_agent_defaults_and_manual_override(self):
         def row(key):

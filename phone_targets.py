@@ -15,7 +15,7 @@ DEFAULT_PERMISSION = "read-only"
 
 
 def choices(rows):
-    return [{key: row[key] for key in ("id", "name", "efforts", "speeds", "context")
+    return [{key: row[key] for key in ("id", "name", "efforts", "speeds", "context", "shadowed")
              if key in row and (key != "context" or type(row[key]) is int and 0 < row[key] <= 10**12)}
             for row in rows]
 
