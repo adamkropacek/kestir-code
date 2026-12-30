@@ -131,6 +131,33 @@ class RemoteUI(unittest.TestCase):
             finally:
                 phone.context.close()
 
+    def test_home_screen_icon_pairs_with_the_code_left_unused_in_the_browser(self):
+        # iPhone keeps a Home Screen app's storage apart from the browser tab.
+        with isolated(), self.site(self.playwright.webkit, 1280, 850) as (mac, server):
+            mac.on("dialog", lambda d: d.accept())
+            mac.evaluate("window.kestir.openPhone()")
+            mac.get_by_role("button", name="Start Remote Sessions").click()
+            expect(mac.locator("#phone")).to_contain_text("Before you tap Connect")
+            code = mac.locator("#phone-code").inner_text()
+            tab = self.phone(mac, server, "#" + code)
+            app = self.phone(mac, server)
+            try:
+                self.assertTrue(tab.locator("#code").input_value() == code)
+                expect(tab.locator("#pair-help")).to_contain_text("app icon first")
+                expect(tab.locator("#install")).to_contain_text("Before you tap Connect")
+                self.assertEqual(app.locator("#code").input_value(), "")
+                app.locator("#code").fill(code)
+                app.locator("#connect").click()
+                expect(app.locator("#match")).to_be_visible()
+                mac.get_by_role("button", name="Approve phone").click()
+                expect(app.locator("#message")).to_be_visible()
+                app.evaluate("sessionStorage.clear()")
+                app.reload()
+                expect(app.locator("#message")).to_be_visible()
+            finally:
+                tab.context.close()
+                app.context.close()
+
     def test_approve_continue_and_hide(self):
         QA.mkdir(exist_ok=True, parents=True)
         with isolated(), self.site(self.playwright.webkit, 1280, 850) as (mac, server):

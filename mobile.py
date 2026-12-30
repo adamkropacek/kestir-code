@@ -527,7 +527,7 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
 <button id="connect" type="submit">Connect</button></form>
 <p id="result" role="status"></p>
 <button type="button" id="retry" hidden>Try again</button>
-<p id="install">Want a Home Screen icon? Choose <strong>Add to Home Screen</strong> in your browser’s Share menu. Open the icon and enter the code from your Mac.</p>
+<p id="install"><strong>Want an app icon?</strong> Before you tap Connect, choose <strong>Add to Home Screen</strong> or <strong>Install</strong> in your browser’s Share or ⋮ menu. Open the new icon and type the 8 digits from your Mac.</p>
 </main><script>
 (() => {
   const field=document.querySelector('#code'), note=document.querySelector('#result');
@@ -539,7 +539,7 @@ label{display:flex;align-items:center;gap:9px;min-height:54px;font-size:14px;lin
     history.replaceState(null,'',location.pathname);
     if(remember.hasAttribute('data-remote') && /^[0-9]{8}$/.test(fragment)){
       field.value=fragment;
-      document.querySelector('#pair-help').textContent='Tap Connect, then compare the numbers on your phone and Mac.';
+      document.querySelector('#pair-help').textContent='Tap Connect to use this browser, or add an app icon first as shown below.';
     }
   }
   if (navigator.standalone) document.querySelector('#install').hidden=true;

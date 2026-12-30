@@ -2140,6 +2140,7 @@ function phoneSettings(target, guided=false) {
         const expires=new Date(current.expires_at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
         area.append(code,note('Valid until '+expires+(current.qr ? '. Keep both codes private.' : '. Keep this code private.')));
         if(remote)area.append(note('Then compare the numbers and approve here. The first connection may take a few minutes.'));
+        area.append(note('Want an app icon? Before you tap Connect, add the page to your Home Screen. Then open the icon and type the 8 digits.'));
       } else area.append(note('No active code. Choose New code to pair your phone.'));
       if(!current.reconnecting)actions.append(action('New code',()=>refresh({action:'renew'})));
       actions.append(button('Disable access',disable));

@@ -62,19 +62,17 @@ To get a read-only proposal, send `/plan Find the sections of the README that ne
 
 ## 6. Connect a phone to your Mac
 
-This step is optional. Leave KESTIR CODE open on the Mac and keep it awake.
+This step is optional and needs KESTIR CODE on a Mac. The Windows app does not offer phone access. Leave KESTIR CODE open on the Mac and keep it awake.
 
-![The phone icon opens Connect phone. Share this chat appears below the draft.](docs/connect-phone.png)
-
-1. Click the **phone icon** near the top right of the chat. If asked, install or open **Tailscale** on the Mac, sign in, connect and select **Check again**.
-2. Review sharing first. Chats are shared by default. Clear **Share this chat** below any conversation you want to keep off the phone. The approved phone can use each shared chat’s current permissions.
+1. Click the chat title at the top and choose **Connect phone**. If asked, install or open **Tailscale** on the Mac, sign in, connect and select **Check again**.
+2. Review sharing first. Chats are shared by default. To keep a conversation off the phone, click its title and clear **Allow phone control**. The approved phone can use each shared chat’s current permissions.
 3. Choose **Start Remote Sessions** if you want to reach the Mac from a phone browser. This makes the pairing page public through Tailscale Funnel. Confirm on the Mac. Complete any Tailscale permission step shown.
-4. Scan the QR code with the phone camera. The browser fills in the one-time code. If the field is empty, type the eight digits shown on the Mac. Tap **Connect**.
+4. Scan the QR code with the phone camera. **Want an app icon?** Add the page to your Home Screen now and continue in the new icon. [See the steps for iPhone and Android](MOBILE.md#use-it-like-an-app). In the browser, the one-time code is filled in for you. If the field is empty, type the eight digits shown on the Mac. Tap **Connect**.
 5. Check that the same six digits appear on both devices. Only then select **Approve phone** on the Mac. When **Phone connected** appears, open a chat on your phone.
 
 Tap **New chat** on the phone and tap the row above the message. Choose a computer, select a folder and confirm with **Use PC** or the matching button. Check the destination, keep **Read-only** selected and send a short request. [See how the phone picks a computer](MOBILE.md#start-a-chat-on-another-computer).
 
-Choose **Disable access** on the Mac to disconnect. For a private connection, a replacement phone, an expired code or a Home Screen shortcut, see the [phone guide](MOBILE.md).
+Choose **Disable access** on the Mac to disconnect. For a private connection, a replacement phone or an expired code, see the [phone guide](MOBILE.md).
 
 ## Already have a Windows PC or Linux server?
 
