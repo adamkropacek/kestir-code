@@ -169,6 +169,9 @@ class Appearance(unittest.TestCase):
             expect(q("#usage [role=progressbar]")).to_have_count(4)
             self.assertEqual(q("#usage .quota-track").evaluate_all(
                 "els=>els.map(e=>e.getAttribute('aria-valuenow'))"),["12","31","9","22"])
+            # A rounded end turns a 10% fill of this short track into a dot.
+            self.assertEqual(q("#usage .quota-track").evaluate_all(
+                "els=>els.map(e=>getComputedStyle(e,'::before').borderRadius)"),["0px"]*4)
             p.evaluate("""() => {
                 usage.codex.session=null;
                 usage.claude.session.usedPct=0;
