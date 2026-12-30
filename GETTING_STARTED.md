@@ -64,6 +64,8 @@ To get a read-only proposal, send `/plan Find the sections of the README that ne
 
 This step is optional and needs KESTIR CODE on a Mac. The Windows app does not offer phone access. Leave KESTIR CODE open on the Mac and keep it awake.
 
+![Click the chat title to find Connect phone and Allow phone control.](docs/connect-phone.png)
+
 1. Click the chat title at the top and choose **Connect phone**. If asked, install or open **Tailscale** on the Mac, sign in, connect and select **Check again**.
 2. Review sharing first. Chats are shared by default. To keep a conversation off the phone, click its title and clear **Allow phone control**. The approved phone can use each shared chat’s current permissions.
 3. Choose **Start Remote Sessions** if you want to reach the Mac from a phone browser. This makes the pairing page public through Tailscale Funnel. Confirm on the Mac. Complete any Tailscale permission step shown.

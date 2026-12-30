@@ -31,6 +31,10 @@ You can open KESTIR CODE from an icon on your phone, full screen and without bro
 
 **Add the icon before you tap Connect.** On iPhone the icon keeps its own storage. If you pair the browser tab first, the icon asks for a new code.
 
+![Three phone screens. Type the code and tap Connect, compare the number with the Mac, then open your chats.](docs/phone-app.png)
+
+The screens use sample chats and made-up codes.
+
 ### iPhone
 
 1. On the Mac, start the connection and scan the QR code. Open the page in **Safari** and do not tap **Connect** yet.
