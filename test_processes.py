@@ -1,5 +1,9 @@
 """Provider event fixtures only. No shell, user database, model or network access."""
 from collections import OrderedDict, deque
+import json
+import os
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -253,6 +257,68 @@ class ProcessTests(unittest.TestCase):
         self.assertNotIn("private-", repr(events._PROCESSES))
         self.assertNotIn("git status", repr((events.activity(), events.read("turn"), events.public_trace("turn"),
                                             events.activity_snapshot("chat"), events.action_facts("chat"))))
+
+    def job(self, text=b"", key="tool", task="job", age=0, **data):
+        """Start a background command the way the CLI reports it, with a real output file."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))/"tasks"
+        folder.mkdir()
+        path = folder/(task + ".output")
+        path.write_bytes(text)
+        os.utime(path, (self.ms/1000 - age,)*2)
+        self.bash(key, "python3 long.py", run_in_background=True, **data)
+        self.result(key, meta={"backgroundTaskId": task, "backgroundOutputPath": str(path)}, is_error=False)
+        return path
+
+    def output(self):
+        return events.command_output("chat", "turn")
+
+    def test_background_output_shows_only_the_last_line_and_its_age(self):
+        path = self.job(b"start\npart 1 of 6\npart 2 of 6\n", age=12, description="Copy the maps")
+        [row] = self.output()
+        self.assertEqual((row["label"], row["output"], row["age_s"]), ("Copy the maps", "part 2 of 6", 12))
+        self.assertEqual(events.command_output("other", "turn") + events.command_output("chat", "other"), [])
+        for data, expected in ((b"", ""), (b"\n \n", ""), (b"10 %\r55 %\r", "55 %"),
+                               (b"\x1b[2K\x1b[32mframe= 12 fps=30\x1b[0m\n", "frame= 12 fps=30"),
+                               (b"-"*60 + b"\n", "-"*60), (b"x y "*100, ("x y "*100)[:159] + "\u2026"),
+                               ("ho\u0159\u00ed 5\u00a0%".encode(), "ho\u0159\u00ed 5 %"), (b"old line\n"*5000 + b"new\n", "new")):
+            with self.subTest(data=data[:30]):
+                path.write_bytes(data)
+                self.assertEqual(self.output()[0]["output"], expected)
+        # The line itself must not reach stored or shared state.
+        path.write_bytes(b"DO_NOT_STORE\n")
+        self.assertEqual(self.output()[0]["output"], "DO_NOT_STORE")
+        self.assertNotIn("DO_NOT_STORE", repr((events._PROGRESS, events._PROCESSES, events.read("turn"), self.rows())))
+        self.assertNotIn(str(path), json.dumps([self.rows(), self.output()]))
+        self.send("system", subtype="task_notification", task_id="job", status="completed")
+        self.assertEqual(self.output(), [])
+
+    def test_background_output_hides_possible_secrets(self):
+        path = self.job()
+        for line in ("password: hunter2", "Password:\nhunter2", "STRIPE_KEY=abc", "https://me:pw@example.com/x",
+                     "Authorization: Basic x", "ghp_abc", "sk_live_abc", "a1"*20, "x"*9000,
+                     "-----BEGIN PRIVATE KEY-----\nabc"):
+            with self.subTest(line=line[:30]):
+                path.write_text(line)
+                [row] = self.output()
+                self.assertEqual((row["output"], row.get("hidden")), ("", True))
+        self.job(key="named", task="named", description="Use token abc")
+        self.assertNotIn("abc", repr(self.output()))
+
+    def test_background_output_reads_only_the_file_of_that_task(self):
+        path = self.job(b"line\n")
+        other = path.with_name("other.output")
+        other.write_text("private")
+        link = path.with_name("link.output")
+        link.symlink_to(other)
+        fifo = path.with_name("fifo.output")
+        os.mkfifo(fifo)
+        for i, (task, target) in enumerate((("job", other), ("link", link), ("fifo", fifo), ("gone", path.with_name("gone.output")),
+                                            ("job", "tasks/job.output"), ("job", f"{path.parent}/../tasks/job.output"),
+                                            ("../job", path), (["job"], path), ("job", None))):
+            with self.subTest(task=task, target=str(target)):
+                self.bash(str(i), "sleep 9", run_in_background=True)
+                self.result(str(i), meta={"backgroundTaskId": task, "backgroundOutputPath": target and str(target)}, is_error=False)
+                self.assertEqual([row["output"] for row in self.output()], ["line"])
 
     def test_bound_and_late_completion_after_activity_eviction(self):
         self.bash("long", "sleep 20", run_in_background=True)

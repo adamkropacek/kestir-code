@@ -2,9 +2,12 @@
 from collections import OrderedDict, deque
 import difflib
 import itertools
+import os
+from pathlib import PurePath
 import re
 import secrets
 import shlex
+import stat
 import threading
 import time
 
@@ -1024,6 +1027,7 @@ def action_facts(chat_id):
 
 # A shell may outlive its launch acknowledgement or the activity deque. Keep a separate,
 # bounded record of provider events, never a PID, provider output or a raw command line.
+# For a background command it also keeps the path of the output file named by the CLI.
 _PROCESSES = OrderedDict()
 _PROCESS_IDS = itertools.count(1)
 _MAX_PROCESSES = 150
@@ -1047,6 +1051,74 @@ def processes(chat_id):
     with _LOCK:
         return [{k: row[k] for k in _PROCESS_FIELDS}
                 for (chat, _, _), row in reversed(_PROCESSES.items()) if chat == chat_id]
+
+
+_OUTPUT_TAIL = 8192
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+# Unlike _SENSITIVE this allows "frame=12", file names and ruled lines, which progress output is made of.
+_OUTPUT_SECRET = re.compile(
+    r"secret|passw|passphrase|heslo|token|credential|api[-_ ]?key|private[-_ ]?key|authorization|bearer|cookie|"
+    r"keychain|\bpwd\b|key[\"']?\s*[=:]|\b(?:sk[-_]|gh[pousr]_|github_pat_|AKIA|xox[baprs]-|eyJ)|://[^/\s]*@|"
+    r"(?=[a-z_+-]*[0-9])(?=[0-9_+-]*[a-z])[a-z0-9_+-]{32,}", re.I)
+
+
+def _output_path(meta):
+    """Only the file the CLI itself reports for this task, never a path found in text."""
+    task, path = meta.get("backgroundTaskId"), meta.get("backgroundOutputPath")
+    if (not isinstance(task, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", task)
+            or not isinstance(path, str) or len(path) > 1024 or not os.path.isabs(path)):
+        return None
+    parts = PurePath(path).parts
+    return path if ".." not in parts and parts[-2:] == ("tasks", task + ".output") else None
+
+
+def _output_tail(path):
+    """The last complete view of a command's output: one short line and the age of the last write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or hasattr(os, "getuid") and info.st_uid != os.getuid():
+            return None
+        start = max(0, info.st_size - _OUTPUT_TAIL)
+        os.lseek(fd, start, os.SEEK_SET)
+        data = os.read(fd, _OUTPUT_TAIL)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    # A progress bar redraws one line with carriage returns.
+    lines = re.split(r"[\r\n]+", _ESCAPES.sub("", data.decode("utf-8", "replace")))
+    if start:
+        # The first line may have lost the name that marks its value as a secret.
+        lines = lines[1:]
+    lines = [text for line in lines
+             if (text := " ".join("".join(c if c.isprintable() else " " for c in line).split()))]
+    result = {"output": "", "age_s": max(0, int(time.time_ns() / 1e9 - info.st_mtime))}
+    if not lines:
+        return dict(result, hidden=True) if data.strip() else result
+    # A label such as "Password:" can stand on the line above its value.
+    if any(_OUTPUT_SECRET.search(line) for line in lines[-2:]):
+        return dict(result, hidden=True)
+    return dict(result, output=lines[-1] if len(lines[-1]) <= 160 else lines[-1][:159] + "…")
+
+
+def command_output(chat_id, rid):
+    """Background commands still running in this turn. Desktop only. Read on demand, never stored."""
+    with _LOCK:
+        rows = [(row["id"], row["_label"] or row["command"] or row["title"], row["_output"])
+                for (chat, request, _), row in _PROCESSES.items()
+                if chat == chat_id and request == rid and row["status"] == "running" and row["_output"]]
+    result = []
+    for key, label, path in reversed(rows):
+        if (tail := _output_tail(path)) is not None:
+            result.insert(0, dict(tail, id=key, label=label))
+            if len(result) == 3:
+                break
+    return result
 
 
 def _process_path(word):
@@ -1155,6 +1227,11 @@ def _process_info(data, fact):
     return _simple_preview(command), title, target
 
 
+def _process_label(value):
+    text = " ".join(value.split()) if isinstance(value, str) and len(value) <= 300 else ""
+    return text[:120] if text.isprintable() and not _SENSITIVE.search(text) else ""
+
+
 def _process_add(chat, rid, key, data, fact, created, *, completion_only=False):
     if not key or not isinstance(chat, str) or not chat or (chat, rid, key) in _PROCESSES:
         return
@@ -1167,7 +1244,8 @@ def _process_add(chat, rid, key, data, fact, created, *, completion_only=False):
     _PROCESSES[chat, rid, key] = {
         "id": f"process-{next(_PROCESS_IDS)}", "request_id": rid, "created_at": created, "finished_at": None,
         "command": preview, "title": title, "target": target, "status": "running", "exit_code": None,
-        "_started": time.monotonic(), "completion_only": completion_only, "_background": data.get("run_in_background") is True, "_task": None}
+        "_started": time.monotonic(), "completion_only": completion_only, "_background": data.get("run_in_background") is True, "_task": None,
+        "_label": _process_label(data.get("description")), "_output": None}
 
 
 def _process_finish(row, data, *, error=False, success=False):
@@ -1212,6 +1290,7 @@ def _claude_process_result(chat, rid, key, result, meta):
             or meta.get("backgroundedByAssistant") is True):
         row["_background"] = True
         row["_task"] = row["_task"] or task
+        row["_output"] = row["_output"] or _output_path(meta)
     # A background tool_result acknowledges the launch, not completion of the command.
     if row["_background"] and not failed and meta.get("status") not in _PROCESS_ERRORS:
         return

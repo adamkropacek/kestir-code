@@ -1,4 +1,7 @@
 """Desktop composer, status indicators and provider checklists on isolated loopback."""
+import os
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from playwright.sync_api import expect
@@ -124,6 +127,35 @@ class Screens(unittest.TestCase):
             q('.plan-view summary').click()
             expect(q('.work-plan li')).to_have_text('Check <b>labels</b>')
             self.assertEqual(q('.work-plan li').evaluate("el=>getComputedStyle(el,'::before').animationName"),'none')
+
+    def test_background_command_shows_its_last_line_and_age(self):
+        with tempfile.TemporaryDirectory() as folder, self.site(self.playwright.webkit, 1320, 840) as (p,server):
+            q=p.locator
+            path=Path(folder)/"tasks"/"job.output"
+            path.parent.mkdir()
+            path.write_text("part 1 of 6 <b>x</b>\n")
+            q('#message').fill(b.PROMPT)
+            q('#send').click()
+            expect(q('#thread [data-status=running] [role=status]')).to_be_visible()
+            opts=self.calls[0][-1]
+            events.progress(opts,dict(type="assistant",message={"content":[dict(type="tool_use",name="Bash",id="t",
+                input=dict(command="python3 long.py",description="Copy the maps",run_in_background=True))]}))
+            events.progress(opts,dict(type="user",tool_use_result={"backgroundTaskId":"job","backgroundOutputPath":str(path)},
+                message={"content":[dict(type="tool_result",tool_use_id="t",content="started",is_error=False)]}))
+            row=q('.command-output li')
+            expect(row).to_have_count(1)
+            expect(row.locator('.command-name')).to_have_text('Copy the maps')
+            expect(row.locator('code')).to_have_text('part 1 of 6 <b>x</b>')
+            path.write_text("part 2 of 6\n")
+            expect(row.locator('code')).to_have_text('part 2 of 6')
+            os.utime(path,(time.time()-13*60-5,)*2)
+            expect(row.locator('.command-age')).to_have_text('No new output for 13m')
+            path.write_text("token=abc")
+            expect(row.locator('code')).to_contain_text('Last line hidden')
+            self.guard_view(p)
+            events.progress(opts,dict(type="system",subtype="task_notification",task_id="job",status="completed"))
+            expect(q('.command-output')).to_have_count(0)
+            q('#stop').click()
 
     def test_mixed_selection_and_invalid_jpeg(self):
         with self.site(self.playwright.webkit, 1150, 770) as (p,server):

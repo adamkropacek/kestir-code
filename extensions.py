@@ -499,6 +499,8 @@ def route(server, method, path, body):
             if row["status"] not in ("running", "queued") and not data.get("tokens"):
                 if tokens := chat.saved_context(rid):
                     data["tokens"] = tokens
+            if job and job.rid == rid and (commands := events.command_output(row["chat_id"], rid)):
+                data["commands"] = commands
             if job and job.rid == rid and job.live and data.get("plan"):
                 data["can_edit_plan"] = True
             if data.get("label"):

@@ -678,6 +678,12 @@ main:not(.home) #messages {
 }
 #thread .run-info {margin-top:20px; align-items:center; gap:8px; color:var(--dim)}
 .run-info .run-clock {font-size:14px; color:inherit}
+.command-output {list-style:none; margin:8px 0 0; padding:0 0 0 22px; max-width:580px; font-size:13px; color:var(--dim)}
+.command-output li+li {margin-top:8px}
+.command-output .command-name {overflow-wrap:anywhere}
+.command-output code {display:block; margin:2px 0; font-size:12px; color:var(--ink)}
+.command-output code[data-empty] {font-family:inherit; font-size:13px; color:inherit}
+.command-output .command-age {font-variant-numeric:tabular-nums}
 .run-info .queue-state {font-size:14px; color:var(--mac-mark)}
 .run-info .queue-state::before {
   content:""; flex:none; width:4px; height:4px; margin:0 6px; border-radius:50%;
@@ -3692,6 +3698,37 @@ function observedSteps(facts) {
   // With no new information the recent rows already tell the whole story.
   return rows.length>1 && repeated ? rows : [];
 }
+// The last line a background command wrote and its age. A long job then shows how far it is,
+// and a silent one is not mistaken for a stall. The server filters and shortens the line.
+function outputAge(seconds) {
+  if (seconds<60) return seconds<5 ? 'Just now' : seconds+'s ago';
+  const minutes=Math.floor(seconds/60), hours=Math.floor(minutes/60);
+  return 'No new output for '+(hours ? hours+'h '+minutes%60+'m' : minutes+'m');
+}
+function showCommands(turn,rows) {
+  let list=turn.querySelector(':scope > .command-output');
+  const info=turn.querySelector('.run-info:has(.queue-state)');
+  if (!rows?.length || !info) {list?.remove(); return}
+  if (!list) {
+    list=node('ul','command-output');
+    list.setAttribute('aria-label','Background commands');
+  }
+  if (info.nextSibling!==list) info.after(list);
+  while (list.children.length>rows.length) list.lastChild.remove();
+  rows.forEach((row,i)=>{
+    let item=list.children[i];
+    if (!item) {
+      item=node('li');
+      item.append(node('div','command-name'),node('code','truncate'),node('span','command-age'));
+      list.append(item);
+    }
+    const texts=[row.label,row.output || (row.hidden ? 'Last line hidden because it may contain a secret' : 'No output yet'),
+      outputAge(row.age_s)];
+    texts.forEach((text,j)=>{if (item.children[j].textContent!==text) item.children[j].textContent=text});
+    item.children[1].title=row.output;
+    item.children[1].toggleAttribute('data-empty',!row.output);
+  });
+}
 function showActivity(turn,data,answering=false) {
   const running=turn.dataset.status==='running';
   showNotes(turn,data);
@@ -4502,6 +4539,7 @@ async function liveProgress(id,request) {
     // the status node intact for a pause, a new tool call or a delayed result.
     marker.parentElement.hidden=answering && writing && !(data.silent_s>=60);
     showActivity(article,{...data,text:replyText},answering);
+    showCommands(article,data.commands);
     if(!data.append && !data.text && live) {live.remove(); live=null}
     if(data.text) {
       if(!live) { live=node('div','live reply');(article.querySelector(':scope > .work-plan')||marker.parentElement).before(live); }
