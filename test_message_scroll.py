@@ -33,7 +33,7 @@ class MessageScroll(unittest.TestCase):
         streamReply(live,{text:'first'}); resize(thread);
         assert.equal(feed.scrollTop,620);
         // Scrolling only one line, even before the scroll event, releases the end.
-        feed.scrollTop-=20;
+        wheel({deltaY:-20}); feed.scrollTop-=20;
         streamReply(live,{append:true,text:' second'}); resize(thread); scroll();
         assert.equal(feed.scrollTop,600);
         assert.ok(jump.hidden);
@@ -44,6 +44,38 @@ class MessageScroll(unittest.TestCase):
         assert.equal(feed.scrollTop,720);
         streamReply(live,{append:true,text:' third'}); resize(thread);
         assert.equal(feed.scrollTop,740);
+        """)
+
+    def test_layout_changes_never_stop_following(self):
+        self.run_js("""
+        // The composer collapses after sending and clamps the end, then the answer grows.
+        feed.clientHeight+=180; feed.scrollTop=feed.scrollTop; feed.scrollHeight+=300;
+        scroll(); resize(thread);
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight);
+        // A resting finger on the trackpad is not a move up.
+        wheel({deltaY:-1}); feed.scrollTop-=1; feed.scrollHeight+=50; scroll();
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight);
+        // One wheel step wins over text that arrives before the position changes.
+        wheel({deltaY:-20}); resize(thread); feed.scrollHeight+=50; resize(thread);
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight-50);
+        messageScroll.toEnd();
+        // Hiding the conversation can reset its position.
+        const height=feed.clientHeight;
+        feed.clientHeight=0; resize(feed); feed.scrollTop=0;
+        feed.clientHeight=height; resize(feed);
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight);
+        // A jump to an older prompt stays there while the answer grows.
+        feed.scrollTop=100; messageScroll.record(); feed.scrollHeight+=80; resize(thread);
+        assert.equal(feed.scrollTop,100);
+        messageScroll.toEnd(); feed.scrollHeight+=80; resize(thread);
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight);
+        // A finger pulling the page down releases it on the phone.
+        const held=feed.scrollTop-30;
+        touch.touchstart({touches:[{clientY:100}]}); touch.touchmove({touches:[{clientY:130}],target:feed});
+        feed.scrollTop=held; feed.scrollHeight+=60; scroll(); resize(thread);
+        assert.equal(feed.scrollTop,held);
+        messageScroll.toEnd();
+        assert.equal(feed.scrollTop,feed.scrollHeight-feed.clientHeight);
         """)
 
     def test_only_completed_states_offer_a_jump(self):
@@ -95,14 +127,15 @@ class MessageScroll(unittest.TestCase):
 FIXTURE = """
 const assert=require('node:assert/strict');
 let active='A', chat={id:active,status:'running',messages:[{}]}, desktop=true;
-let loadingEarlier=false, scroll, top=0;
+let loadingEarlier=false, scroll, wheel, touch={}, top=0;
 const feed={clientHeight:400,scrollHeight:1000,
   get scrollTop(){return top},
   set scrollTop(value){top=Math.max(0,Math.min(value,this.scrollHeight-this.clientHeight))},
-  addEventListener(event,fn){assert.equal(event,'scroll');scroll=fn},
+  addEventListener(event,fn){if(event==='scroll')scroll=fn; if(event==='wheel')wheel=fn; touch[event]=fn},
   focus(opts){this.focused=opts.preventScroll},
   getBoundingClientRect(){return {top:0}}
 };
+const window={addEventListener(){}}, runPhase=()=>'';
 const thread={}, jump={hidden:true}, preview={hidden:true};
 const $=id=>({messages:feed,thread,'jump-latest':jump,'sent-preview':preview})[id];
 const observers=new Map(), resize=element=>observers.get(element)();

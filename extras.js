@@ -1774,6 +1774,7 @@ function jump(id) {
   if (tab && closeAfterJump.matches) close();
   const scroller=get('messages');
   scroller.scrollTop+=turn.getBoundingClientRect().top-scroller.getBoundingClientRect().top-16;
+  app.holdPosition();
   turn.animate([{backgroundColor:'var(--selection)'},{backgroundColor:'transparent'}],900);
 }
 const outlineNote=note(''), outlineList=el('div'), outlineMore=button('Load earlier',()=>get('load-earlier').click(),null,'x-link x-action');

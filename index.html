@@ -4058,7 +4058,7 @@ function turnNode(provider, m) {
         toggle.onclick=()=>{
           checks.hidden=!checks.hidden;
           toggle.setAttribute('aria-expanded',String(!checks.hidden));
-          if (!checks.hidden) checks.scrollIntoView({block:'nearest'});
+          if (!checks.hidden) {checks.scrollIntoView({block:'nearest'}); messageScroll.record()}
         };
         actions.append(toggle);
         turn.append(actions,checks);
@@ -4231,34 +4231,81 @@ $('load-earlier').onclick = async () => {
     $('load-earlier').textContent = 'Could not load earlier messages. Retry';
   }
 };
-// Keep one bottom position across streamed text, images and composer changes.
-// A reader can move up before the pending resize or scroll event is delivered.
+// Follow the end of the conversation until the reader moves up. Layout changes also
+// move the position: a shrinking composer or a collapsing block clamps it before new
+// text arrives. Only a reader's own movement may therefore stop following.
 const messageScroll = (() => {
   const feed=$('messages'), jump=$('jump-latest'), preview=$('sent-preview');
-  let pinnedTop=null;
-  function toEnd() {
-    feed.scrollTop=feed.scrollHeight;
-    pinnedTop=feed.scrollTop;
-    jump.hidden=true;
-  }
-  function record() {
-    const atEnd=feed.scrollHeight-feed.clientHeight-feed.scrollTop<=1;
-    pinnedTop=atEnd ? feed.scrollTop : null;
+  const STEP=6;
+  let following=true, lastTop=0, lastRoom=0, movedAt=-1e9, wheelUp=0, wheelAt=0, held=false, touchY=null, unseen=false;
+  const room=()=>feed.scrollHeight-feed.clientHeight;
+  const recent=()=>held || performance.now()-movedAt<400;
+  function paint() {
+    lastTop=feed.scrollTop;
+    lastRoom=room();
     const finished=chat && chat.id===active && chat.messages.length &&
       ['done','question','error'].includes(sessionDot(chat).state);
-    jump.hidden=atEnd || !finished || !preview.hidden || !feed.clientHeight;
+    jump.hidden=following || lastRoom-lastTop<=1 || !finished || !preview.hidden || !feed.clientHeight;
+  }
+  function toEnd() {
+    following=true;
+    movedAt=-1e9;
+    feed.scrollTop=feed.scrollHeight;
+    paint();
+  }
+  // The current position was chosen on purpose, for example by a jump to a prompt.
+  function record() {
+    following=room()-feed.scrollTop<=1;
+    paint();
   }
   function refresh() {
-    if (!feed.clientHeight) {jump.hidden=true; return}
-    if (!loadingEarlier && pinnedTop!==null && Math.abs(feed.scrollTop-pinnedTop)<=1 &&
-        feed.scrollHeight-feed.clientHeight-feed.scrollTop>1) toEnd();
-    else record();
+    // A hidden conversation can lose its position. That is not a reader's movement.
+    if (!feed.clientHeight) {unseen=true; jump.hidden=true; return}
+    if (loadingEarlier) return record();
+    const top=feed.scrollTop, end=room(), up=lastTop-top>=STEP;
+    if (following && !unseen && up && (recent() || end===lastRoom)) following=false;
+    // The wheel event can arrive before the position changes.
+    else if (!following && end-top<=1 && (top>lastTop || performance.now()-movedAt>=400)) following=true;
+    unseen=false;
+    if (following && end-top>1) toEnd();
+    else paint();
+  }
+  function release() {
+    movedAt=performance.now();
+    if (feed.scrollTop>0) following=false;
+  }
+  // Blocks with their own scrolling use the movement first.
+  function inner(target) {
+    for (let el=target; el && el!==feed; el=el.parentElement) if (el.scrollTop>0) return true;
+    return false;
   }
   jump.onclick=()=>{
     toEnd();
     feed.focus({preventScroll:true});
   };
   feed.addEventListener('scroll',refresh,{passive:true});
+  feed.addEventListener('wheel',event=>{
+    if (event.ctrlKey || Math.abs(event.deltaX)>Math.abs(event.deltaY)) return;
+    const now=performance.now();
+    if (event.deltaY>=0 || now-wheelAt>250) wheelUp=0;
+    wheelAt=now;
+    if (event.deltaY>=0 || inner(event.target)) return;
+    // A resting finger sends single pixels. Lines and pages are always deliberate.
+    wheelUp-=event.deltaY*(event.deltaMode ? STEP : 1);
+    if (wheelUp>=STEP) release();
+  },{passive:true});
+  feed.addEventListener('touchstart',event=>{touchY=event.touches[0].clientY},{passive:true});
+  feed.addEventListener('touchmove',event=>{
+    if (touchY!==null && event.touches[0].clientY-touchY>=STEP && !inner(event.target)) release();
+  },{passive:true});
+  // Dragging the scroll bar or a selection. WebKit may not report the end of a scroll bar drag.
+  feed.addEventListener('pointerdown',event=>{held=event.pointerType!=='touch'},{passive:true});
+  for (const type of ['pointerup','pointercancel','pointermove'])
+    window.addEventListener(type,event=>{if (type!=='pointermove' || !event.buttons) held=false},{passive:true});
+  window.addEventListener('keydown',event=>{
+    if (['PageUp','Home','ArrowUp'].includes(event.key) &&
+        !event.target.closest?.('input,textarea,select,[contenteditable],[role=menu]')) movedAt=performance.now();
+  });
   const resize=new ResizeObserver(refresh);
   for (const element of [feed,$('thread'),preview]) resize.observe(element);
   return {toEnd,record,refresh};
@@ -5016,7 +5063,7 @@ function previewSend(payload) {
   el.append(prompt,row);
   box.replaceChildren(el);
   box.hidden=false;
-  messageScroll.refresh();
+  messageScroll.toEnd();
 }
 function composeParallel(on=true) {
   if (on && currentSettings().provider==='custom') return;
@@ -5067,6 +5114,7 @@ $('composer').onsubmit = async event => {
       ...(event.submitter===$('queue-separate') && {delivery:'queue'})});
     d.text=input.value=''; d.request=null;
     save(id,d,true); resizeInput(); update();
+    messageScroll.toEnd();
     return;
   }
   d.sending = true;
@@ -5099,6 +5147,8 @@ $('composer').onsubmit = async event => {
   input.value='';
   resizeInput();
   update();
+  // Sending always returns to the latest message. A parallel chat leaves this one in place.
+  if (payload.delivery!=='parallel') messageScroll.toEnd();
   await sendSnapshot(id,d,nav,payload,submittedShots);
 };
 async function sendSnapshot(id,d,nav,payload,submittedShots) {
@@ -5686,6 +5736,7 @@ function flushAllDrafts() {
   return Promise.all([prefsWrites,...Array.from(drafts,([id,d])=>Promise.all([flushDraft(id,d),d.settingsWrite]))]);
 }
 window.kestir = {
+  holdPosition:()=>messageScroll.record(),
   // Presentation only. The desktop host owns trusted clicks and restart consent.
   updateState(state) {
     const button=$('app-update');
