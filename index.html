@@ -2710,11 +2710,10 @@ function hasUnreadReply(c) {
     c.unread===true && lastReadReply.get(c.id)!==(c.last_finished_at || c.updated_at);
 }
 // Sorting and rendering must agree about which status dots are visible.
-function sessionDot(c,compact=false) {
+// A finished run is done even when its reply asks something.
+function sessionDot(c) {
   const unread=hasUnreadReply(c);
-  const question=(c.status==='waiting' && !c.action_blocked) ||
-    (c.status==='done' && c.ends_in_question && !(compact && unread && mainFolderChat(c)));
-  const state=busy(c.status)?'running':question?'question':
+  const state=busy(c.status)?'running':
     ['done','waiting','incomplete'].includes(c.status)?'done':['error','interrupted'].includes(c.status)?'error':'';
   return {state,unread,visible:!!state && (state!=='done' || unread)};
 }
@@ -2922,12 +2921,11 @@ function renderList() {
       entry.row.removeAttribute('aria-keyshortcuts');
     }
     if (!desktop) entry.wrap.toggleAttribute('data-folder-member', inFolder);
-    const {state,unread,visible}=sessionDot(c,compact);
+    const {state,unread,visible}=sessionDot(c);
     const dot=entry.row.querySelector('.session-dot');
     dot.hidden=!visible;
     dot.dataset.state=state;
-    dot.title=state==='question'?(c.ends_in_question?'Reply ends with a question':'Waiting for your input'):
-      state==='done'?'Unread reply':labels[c.status] || '';
+    dot.title=state==='done'?'Unread reply':labels[c.status] || '';
     dot.setAttribute('role','img');
     dot.setAttribute('aria-label',dot.title);
     entry.row.toggleAttribute('data-unread',unread);

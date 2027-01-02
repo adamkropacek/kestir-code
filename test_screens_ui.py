@@ -93,15 +93,18 @@ class Screens(unittest.TestCase):
             now=int(time.time()*1000)
             with server.chat.lock,server.chat.db as db:
                 for i,(title,status,reply) in enumerate([('Add an export option','done','**Would you also like a PDF?**'),
-                          ('Switch models','done','Your selection is saved.'),('Connect a server','error',None)]):
-                    db.execute("INSERT INTO chats(id,title,provider,updated_at) VALUES (?,?,'codex',?)",
-                               (f'row{i}',title,now-i*60000))
+                          ('Switch models','done','Your selection is saved.'),('Connect a server','error',None),
+                          ('Export format','waiting','Should I use PDF or CSV?')]):
+                    db.execute("INSERT INTO chats(id,title,provider,updated_at,unread_request_id) VALUES (?,?,'codex',?,?)",
+                               (f'row{i}',title,now-i*60000,f'step{i}' if reply else None))
                     db.execute("""INSERT INTO turns(request_id,chat_id,digest,text,has_image,created_at,status,reply,options)
                                   VALUES (?,?,randomblob(32),'Check',0,?,?,?,'{"permission":"read-only"}')""",
                                (f'step{i}',f'row{i}',now-i*60000,status,reply))
             p.evaluate('kestir.reload()')
-            for i,state in enumerate(('question','done','error')):
-                expect(q(f'[data-chat-id=row{i}] .session-dot')).to_have_attribute('data-state',state)
+            for i,state in enumerate(('done','done','error','done')):
+                dot=q(f'[data-chat-id=row{i}] .session-dot')
+                expect(dot).to_have_attribute('data-state',state)
+                expect(dot).to_be_visible()
             q('#message').fill(b.PROMPT)
             q('#send').click()
             expect(q('.chat').first.locator('.session-dot')).to_have_attribute('data-state','running')

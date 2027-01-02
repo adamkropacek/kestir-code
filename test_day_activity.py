@@ -76,19 +76,19 @@ class DayActivity(unittest.TestCase):
             def order():
                 page.evaluate('kestir.reload()')
                 return q('#chats .chat').evaluate_all('rows=>rows.map(r=>r.dataset.chatId)')
-            self.assertEqual(order(), ['question','error','reply','newest','regular','older'])
+            self.assertEqual(order(), ['error','reply','newest','regular','question','older'])
             with server.chat.lock, server.chat.db as db:
                 db.execute("UPDATE turns SET status='running',started_at=?,reply=NULL WHERE chat_id='older'",(now-1615000,))
-            self.assertEqual(order(), ['older','question','error','reply','newest','regular'])
+            self.assertEqual(order(), ['older','error','reply','newest','regular','question'])
             expect(q('.chat').first.locator('.session-dot[data-state=running]')).to_be_visible()
             q('#sidebar').screenshot(path=test_browser.QA/'priority.png')
             with page.expect_response('**/api/read'):
                 q('.chat[data-chat-id=reply]').click()
             expect(q('.chat[data-chat-id=reply] .session-dot')).to_be_hidden()
-            self.assertEqual(order(), ['older','question','error','newest','regular','reply'])
+            self.assertEqual(order(), ['older','error','newest','regular','question','reply'])
             with server.chat.lock, server.chat.db as db:
                 db.execute("UPDATE turns SET status='done',reply='Completed.' WHERE chat_id='older'")
-            self.assertEqual(order(), ['question','error','newest','regular','reply','older'])
+            self.assertEqual(order(), ['error','newest','regular','question','reply','older'])
             q('#message').fill('/plan/example.md')
             expect(q('#plan-commands')).to_be_hidden()
             page.set_viewport_size(dict(width=390,height=812))
